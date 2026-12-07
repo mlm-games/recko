@@ -11,7 +11,7 @@ dump-wgsl = []
 gx-stats = ["gecko/gx-stats"]
 
 [dependencies]
-wgpu = "29.0.3"
+wgpu = "30"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 gecko = { path = "../gecko", default-features = false }
 chapa = "0.1.2"

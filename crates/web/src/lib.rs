@@ -157,6 +157,7 @@ impl State {
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .expect("failed to find a suitable GPU adapter");
@@ -185,6 +186,7 @@ impl State {
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
+            color_space: Default::default(),
         };
         surface.configure(&device, &surface_config);
 
@@ -392,8 +394,10 @@ impl State {
             .egui_ctx
             .tessellate(full_output.shapes, screen_desc.pixels_per_point);
 
-        for (id, delta) in full_output.textures_delta.set {
-            self.egui_renderer.update_texture(&self.device, &self.queue, id, &delta);
+        for (id, deltas) in &full_output.textures_delta.set {
+            for delta in deltas {
+                self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
+            }
         }
 
         let mut encoder = self
@@ -423,11 +427,10 @@ impl State {
         }
         self.queue.submit([encoder.finish()]);
 
-        for id in full_output.textures_delta.free {
-            self.egui_renderer.free_texture(&id);
+        for id in &full_output.textures_delta.free {
+            self.egui_renderer.free_texture(id);
         }
 
-        frame.present();
     }
 
     fn blit_xfb(&self, target: &wgpu::TextureView) {

@@ -156,7 +156,7 @@ pub fn capture_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgp
 
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     {
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().expect("staging buffer was mapped");
         let row_bytes = (width * 4) as usize;
         let src_row_bytes = bytes_per_row as usize;
         for y in 0..height as usize {

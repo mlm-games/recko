@@ -1153,7 +1153,7 @@ impl GxRenderer {
         });
 
         let result = if poll.is_ok() && matches!(rx.try_recv(), Ok(Ok(()))) {
-            let mapped = staging.slice(..size).get_mapped_range();
+            let mapped = staging.slice(..size).get_mapped_range().expect("staging buffer was mapped");
 
             Some(
                 mapped
@@ -1300,7 +1300,7 @@ impl GxRenderer {
             let mut rgba = vec![0u8; (w.width * w.height * 4) as usize];
             {
                 let slice = w.staging.slice(..w.staging_size);
-                let mapped = slice.get_mapped_range();
+                let mapped = slice.get_mapped_range().expect("staging buffer was mapped");
                 let row_bytes = (w.width * 4) as usize;
                 let src_row_bytes = w.bytes_per_row as usize;
 
