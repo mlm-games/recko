@@ -36,13 +36,13 @@ static GLOBAL: hotpath::CountingAllocator<DefaultMiMalloc> = hotpath::CountingAl
 use backend_wgpu::sink::TargetAspect;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use gecko::audio::{EmptyAudioSink, MultiplexAudioSink};
-use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::gamecube::GameCube;
-use gecko::hollywood::starlet::hle::usb as wiimote;
-use gecko::system::{self, System, SystemId};
-use gecko::wii::Wii;
-use gecko::{ConsoleFiles, HostInput};
+use recko::audio::{EmptyAudioSink, MultiplexAudioSink};
+use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
+use recko::gamecube::GameCube;
+use recko::hollywood::starlet::hle::usb as wiimote;
+use recko::system::{self, System, SystemId};
+use recko::wii::Wii;
+use recko::{ConsoleFiles, HostInput};
 use image::Dol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,7 +59,7 @@ pub enum UserEvent {
 #[derive(Parser)]
 #[command(
     about = "GameCube/Wii emulator",
-    after_help = "Repository: https://github.com/ioncodes/gecko"
+    after_help = "Repository: https://github.com/ioncodes/recko"
 )]
 struct Args {
     /// Boot BootMii's armboot.bin with an SD card folder.
@@ -157,7 +157,7 @@ struct Args {
     no_cap: bool,
 
     #[command(flatten)]
-    debug: gecko::debug::DebugOptions,
+    debug: recko::debug::DebugOptions,
 
     /// Show a small centered window and block until space is pressed before booting
     #[arg(long)]
@@ -248,8 +248,8 @@ fn main() {
     let sd_card = args
         .sd_card
         .as_ref()
-        .map_or_else(gecko::sdcard::SdCard::default, |path| {
-            gecko::sdcard::SdCard::from_folder(path)
+        .map_or_else(recko::sdcard::SdCard::default, |path| {
+            recko::sdcard::SdCard::from_folder(path)
                 .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display()))
         });
 
@@ -268,7 +268,7 @@ fn main() {
         run(emulator, present_mode, &args, Some("SystemMenu".to_string()));
     } else if let Some(ref dol) = args.dol {
         let data = std::fs::read(dol).expect("failed to read DOL");
-        let game_id = gecko::jit::cache::dol_cache_id(&data);
+        let game_id = recko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
             let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console(), sd_card);
@@ -346,9 +346,9 @@ fn initial_input<const SYSTEM: SystemId>(args: &Args) -> HostInput {
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {
     emulator.set_execution_mode(if args.interpreter {
-        gecko::ExecutionMode::Interpreter
+        recko::ExecutionMode::Interpreter
     } else {
-        gecko::ExecutionMode::Jit
+        recko::ExecutionMode::Jit
     });
 
     if SYSTEM == system::WII {
@@ -366,7 +366,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
         emulator.dsp.load_coef(&coef_data);
     }
 
-    if SYSTEM == gecko::GC {
+    if SYSTEM == recko::GC {
         if let Some(path) = &args.memcard {
             emulator.insert_memory_card(0, Some(std::path::PathBuf::from(path)), 256);
         }
@@ -429,7 +429,7 @@ fn run<const SYSTEM: SystemId>(
         let root = args
             .texture_pack_dir
             .clone()
-            .unwrap_or_else(|| gecko::paths::resolve("texturepacks"));
+            .unwrap_or_else(|| recko::paths::resolve("texturepacks"));
         sink.load_texture_pack(&root, id);
     }
     emulator.render_sink = Box::new(sink);
@@ -477,7 +477,7 @@ fn run<const SYSTEM: SystemId>(
         load: AtomicBool::new(false),
         status: Mutex::new(None),
     });
-    let savestate_path = gecko::savestate::state_path(game_id.as_deref());
+    let savestate_path = recko::savestate::state_path(game_id.as_deref());
     let cache_game_id = game_id.filter(|_| !args.no_jit_cache);
 
     if let Some(ref path) = args.load_state {

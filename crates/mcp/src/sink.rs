@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
-use gecko::flipper::gx::draw::TextureFormat;
-use gecko::host::{DrawVertex, GxAction, RenderSink, TextureKey};
+use recko::flipper::gx::draw::TextureFormat;
+use recko::host::{DrawVertex, GxAction, RenderSink, TextureKey};
 
 pub struct TextureRecord {
     pub width: u32,
     pub height: u32,
     pub format: TextureFormat,
-    pub data: Option<gecko::flipper::gx::texture::EncodedTexture>,
+    pub data: Option<recko::flipper::gx::texture::EncodedTexture>,
     pub last_seen_frame: u64,
 }
 
@@ -27,7 +27,7 @@ pub struct McpSink {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub introspect: Arc<Mutex<Introspection>>,
-    /// Side scratch for vertices emitted by gecko since the trait method
+    /// Side scratch for vertices emitted by recko since the trait method
     /// can't return `&mut` into the `Mutex<GxRenderer>`. Synced into the
     /// underlying renderer's `scratch_vertices` on every `exec`.
     pub scratch: Vec<DrawVertex>,

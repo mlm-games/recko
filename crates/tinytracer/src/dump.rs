@@ -1,5 +1,5 @@
 use colored::Colorize;
-use gecko::flipper::exi::regs::TransferType;
+use recko::flipper::exi::regs::TransferType;
 
 use crate::snaptshot::CpuSnapshot;
 
@@ -45,8 +45,8 @@ pub fn registers(curr: &CpuSnapshot, prev: &CpuSnapshot) {
     ];
 
     let fmt_cr_field = |label: &str,
-                        val: gecko::gekko::condition::ConditionField,
-                        prev_val: gecko::gekko::condition::ConditionField| {
+                        val: recko::gekko::condition::ConditionField,
+                        prev_val: recko::gekko::condition::ConditionField| {
         let flags = format!(
             "{}{}{}{}",
             if val.lt() { "L" } else { "·" },
@@ -71,7 +71,7 @@ pub fn registers(curr: &CpuSnapshot, prev: &CpuSnapshot) {
     println!();
 }
 
-pub fn memory<const SYSTEM: gecko::SystemId>(mmio: &gecko::mmio::Mmio<SYSTEM>, addr: u32) {
+pub fn memory<const SYSTEM: recko::SystemId>(mmio: &recko::mmio::Mmio<SYSTEM>, addr: u32) {
     let aligned_addr = addr & !0xF;
     let start = aligned_addr.wrapping_sub(0x40);
     let data = mmio.virt_slice(start, 0x80);
@@ -91,7 +91,7 @@ pub fn memory<const SYSTEM: gecko::SystemId>(mmio: &gecko::mmio::Mmio<SYSTEM>, a
     }
 }
 
-pub fn vi(vi: &gecko::flipper::vi::VideoInterface) {
+pub fn vi(vi: &recko::flipper::vi::VideoInterface) {
     println!("Display Configuration: {:?}", vi.dcr);
     println!("Bottom Field Base: {:08X?}", vi.bfbl);
     println!("Top Field Base: {:08X?}", vi.tfbl);
@@ -193,7 +193,7 @@ fn exi_channel(ch: &ExiChannelView) {
     println!("    Immediate Data:       0x{:08X}", ch.immediate_data);
 }
 
-pub fn exi(exi: &gecko::flipper::exi::ExternalInterface) {
+pub fn exi(exi: &recko::flipper::exi::ExternalInterface) {
     println!("EXI:");
     exi_channel(&ExiChannelView {
         name: "Channel 0",

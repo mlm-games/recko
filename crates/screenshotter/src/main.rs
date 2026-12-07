@@ -57,11 +57,11 @@ fn main() {
         std::process::exit(1);
     }
 
-    let mem_max = std::env::var("GECKO_WORKER_MEM_MAX").unwrap_or_else(|_| WORKER_MEM_MAX_DEFAULT.to_owned());
+    let mem_max = std::env::var("RECKO_WORKER_MEM_MAX").unwrap_or_else(|_| WORKER_MEM_MAX_DEFAULT.to_owned());
     let capped = cgroup_cap_available();
     if capped {
         println!(
-            "Confining each worker to a {mem_max} memory-capped cgroup scope (override with GECKO_WORKER_MEM_MAX)."
+            "Confining each worker to a {mem_max} memory-capped cgroup scope (override with RECKO_WORKER_MEM_MAX)."
         );
     } else {
         eprintln!("fuckyfucky");

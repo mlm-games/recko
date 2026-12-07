@@ -2,7 +2,7 @@ use crate::config::InputConfig;
 use crate::device::{Capabilities, PortInput};
 use crate::mapping::{GcProfile, PointerSource, WiiProfile};
 use crate::{mapping, merge, sdl};
-use gecko::{GC, HostInput, InputSink, SystemId, WII};
+use recko::{GC, HostInput, InputSink, SystemId, WII};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 

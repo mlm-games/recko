@@ -1,6 +1,6 @@
 use clap::Parser;
-use gecko::HostInput;
-use gecko::wii::Wii;
+use recko::HostInput;
+use recko::wii::Wii;
 use std::time::Instant;
 
 #[derive(Parser)]

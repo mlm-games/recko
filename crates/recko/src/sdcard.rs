@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 const CAPACITY_UNIT: usize = 256 * 1024;
 const MAX_CAPACITY: usize = CAPACITY_UNIT * 4096;
 
-const TIMESTAMPS_FILE: &str = ".gecko-timestamps.json";
+const TIMESTAMPS_FILE: &str = ".recko-timestamps.json";
 
 type SdDirectory<'a, 'b> =
     fatfs::Dir<'a, StdIoWrapper<&'b mut Cursor<Vec<u8>>>, DefaultTimeProvider, LossyOemCpConverter>;

@@ -1,4 +1,4 @@
-use gecko::flipper::gx::constants::NOP_CMD;
+use recko::flipper::gx::constants::NOP_CMD;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 

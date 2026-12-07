@@ -1,8 +1,8 @@
-use gecko::flipper::dsp::Dsp;
-use gecko::flipper::dsp::core::Registers;
-use gecko::flipper::dsp::instruction::{Instruction, opcode};
-use gecko::flipper::dsp::regs::ControlStatus;
-use gecko::gamecube::GameCube;
+use recko::flipper::dsp::Dsp;
+use recko::flipper::dsp::core::Registers;
+use recko::flipper::dsp::instruction::{Instruction, opcode};
+use recko::flipper::dsp::regs::ControlStatus;
+use recko::gamecube::GameCube;
 use std::path::{Path, PathBuf};
 
 const TEST_PC: u16 = 62;
@@ -444,7 +444,7 @@ fn run_case(emu: &mut GameCube, case: &TestCase, jit: bool) -> (TestState, bool)
     let mut runaway = false;
 
     if jit {
-        emu.execution_mode = gecko::system::ExecutionMode::Jit;
+        emu.execution_mode = recko::system::ExecutionMode::Jit;
 
         let mut steps = 0u64;
         loop {
@@ -459,7 +459,7 @@ fn run_case(emu: &mut GameCube, case: &TestCase, jit: bool) -> (TestState, bool)
             steps += 1024;
         }
     } else {
-        emu.execution_mode = gecko::system::ExecutionMode::Interpreter;
+        emu.execution_mode = recko::system::ExecutionMode::Interpreter;
 
         let mut steps = 0u64;
         while !emu.dsp.csr.halt() {

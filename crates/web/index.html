@@ -4,7 +4,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Gecko</title>
+    <title>Recko</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"></script>
@@ -95,13 +95,13 @@
     </style>
 </head>
 
-<body x-data="gecko">
+<body x-data="recko">
     <!-- shoutout to hazel, vxpm, geo, pdawg, lycoder and everyone else :> -->
 
     <main class="container py-5 min-vh-100 d-flex flex-column justify-content-center" style="max-width: 520px"
         x-show.important="!running">
         <header class="text-center mb-4">
-            <h1 class="fw-bold mb-1">Gecko</h1>
+            <h1 class="fw-bold mb-1">Recko</h1>
             <p class="text-body-secondary mb-0">The GameCube and Wii LLE and HLE emulator!</p>
         </header>
 
@@ -183,7 +183,7 @@
                         <a class="link-success text-decoration-none"
                             href="https://github.com/dolphin-emu/dolphin/tree/master/docs/DSP/free_dsp_rom"
                             target="_blank" rel="noopener" data-bs-toggle="tooltip"
-                            data-bs-title="Without a file, Gecko uses the free DSP ROM replacement from the Dolphin project (click to open). A dump from your own console is the most accurate choice."><i class="bi bi-info-circle"></i></a>
+                            data-bs-title="Without a file, Recko uses the free DSP ROM replacement from the Dolphin project (click to open). A dump from your own console is the most accurate choice."><i class="bi bi-info-circle"></i></a>
                     </label>
                     <div class="input-group">
                         <input type="file" class="form-control" accept=".bin" id="file-dsp" data-file="dsp"
@@ -268,9 +268,9 @@
 
         <footer class="text-center mt-4">
             <a class="link-body-emphasis link-opacity-75 link-opacity-100-hover text-decoration-none"
-                href="https://github.com/ioncodes/gecko" target="_blank" rel="noopener">
+                href="https://github.com/ioncodes/recko" target="_blank" rel="noopener">
                 <i class="bi bi-github"></i>
-                ioncodes/gecko
+                ioncodes/recko
             </a>
         </footer>
     </main>
@@ -316,7 +316,7 @@
             persistent_files_generation,
             restore_file,
             start_emulator,
-        } from './pkg/gecko_web.js';
+        } from './pkg/recko_web.js';
 
         if (typeof GPUDevice !== 'undefined') {
             const createRenderPipeline = GPUDevice.prototype.createRenderPipeline;
@@ -418,7 +418,7 @@
         const settings = {
             get(key) {
                 try {
-                    return localStorage.getItem(`gecko.${key}`);
+                    return localStorage.getItem(`recko.${key}`);
                 } catch {
                     return null;
                 }
@@ -426,13 +426,13 @@
 
             set(key, value) {
                 try {
-                    localStorage.setItem(`gecko.${key}`, value);
+                    localStorage.setItem(`recko.${key}`, value);
                 } catch {}
             },
         };
 
         const database = new Promise((resolve, reject) => {
-            const request = indexedDB.open('gecko', 2);
+            const request = indexedDB.open('recko', 2);
             request.onupgradeneeded = () => {
                 for (const store of ['files', 'saves', 'states']) {
                     if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store);
@@ -506,7 +506,7 @@
             return null;
         }
 
-        Alpine.data('gecko', () => ({
+        Alpine.data('recko', () => ({
             running: false,
             starting: false,
             paused: false,

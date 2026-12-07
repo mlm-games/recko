@@ -14,7 +14,7 @@ use mcp::state::{EmuState, RunMode, Shared};
 use mcp::{boot, worker};
 
 #[derive(Parser, Debug)]
-#[command(name = "mcp", about = "MCP server exposing the gecko GameCube/Wii emulator to LLMs")]
+#[command(name = "mcp", about = "MCP server exposing the recko GameCube/Wii emulator to LLMs")]
 struct Cli {
     #[arg(
         long,
@@ -25,7 +25,7 @@ struct Cli {
     starlet_lle: bool,
 
     #[command(flatten)]
-    console: Option<gecko::ConsoleFiles>,
+    console: Option<recko::ConsoleFiles>,
 
     #[arg(
         long,

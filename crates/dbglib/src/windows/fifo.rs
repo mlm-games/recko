@@ -1,6 +1,6 @@
 use egui::Context;
 use egui_phosphor::regular as icons;
-use gecko::flipper::gx::recorder::{FifoRecorder, RecorderState};
+use recko::flipper::gx::recorder::{FifoRecorder, RecorderState};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FifoRecorderAction {

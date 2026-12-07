@@ -4,9 +4,9 @@ use crate::{
     BindGroupCacheKey, CachedTexture, DRAW_UNIFORMS_SIZE, DrawUniforms, FRAME_UNIFORMS_SIZE, FrameUniforms, GxRenderer,
     SamplerKey, helpers,
 };
-use gecko::flipper::gx::draw::Primitive;
-use gecko::flipper::gx::regs::CullMode;
-use gecko::host::{DrawSegment, DrawState, GxAction};
+use recko::flipper::gx::draw::Primitive;
+use recko::flipper::gx::regs::CullMode;
+use recko::host::{DrawSegment, DrawState, GxAction};
 use glam::{Mat4, UVec4, Vec4};
 #[cfg(feature = "gx-stats")]
 use std::sync::atomic::Ordering;
@@ -62,7 +62,7 @@ fn pack_u32_slice_to_uvec4x4(data: &[u32]) -> [UVec4; 4] {
 
 fn build_frame_uniform(
     draw: &DrawState,
-    alpha_cmp: gecko::flipper::gx::regs::AlphaCompare,
+    alpha_cmp: recko::flipper::gx::regs::AlphaCompare,
     efb_scale: u32,
 ) -> FrameUniforms {
     FrameUniforms {
@@ -196,14 +196,14 @@ impl GxRenderer {
     /// `scratch_vertices` so each `Draw`'s `base_vertex` indexes correctly.
     pub fn replace_vertex_scratch(
         &mut self,
-        new_scratch: Vec<gecko::host::DrawVertex>,
-    ) -> Vec<gecko::host::DrawVertex> {
+        new_scratch: Vec<recko::host::DrawVertex>,
+    ) -> Vec<recko::host::DrawVertex> {
         std::mem::replace(&mut self.scratch_vertices, new_scratch)
     }
 
     /// Wrapper around [`Self::process_action`] for sinks that wrap a
     /// `GxRenderer` in a `Mutex` (and therefore can't expose this renderer's
-    /// `scratch_vertices` directly to the gecko side via the `RenderSink`
+    /// `scratch_vertices` directly to the recko side via the `RenderSink`
     /// trait). Maintains the invariant that `external_scratch` and
     /// `self.scratch_vertices` stay length-synced across `exec` calls: any
     /// new vertices appended to `external_scratch` since the last sync are
@@ -215,7 +215,7 @@ impl GxRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         action: &GxAction,
-        external_scratch: &mut Vec<gecko::host::DrawVertex>,
+        external_scratch: &mut Vec<recko::host::DrawVertex>,
     ) {
         if external_scratch.len() > self.scratch_vertices.len() {
             let start = self.scratch_vertices.len();
@@ -447,7 +447,7 @@ impl GxRenderer {
                 self.texture_cache.insert(
                     *id,
                     CachedTexture {
-                        fmt: gecko::flipper::gx::draw::TextureFormat::CI8,
+                        fmt: recko::flipper::gx::draw::TextureFormat::CI8,
                         native_w: *width,
                         native_h: *height,
                         texture,

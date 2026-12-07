@@ -219,5 +219,5 @@ pub fn timestamped_path(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    gecko::paths::resolve("screenshots").join(format!("{prefix}_{millis}.png"))
+    recko::paths::resolve("screenshots").join(format!("{prefix}_{millis}.png"))
 }

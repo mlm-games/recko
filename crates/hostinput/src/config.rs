@@ -1,7 +1,7 @@
 use crate::device::Button;
 use crate::mapping::{GcProfile, PointerSource, WiiProfile};
-use gecko::flipper::si::pad;
-use gecko::hollywood::starlet::hle::usb;
+use recko::flipper::si::pad;
+use recko::hollywood::starlet::hle::usb;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

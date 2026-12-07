@@ -1,11 +1,11 @@
 use serde::Deserialize;
 
-const REPO: &str = "ioncodes/gecko";
-const SELF_SHA: &str = env!("GECKO_GIT_SHA");
-const SELF_DATE: &str = env!("GECKO_COMMIT_DATE");
+const REPO: &str = "ioncodes/recko";
+const SELF_SHA: &str = env!("RECKO_GIT_SHA");
+const SELF_DATE: &str = env!("RECKO_COMMIT_DATE");
 
-const RELEASE_PAGE: &str = "https://github.com/ioncodes/gecko/releases/tag/release";
-const NIGHTLY_PAGE: &str = "https://github.com/ioncodes/gecko/releases/tag/nightly";
+const RELEASE_PAGE: &str = "https://github.com/ioncodes/recko/releases/tag/release";
+const NIGHTLY_PAGE: &str = "https://github.com/ioncodes/recko/releases/tag/nightly";
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
@@ -46,7 +46,7 @@ pub async fn check() -> Outcome {
         return Outcome::Failed("this build has no embedded commit".to_owned());
     }
 
-    let client = match reqwest::Client::builder().user_agent("gecko-updater").build() {
+    let client = match reqwest::Client::builder().user_agent("recko-updater").build() {
         Ok(client) => client,
         Err(err) => return Outcome::Failed(err.to_string()),
     };

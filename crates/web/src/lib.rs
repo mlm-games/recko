@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::ViewportId;
-use gecko::audio::{AidBlock, AudioSink};
-use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::flipper::vi::regs::RefreshRate;
-use gecko::hollywood::starlet::hle::usb;
-use gecko::host::{DrawVertex, GxAction, RenderSink};
-use gecko::sdcard::SdCard;
-use gecko::{ConsoleFiles, GC, GameCube, HostInput, System, SystemId, WII, Wii};
+use recko::audio::{AidBlock, AudioSink};
+use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
+use recko::flipper::vi::regs::RefreshRate;
+use recko::hollywood::starlet::hle::usb;
+use recko::host::{DrawVertex, GxAction, RenderSink};
+use recko::sdcard::SdCard;
+use recko::{ConsoleFiles, GC, GameCube, HostInput, System, SystemId, WII, Wii};
 use image::{ChunkedData, Dol};
 use wasm_bindgen::prelude::*;
 use winit::application::ApplicationHandler;
@@ -86,10 +86,10 @@ type WebSinkQueue = Arc<Mutex<WebSinkShared>>;
 /// RenderSink that queues actions for synchronous processing on the main thread.
 struct WebSink {
     shared: WebSinkQueue,
-    /// Vertex scratch handed to the gecko side via
+    /// Vertex scratch handed to the recko side via
     /// [`RenderSink::vertex_scratch`]. Cleared when the main thread bumps
     /// `shared.epoch` (frame boundary) and again on any action that resets
-    /// the renderer's scratch — keeping the gecko side's `base_vertex` in
+    /// the renderer's scratch — keeping the recko side's `base_vertex` in
     /// step with the per-message deltas we ship to the drainer.
     scratch: Vec<DrawVertex>,
     /// How much of `scratch` has been shipped in a prior `exec` message.
@@ -406,7 +406,7 @@ impl State {
         #[cfg(not(feature = "debug"))]
         emulator.run_until_vsync();
 
-        let emulated = gecko::scheduler::cycles_to_duration(S, emulator.scheduler.cycles - start_cycles);
+        let emulated = recko::scheduler::cycles_to_duration(S, emulator.scheduler.cycles - start_cycles);
         self.lag_ms -= emulated.as_secs_f64() * 1000.0;
 
         let now = now_ms();
@@ -603,7 +603,7 @@ struct PendingPromise {
 }
 
 impl PendingPromise {
-    fn settle(self, result: Result<JsValue, gecko::savestate::StateError>) {
+    fn settle(self, result: Result<JsValue, recko::savestate::StateError>) {
         let _ = match result {
             Ok(value) => self.resolve.call1(&JsValue::NULL, &value),
             Err(err) => self.reject.call1(&JsValue::NULL, &err.to_string().into()),
@@ -640,7 +640,7 @@ impl<const S: SystemId> ApplicationHandler<Command> for App<S> {
 
         let window = Arc::new(
             event_loop
-                .create_window(Window::default_attributes().with_title("Gecko").with_append(true))
+                .create_window(Window::default_attributes().with_title("Recko").with_append(true))
                 .unwrap(),
         );
 
@@ -721,7 +721,7 @@ impl<const S: SystemId> ApplicationHandler<Command> for App<S> {
                         position.x as f32 / size.width.max(1) as f32,
                         position.y as f32 / size.height.max(1) as f32,
                     );
-                    *ir_pointer = Some(gecko::input::aim_to_ir(aim.0, aim.1));
+                    *ir_pointer = Some(recko::input::aim_to_ir(aim.0, aim.1));
                     self.emulator.apply_host_input(&self.input);
                 }
             }
@@ -907,35 +907,35 @@ impl Emulator {
 pub fn restore_file(path: String, data: Vec<u8>) {
     let path = Path::new(&path);
     if let Some(parent) = path.parent() {
-        gecko::vfs::create_dir_all(parent).unwrap();
+        recko::vfs::create_dir_all(parent).unwrap();
     }
 
-    gecko::vfs::write(path, data).unwrap();
+    recko::vfs::write(path, data).unwrap();
 }
 
 #[wasm_bindgen]
 pub fn persistent_files_generation() -> f64 {
-    gecko::vfs::generation() as f64
+    recko::vfs::generation() as f64
 }
 
 #[wasm_bindgen]
 pub fn persistent_files() -> js_sys::Array {
     let files = js_sys::Array::new();
-    for directory in [Path::new(INTERNAL_DIRECTORY), gecko::paths::fs_root().as_path()] {
+    for directory in [Path::new(INTERNAL_DIRECTORY), recko::paths::fs_root().as_path()] {
         collect_files(directory, &files);
     }
     files
 }
 
 fn collect_files(directory: &Path, files: &js_sys::Array) {
-    let Ok(entries) = gecko::vfs::read_dir(directory) else {
+    let Ok(entries) = recko::vfs::read_dir(directory) else {
         return;
     };
 
     for path in entries.flatten().map(|entry| entry.path()) {
-        if gecko::vfs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+        if recko::vfs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
             collect_files(&path, files);
-        } else if let Ok(data) = gecko::vfs::read(&path) {
+        } else if let Ok(data) = recko::vfs::read(&path) {
             let path = JsValue::from(path.to_string_lossy().as_ref());
             files.push(&js_sys::Array::of2(&path, &js_sys::Uint8Array::from(data.as_slice())));
         }
@@ -979,7 +979,7 @@ pub fn start_emulator(
 
     if name.ends_with(".dol") {
         let data = rom_data.into_vec();
-        let game_id = gecko::jit::cache::dol_cache_id(&data);
+        let game_id = recko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         return match (wii_dol, lle) {
             (true, true) => {
@@ -1017,11 +1017,11 @@ fn console_files(
     nand: Option<Vec<u8>>,
 ) -> ConsoleFiles {
     let directory = Path::new("console");
-    gecko::vfs::create_dir_all(directory).unwrap();
+    recko::vfs::create_dir_all(directory).unwrap();
 
     let store = |name: &str, data: Vec<u8>| {
         let path = directory.join(name);
-        gecko::vfs::write(&path, data).unwrap();
+        recko::vfs::write(&path, data).unwrap();
         path
     };
 

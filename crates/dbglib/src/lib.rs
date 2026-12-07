@@ -4,8 +4,8 @@ pub mod windows;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 
-use gecko::scheduler::{DSP_BATCH_SIZE, Handler, cpu_cycles_per_dsp_tick};
-use gecko::system::{System, SystemId};
+use recko::scheduler::{DSP_BATCH_SIZE, Handler, cpu_cycles_per_dsp_tick};
+use recko::system::{System, SystemId};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum EmulatorState {
@@ -161,7 +161,7 @@ impl Debugger {
                         break;
                     }
                 }
-                gecko::flipper::dsp::refresh_interrupts(emulator);
+                recko::flipper::dsp::refresh_interrupts(emulator);
                 emulator
                     .scheduler
                     .schedule_in(cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE, Handler::DspBatch);
@@ -186,7 +186,7 @@ impl Debugger {
                             break;
                         }
                     }
-                    gecko::flipper::dsp::refresh_interrupts(emulator);
+                    recko::flipper::dsp::refresh_interrupts(emulator);
                     emulator
                         .scheduler
                         .schedule_in(cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE, Handler::DspBatch);

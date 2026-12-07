@@ -1,6 +1,6 @@
 use clap::Parser;
-use gecko::system::{GC, System, SystemId, WII};
-use gecko::{GameCube, HostInput, Wii};
+use recko::system::{GC, System, SystemId, WII};
+use recko::{GameCube, HostInput, Wii};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -38,12 +38,12 @@ fn main() {
 
 fn run(args: Args) {
     std::fs::create_dir_all(&args.data_dir).unwrap();
-    gecko::paths::set_base(&args.data_dir);
+    recko::paths::set_base(&args.data_dir);
 
     let dvd = image::load_dvd(std::fs::read(&args.dvd).expect("read disc"));
     let game_id = dvd.header().game_id();
     println!("game_id={game_id}");
-    gecko::profile::frame_timings::take();
+    recko::profile::frame_timings::take();
 
     let start = Instant::now();
     if dvd.header().is_wii() {
@@ -108,7 +108,7 @@ fn report(phase: &str, frames: u64, seconds: f64) {
         frames as f64 / seconds
     );
 
-    let timings = gecko::profile::frame_timings::take();
+    let timings = recko::profile::frame_timings::take();
     for (name, (count, ns)) in ["dsp_compile", "vertex_compile", "dsp_run"].into_iter().zip(timings) {
         println!("phase={phase} metric={name} count={count} ns={ns}");
     }

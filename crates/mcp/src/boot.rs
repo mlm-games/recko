@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
-use gecko::HostInput;
-use gecko::gamecube::GameCube;
-use gecko::wii::Wii;
+use recko::HostInput;
+use recko::gamecube::GameCube;
+use recko::wii::Wii;
 use image::Dol;
 
 use crate::sink::{Introspection, McpSink};
@@ -63,7 +63,7 @@ pub fn boot(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
-    starlet_lle: Option<&gecko::ConsoleFiles>,
+    starlet_lle: Option<&recko::ConsoleFiles>,
 ) -> BootResult {
     let dvd = image::load_dvd(disc_bytes);
 
@@ -111,14 +111,14 @@ pub fn boot_dol(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
-    starlet_lle: Option<&gecko::ConsoleFiles>,
+    starlet_lle: Option<&recko::ConsoleFiles>,
 ) -> BootResult {
     let dol = Dol::parse(dol_bytes);
     let sink = make_sink(gx, device, queue, introspect);
 
     let backend = if wii {
         Backend::Wii(finalize_wii(
-            Wii::with_image_and_starlet_lle(&dol, starlet_lle, gecko::sdcard::SdCard::default()),
+            Wii::with_image_and_starlet_lle(&dol, starlet_lle, recko::sdcard::SdCard::default()),
             dsp_rom,
             coef_rom,
             sink,

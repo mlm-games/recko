@@ -1,7 +1,7 @@
 use super::slice::{CmdKind, Command};
-use gecko::flipper::gx::constants::*;
-use gecko::flipper::gx::draw::Primitive;
-use gecko::flipper::gx::regs::*;
+use recko::flipper::gx::constants::*;
+use recko::flipper::gx::draw::Primitive;
+use recko::flipper::gx::regs::*;
 
 pub fn array_name(i: usize) -> String {
     match i {

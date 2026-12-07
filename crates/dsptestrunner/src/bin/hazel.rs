@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use gecko::gamecube::GameCube;
-use gecko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
+use recko::gamecube::GameCube;
+use recko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
 use image::Dol;
 
 const STDOUT_ADDR: u32 = 0x0C00_7000;
@@ -50,7 +50,7 @@ impl DspTestHarness {
 }
 
 #[rustfmt::skip]
-impl Host<{ gecko::system::GC }> for DspTestHarness {
+impl Host<{ recko::system::GC }> for DspTestHarness {
     fn hook_state(&self) -> HookState { self.hook_state.clone() }
 
     fn on_cpu_pre(&mut self, _emu: &mut GameCube) {}

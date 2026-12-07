@@ -1,6 +1,6 @@
 <div align="center">
 
-# Gecko
+# Recko
 
 A cross-platform GameCube/Wii emulator and debugger written in Rust.
 
@@ -13,7 +13,7 @@ A cross-platform GameCube/Wii emulator and debugger written in Rust.
 
 ## Status
 
-Gecko is still in development but has reached a state where most games I tested work very well, though some will still have varying degrees of issues. Refer to the screenshot databases to gauge compatiblity:
+Recko is still in development but has reached a state where most games I tested work very well, though some will still have varying degrees of issues. Refer to the screenshot databases to gauge compatiblity:
 - [GameCube](https://emu.layle.dev/gecko-gc)
 - [Wii](https://emu.layle.dev/gecko-wii)
 
@@ -24,7 +24,7 @@ Gecko now also has a [**community driven** compatibility database](https://gecko
 
 ## Features
 
-Gecko is developed with homebrew development and reverse engineering in mind, but also aims to provide a faithful and playable experience!
+Recko is developed with homebrew development and reverse engineering in mind, but also aims to provide a faithful and playable experience!
 
 - Cross-platform: Windows, Linux and macOS
   - x86 and ARM supported on each platform
@@ -71,9 +71,9 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
   - [incl. debugging capabilities](https://gecko.layle.dev/dbg)
 
 ## Usage
-Prebuilt releases (including debug builds) can be downloaded [here](https://github.com/ioncodes/gecko/releases). Gecko boots most games without any system files, using Dolphin's DSP ROM and an IPL HLE. Real dumps can still be used and are more accurate, please refer to the ["Required Files"](https://github.com/ioncodes/gecko#required-files) chapter.
+Prebuilt releases (including debug builds) can be downloaded [here](https://github.com/ioncodes/recko/releases). Recko boots most games without any system files, using Dolphin's DSP ROM and an IPL HLE. Real dumps can still be used and are more accurate, please refer to the ["Required Files"](https://github.com/ioncodes/recko#required-files) chapter.
 
-A modern and friendly experience is provided via `gecko` ([short preview on YouTube](https://www.youtube.com/watch?v=aCQSc70FV4k)):
+A modern and friendly experience is provided via `recko` ([short preview on YouTube](https://www.youtube.com/watch?v=aCQSc70FV4k)):
 
 ![launcher](images/launcher.png)
 
@@ -86,7 +86,7 @@ For Starlet HLE you can also import an optional Wii NAND folder containing `titl
 The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` and `.zip` files. Double-clicking on a row opens a dedicated player window for that game. For manual setup, place optional DSP dumps and, if using real IPL boot, a decoded GameCube IPL inside `system` using the names below. Data paths are relative to the working directory or `GECKO_DATA_DIR` when set:
 
 ```sh
-<gecko data dir>/
+<recko data dir>/
   config.toml                # settings, auto-generated
   cache/library.bin          # cached library, auto-generated
   screenshots/               # F12 screenshots, auto-generated
@@ -127,7 +127,7 @@ I recommend watching [this YouTube video](https://www.youtube.com/watch?v=pKlK5k
 6. Booting into BootMii
 7. Playing homebrew from The Homebrew Channel
 
-Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. The launcher can also use the files imported by guided setup, see [Usage](#usage). LLE is still in development and does not support savestates.
+Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `recko` launcher. The launcher can also use the files imported by guided setup, see [Usage](#usage). LLE is still in development and does not support savestates.
 
 Supply the [required console files](#starlet-lle) with each launch. These examples keep NAND changes in memory with `--nand-read-only`. Omit that option to save changes directly to the NAND image.
 
@@ -166,7 +166,7 @@ Gamepads are supported on all frontends through SDL3. Xbox, DualSense (PS5) and 
 
 On Wii, the pointer source is picked automatically based on what the connected gamepad can do: gyro aiming on a DualSense (press `R3` to recenter), right stick otherwise, mouse as the fallback. The DualSense touchpad can also act as an pointer. Its accelerometer drives Wiimote motion directly, so physically shaking the controller shakes the Wiimote. Pads without motion sensors use `R1` as a shake button instead. The right stick doubles as the Wiimote D-pad whenever it is not serving as the pointer, and game rumble is forwarded to the controller on both GameCube and Wii.
 
-Bindings, pointer source, sensitivity and axis inversion are configurable in `gecko` under `Settings > Controller Bindings`, persisted in the `[input]` section of `config.toml` (see [`other/example.conf`](other/example.conf) for every option). `tinyapp` uses the default bindings and points with the mouse. Pass `--pointer gyro|stick|touchpad|auto` to override.
+Bindings, pointer source, sensitivity and axis inversion are configurable in `recko` under `Settings > Controller Bindings`, persisted in the `[input]` section of `config.toml` (see [`other/example.conf`](other/example.conf) for every option). `tinyapp` uses the default bindings and points with the mouse. Pass `--pointer gyro|stick|touchpad|auto` to override.
 
 Keyboard and player-window hotkeys are configurable the same way under `Settings > Keyboard Bindings`, persisted in the `[keyboard]` section of `config.toml`. The keyboard and hotkey tables below are the defaults.
 
@@ -229,7 +229,7 @@ Keyboard and player-window hotkeys are configurable the same way under `Settings
 | `F11`   | Screenshot the full window                                         |
 | `F12`   | Screenshot the emulated framebuffer only                           |
 
-`gecko` player window:
+`recko` player window:
 
 | Key     | Action                                                                 |
 | ------- | ---------------------------------------------------------------------- |
@@ -239,7 +239,7 @@ Keyboard and player-window hotkeys are configurable the same way under `Settings
 | `F7`    | Load state                                                             |
 | `F10`   | Toggle borderless fullscreen                                           |
 | `F11`   | Toggle the FPS and emulation speed overlay                             |
-| `F12`   | Screenshot the emulated framebuffer to `<gecko data dir>/screenshots/` |
+| `F12`   | Screenshot the emulated framebuffer to `<recko data dir>/screenshots/` |
 
 </details>
 
@@ -290,11 +290,11 @@ Nunchuk:
 
 ### Texture packs
 
-The main `gecko` app and `tinyapp` load Dolphin `tex1_` texture packs automatically from
+The main `recko` app and `tinyapp` load Dolphin `tex1_` texture packs automatically from
 `texturepacks/<game ID>/` in the data directory (the working directory by default,
 or `GECKO_DATA_DIR`).
 
-In the Gecko app, use **Settings -> Graphics -> Texture Packs (restart game)** to
+In the Recko app, use **Settings -> Graphics -> Texture Packs (restart game)** to
 toggle replacements. In tinyapp, use `--no-texture-packs` to disable them or
 `--texture-pack-dir <directory>` to select a different pack root.
 
@@ -302,7 +302,7 @@ toggle replacements. In tinyapp, use `--no-texture-packs` to disable them or
 
 Wii savestates are supported with Starlet HLE only. Do not use the save/load actions or `--load-state` in an LLE session.
 
-`tinyapp`, `debugger` and the `gecko` player support saving and loading GameCube and Wii emulation state with `F5` and `F7`. The debugger also provides Save State and Load State menu actions. In `gecko`, these hotkeys are configurable under `Settings > Keyboard Bindings`; requests made while paused are processed after emulation resumes.
+`tinyapp`, `debugger` and the `recko` player support saving and loading GameCube and Wii emulation state with `F5` and `F7`. The debugger also provides Save State and Load State menu actions. In `recko`, these hotkeys are configurable under `Settings > Keyboard Bindings`; requests made while paused are processed after emulation resumes.
 
 Each game has one state slot at `<data dir>/cache/<game ID>/state.gkst`; saving again overwrites it. The data directory defaults to the executable's directory and can be overridden with `GECKO_DATA_DIR`. Sessions without a game ID use `cache/default/state.gkst`.
 
@@ -310,7 +310,7 @@ Each game has one state slot at `<data dir>/cache/<game ID>/state.gkst`; saving 
 
 ### Freecam (experimental)
 
-In `debugger`, open `Windows > GX`, expand `Freecam` and enable `Unlock camera`. Freecam controls are not exposed in `tinyapp` or the `gecko` player.
+In `debugger`, open `Windows > GX`, expand `Freecam` and enable `Unlock camera`. Freecam controls are not exposed in `tinyapp` or the `recko` player.
 
 | Input                            | Action                                 |
 | -------------------------------- | -------------------------------------- |
@@ -324,10 +324,10 @@ The panel also provides a speed slider and `Reset view` button. Game input is su
 
 ## Required files
 
-Gecko does not ship original console ROMs. A built-in IPL HLE replacement is available for GameCube disc boot.
+Recko does not ship original console ROMs. A built-in IPL HLE replacement is available for GameCube disc boot.
 
 > [!NOTE]
-> Gecko embeds Dolphin's DSP ROM replacement (`dsp_rom.bin` and `dsp_coef.bin` from [`Data/Sys/GC`](https://github.com/dolphin-emu/dolphin/tree/master/Data/Sys/GC), source in [`docs/DSP/free_dsp_rom`](https://github.com/dolphin-emu/dolphin/tree/master/docs/DSP/free_dsp_rom)) and uses it whenever no DSP dump is provided. It is written by the Dolphin team, not dumped from hardware. It covers the common AX and Zelda audio ucodes, however, it may still cause issues. If anything misbehaves, try real dumps.
+> Recko embeds Dolphin's DSP ROM replacement (`dsp_rom.bin` and `dsp_coef.bin` from [`Data/Sys/GC`](https://github.com/dolphin-emu/dolphin/tree/master/Data/Sys/GC), source in [`docs/DSP/free_dsp_rom`](https://github.com/dolphin-emu/dolphin/tree/master/docs/DSP/free_dsp_rom)) and uses it whenever no DSP dump is provided. It is written by the Dolphin team, not dumped from hardware. It covers the common AX and Zelda audio ucodes, however, it may still cause issues. If anything misbehaves, try real dumps.
 
 Reference SHA-256 hashes (these are the files the project is developed against):
 
@@ -345,7 +345,7 @@ Reference SHA-256 hashes (these are the files the project is developed against):
 - DSP IROM (optional, Dolphin's is used by default)
 - DSP coefficient ROM (optional, Dolphin's is used by default)
 
-For IPL HLE in `tinyapp`, pass `--dvd` without `--ipl`. In the `gecko` app, enable **Settings -> Boot -> IPL HLE (GameCube)**.
+For IPL HLE in `tinyapp`, pass `--dvd` without `--ipl`. In the `recko` app, enable **Settings -> Boot -> IPL HLE (GameCube)**.
 
 If using a real IPL and you only have an encoded copy, decode it first with multitool (guided setup does this automatically):
 
@@ -404,19 +404,19 @@ This is a table of the main projects. Refer to `crates/` to find out about all a
 
 | Crate        | Description                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `app`        | End-user library browser (binary name `gecko`): iced-based game list, double-click to play, per-game player window              |
+| `app`        | End-user library browser (binary name `recko`): iced-based game list, double-click to play, per-game player window              |
 | `tinyapp`    | Lightweight emulator application with an egui/wgpu GUI, optional Lua scripting                                                  |
 | `debugger`   | Interactive GUI debugger built on egui with rendering support, hooks and scripting capabilities                                 |
 | `web`        | WebAssembly build of the emulator for browser deployment via wasm-bindgen, with optional debug UI                               |
 | `multitool`  | CLI utility for analyzing, disassembling and extracting GC/Wii binaries/images (DOL, IPL, ISO/RVZ) with support for PPC and DSP |
-| `fifoplayer` | Plays (and debugs via `--debug`) a recorded `.dff` fifo log. Supports replays generated from Dolphin and Gecko's debugger       |
+| `fifoplayer` | Plays (and debugs via `--debug`) a recorded `.dff` fifo log. Supports replays generated from Dolphin and Recko's debugger       |
 
 ## Building
 
 ```sh
 git submodule init && git submodule update
 
-cargo build -p gecko-app --release                               # game launcher (binary: gecko)
+cargo build -p recko-app --release                               # game launcher (binary: recko)
 cargo build -p tinyapp --release                                 # tinyapp
 cargo build -p debugger --release                                # debugger
 cargo build -p multitool --release                               # multitool
@@ -424,17 +424,17 @@ cargo build -p fifoplayer --release                              # fifo player a
 wasm-pack build crates/web --target web --out-dir pkg --release  # web version
 ```
 
-> Release builds compile out all tracing output (the `gecko` crate pins `tracing` with `release_max_level_off`), so `--release` binaries are silent. Build with `--profile dev` if you want log messages.
+> Release builds compile out all tracing output (the `recko` crate pins `tracing` with `release_max_level_off`), so `--release` binaries are silent. Build with `--profile dev` if you want log messages.
 
 ### Features
 
-Debug features live in the core `gecko` and `backend-wgpu` crates. Frontends only declare features that their own code uses, so enable core features directly with the `crate/feature` syntax. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
+Debug features live in the core `recko` and `backend-wgpu` crates. Frontends only declare features that their own code uses, so enable core features directly with the `crate/feature` syntax. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
 
 ```sh
-cargo run -p tinyapp --features gecko/jit-stats,backend-wgpu/gx-stats -- --heatmap --dvd game.rvz
+cargo run -p tinyapp --features recko/jit-stats,backend-wgpu/gx-stats -- --heatmap --dvd game.rvz
 ```
 
-Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`) are defined once in `gecko::debug::DebugOptions`. They appear in a frontend's `--help` only when the matching feature is enabled.
+Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`) are defined once in `recko::debug::DebugOptions`. They appear in a frontend's `--help` only when the matching feature is enabled.
 
 <details>
 
@@ -442,11 +442,11 @@ Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`
 
 #### `tinyapp`
 
-`tinyapp` always builds with `gecko/fps-counter`.
+`tinyapp` always builds with `recko/fps-counter`.
 
 | Flag                  | Default | Description                                                                                                      |
 | --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
-| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `gecko/hooks` + the `scripting` crate).    |
+| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `recko/hooks` + the `scripting` crate).    |
 | `scripting-mut-traps` |   off   | Implies `scripting`: lets scripted hooks re-register themselves at runtime (`scripting/hooks-mut-traps`).        |
 | `renderdoc-capture`   |   off   | Enables `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
 | `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation into the core and the wgpu backend; reports on shutdown.             |
@@ -456,7 +456,7 @@ Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`
 
 #### `debugger`
 
-`debugger` always builds with `gecko/hooks`, `gecko/audio-wav-dump`, `image/symbols` (ELF/IDA symbol parsing), and the full `scripting` crate enabled.
+`debugger` always builds with `recko/hooks`, `recko/audio-wav-dump`, `image/symbols` (ELF/IDA symbol parsing), and the full `scripting` crate enabled.
 
 | Flag                | Default | Description                                                                                                      |
 | ------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
@@ -464,7 +464,7 @@ Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`
 
 Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 
-#### `gecko`
+#### `recko`
 
 | Flag                  | Default | Description                                                                                                            |
 | --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------------- |
@@ -496,11 +496,11 @@ Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 
 #### `tinybench`
 
-`tinybench` always builds with `gecko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away.
+`tinybench` always builds with `recko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away.
 
 | Flag        | Default | Description                                                    |
 | ----------- | :-----: | -------------------------------------------------------------- |
-| `jit-bench` |   off   | Builds the `jit_bench` binary (enables `gecko/frame-timings`). |
+| `jit-bench` |   off   | Builds the `jit_bench` binary (enables `recko/frame-timings`). |
 
 </details>
 
@@ -508,7 +508,7 @@ Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 Why are we getting a new Wii emulator? Well, it all started a few years ago. I wanted to do something nostalgic and as a kid I spent countless hours playing one Wii game in particular: *Final Fantasy Crystal Chronicles: The Crystal Bearers*. I think it wasn't a well received game, but I loved it so much that I named the username I usually go by, "Layle", after its main protagonist. I figured it would be cool to spend a few years learning about emulator development, with the goal of eventually running the game in my own emulator!
 
 ## Sister Projects
-Gecko is being developed alongside other amazing emulators that shaped how Gecko came to be. Without them, Gecko wouldn't exist!
+Recko is being developed alongside other amazing emulators that shaped how Recko came to be. Without them, Recko wouldn't exist!
 
 - [lazuli](https://github.com/vxpm/lazuli) by vxpm
 - [solstice](https://codeberg.org/hazelwiss/solstice) by hazelwiss

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Condvar, Mutex};
 
 use backend_wgpu::GxRenderer;
-use gecko::system::{GC, System, SystemId, WII};
+use recko::system::{GC, System, SystemId, WII};
 
 use crate::sink::Introspection;
 
@@ -53,7 +53,7 @@ impl Backend {
         }
     }
 
-    pub fn apply_host_input(&mut self, input: &gecko::HostInput) {
+    pub fn apply_host_input(&mut self, input: &recko::HostInput) {
         match self {
             Self::Gc(s) => s.apply_host_input(input),
             Self::Wii(s) => s.apply_host_input(input),
@@ -88,7 +88,7 @@ impl EmuState {
 }
 
 pub struct Shared {
-    pub starlet_lle: Option<gecko::ConsoleFiles>,
+    pub starlet_lle: Option<recko::ConsoleFiles>,
     pub state: Mutex<EmuState>,
     pub cv: Condvar,
     pub gx: Arc<Mutex<GxRenderer>>,

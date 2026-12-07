@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gecko = { path = "../gecko", default-features = false }
+recko = { path = "../recko", default-features = false }
 disasm = { path = "../disasm" }
 image = { path = "../image", default-features = false }
 egui = "0.34.2"

@@ -1,9 +1,9 @@
-use gecko::flipper::gx::GraphicsProcessor;
-use gecko::flipper::gx::constants::*;
-use gecko::flipper::gx::depth::{self, DepthPlane, ViewportTransform};
-use gecko::flipper::gx::draw::Primitive;
-use gecko::flipper::gx::regs::{GenMode, WrapMode, ZMode};
-use gecko::host::{DrawVertex, GxAction, TextureKey};
+use recko::flipper::gx::GraphicsProcessor;
+use recko::flipper::gx::constants::*;
+use recko::flipper::gx::depth::{self, DepthPlane, ViewportTransform};
+use recko::flipper::gx::draw::Primitive;
+use recko::flipper::gx::regs::{GenMode, WrapMode, ZMode};
+use recko::host::{DrawVertex, GxAction, TextureKey};
 use glam::{Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

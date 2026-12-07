@@ -1,7 +1,7 @@
 use backend_wgpu::capture::{self, CaptureRequest, ScreenshotControl};
 use dbglib::EmulatorState;
 use egui::ViewportId;
-use gecko::system::{System, SystemId};
+use recko::system::{System, SystemId};
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -372,7 +372,7 @@ impl RenderState {
 
         match debugger_ui.fifo_action.take() {
             Some(dbglib::windows::fifo::FifoRecorderAction::Start) => {
-                emulator.gx.recorder = Some(Box::new(gecko::flipper::gx::recorder::FifoRecorder::new()));
+                emulator.gx.recorder = Some(Box::new(recko::flipper::gx::recorder::FifoRecorder::new()));
                 debugger_ui.fifo_last_result = "recording until stopped".to_string();
             }
             Some(dbglib::windows::fifo::FifoRecorderAction::Stop) => {
@@ -391,7 +391,7 @@ impl RenderState {
             .gx
             .recorder
             .as_deref()
-            .is_some_and(|r| r.state() == gecko::flipper::gx::recorder::RecorderState::Done)
+            .is_some_and(|r| r.state() == recko::flipper::gx::recorder::RecorderState::Done)
         {
             let rec = emulator.gx.recorder.take().unwrap();
             let file = rec.into_file();
@@ -423,17 +423,17 @@ impl RenderState {
 
         if std::mem::take(&mut debugger_ui.gx_invalidate_requested) {
             emulator.gx.texture_hashes.clear();
-            emulator.render_sink.exec(gecko::host::GxAction::InvalidateCaches);
+            emulator.render_sink.exec(recko::host::GxAction::InvalidateCaches);
         }
 
         if let Some((matrix, enabled)) = debugger_ui.freecam.take_action() {
             emulator
                 .render_sink
-                .exec(gecko::host::GxAction::SetFreelook { matrix, enabled });
+                .exec(recko::host::GxAction::SetFreelook { matrix, enabled });
         }
         #[cfg(not(target_arch = "wasm32"))]
         if std::mem::take(&mut debugger_ui.gx_dump_requested) {
-            emulator.render_sink.exec(gecko::host::GxAction::DumpTextures {
+            emulator.render_sink.exec(recko::host::GxAction::DumpTextures {
                 dir: std::path::PathBuf::from("textures"),
             });
         }

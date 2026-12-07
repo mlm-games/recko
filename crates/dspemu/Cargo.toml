@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gecko = { path = "../gecko" }
+recko = { path = "../recko" }
 disasm = { path = "../disasm" }
 clap = { version = "4.6.0", features = ["derive"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

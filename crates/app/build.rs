@@ -13,7 +13,7 @@ fn main() {
     ])
     .unwrap_or_default();
 
-    let branch = std::env::var("GECKO_CHANNEL")
+    let branch = std::env::var("RECKO_CHANNEL")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| self::git_output(&["rev-parse", "--abbrev-ref", "HEAD"]))
@@ -24,11 +24,11 @@ fn main() {
         ""
     };
 
-    println!("cargo:rustc-env=GECKO_GIT_HASH={hash}");
-    println!("cargo:rustc-env=GECKO_GIT_SHA={sha}");
-    println!("cargo:rustc-env=GECKO_COMMIT_DATE={date}");
-    println!("cargo:rustc-env=GECKO_CHANNEL={channel}");
-    println!("cargo:rerun-if-env-changed=GECKO_CHANNEL");
+    println!("cargo:rustc-env=RECKO_GIT_HASH={hash}");
+    println!("cargo:rustc-env=RECKO_GIT_SHA={sha}");
+    println!("cargo:rustc-env=RECKO_COMMIT_DATE={date}");
+    println!("cargo:rustc-env=RECKO_CHANNEL={channel}");
+    println!("cargo:rerun-if-env-changed=RECKO_CHANNEL");
 
     let git_dir = Path::new("../../.git");
     let head = git_dir.join("HEAD");

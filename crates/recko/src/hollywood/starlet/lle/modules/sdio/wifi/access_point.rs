@@ -31,7 +31,7 @@ pub(super) const BEACON_INTERVAL_STEPS: u64 = BEACON_INTERVAL_MICROSECONDS * STE
 const CHANNEL: u8 = 9;
 const CHANNEL_ONE_FREQUENCY_OFFSET: u16 = 12;
 const CHANNEL_SPACING_MHZ: u16 = 5;
-const SSID: &str = "Gecko";
+const SSID: &str = "Recko";
 const BSSID: MACAddress = MACAddress::new([0x02, 0x13, 0x37, 0x04, 0x20, 0x69]);
 const CAPABILITIES: CapabilitiesInformation = CapabilitiesInformation::new().with_is_ess(true);
 

@@ -1,8 +1,8 @@
 use super::geometry::{Geometry, GeometryCapture, ProjectedVertex, clip_polygon};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2, vec2};
-use gecko::flipper::gx::constants::{DEPTH_24_BIT_MAX, EFB_HEIGHT, EFB_WIDTH};
-use gecko::flipper::gx::depth::DepthPlane;
-use gecko::flipper::gx::regs::CompareFunc;
+use recko::flipper::gx::constants::{DEPTH_24_BIT_MAX, EFB_HEIGHT, EFB_WIDTH};
+use recko::flipper::gx::depth::DepthPlane;
+use recko::flipper::gx::regs::CompareFunc;
 use glam::{Mat3, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

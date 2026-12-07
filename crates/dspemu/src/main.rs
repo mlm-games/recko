@@ -1,5 +1,5 @@
 use clap::Parser;
-use gecko::gamecube::GameCube;
+use recko::gamecube::GameCube;
 
 #[derive(Parser)]
 #[command(about = "DSP microcode tracer")]

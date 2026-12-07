@@ -10,7 +10,7 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new(len: usize) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
-        let fd = unsafe { libc::memfd_create(c"gecko-fastmem".as_ptr(), libc::MFD_CLOEXEC) };
+        let fd = unsafe { libc::memfd_create(c"recko-fastmem".as_ptr(), libc::MFD_CLOEXEC) };
 
         #[cfg(not(target_os = "linux"))]
         let fd = {
@@ -19,7 +19,7 @@ impl Shared {
             let mut result = -1;
             for _ in 0..128 {
                 let name = std::ffi::CString::new(format!(
-                    "/gecko-{}-{}",
+                    "/recko-{}-{}",
                     std::process::id(),
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ))

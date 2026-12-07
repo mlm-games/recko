@@ -84,7 +84,7 @@ pub fn reg_comment(gprs: &[u32; 32], gpr_refs: &[u8], fprs: &[f64; 32], fpr_refs
 
 /// Extract DSP register references from a formatted instruction string and
 /// build an inline comment showing their current values.
-pub fn dsp_reg_comment(text: &str, regs: &gecko::flipper::dsp::core::Registers) -> String {
+pub fn dsp_reg_comment(text: &str, regs: &recko::flipper::dsp::core::Registers) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut seen = [false; 40]; // indices: 0-31 = reg5, 32 = ac0, 33 = ac1, 34 = ax0, 35 = ax1, 36 = prod
 
@@ -200,7 +200,7 @@ fn dsp_reg_index(name: &str) -> Option<u8> {
 }
 
 /// Read a DSP register by index without side effects (no stack pops).
-fn dsp_reg_read(regs: &gecko::flipper::dsp::core::Registers, idx: u8) -> u16 {
+fn dsp_reg_read(regs: &recko::flipper::dsp::core::Registers, idx: u8) -> u16 {
     match idx {
         0..=3 => regs.ar[idx as usize],
         4..=7 => regs.ix[(idx - 4) as usize],

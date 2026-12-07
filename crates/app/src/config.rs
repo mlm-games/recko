@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use gecko::ConsoleFiles;
+use recko::ConsoleFiles;
 use serde::{Deserialize, Serialize};
 
 use crate::game::{AspectMode, CpuMode, ThemePreference};
@@ -250,7 +250,7 @@ impl Config {
 }
 
 pub fn data_relative(rel: impl AsRef<Path>) -> PathBuf {
-    gecko::paths::resolve(rel)
+    recko::paths::resolve(rel)
 }
 
 pub fn config_path() -> PathBuf {

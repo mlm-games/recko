@@ -9,9 +9,9 @@ permissions:
   contents: write
 
 env:
-  PACKAGES_QUIET: -p gecko-app -p tinyapp -p fifoplayer
+  PACKAGES_QUIET: -p recko-app -p tinyapp -p fifoplayer
   PACKAGES_TRACED: -p debugger -p multitool
-  BINARIES: tinyapp debugger multitool gecko fifoplayer
+  BINARIES: tinyapp debugger multitool recko fifoplayer
 
 jobs:
   build:
@@ -93,7 +93,7 @@ jobs:
               cp "target/${{ matrix.target }}/$profile/$bin$EXT" "$staging/"
             done
             cp LICENSE README.md "$staging/"
-            (cd "$staging" && 7z a "../artifacts/gecko-$suffix.zip" *)
+            (cd "$staging" && 7z a "../artifacts/recko-$suffix.zip" *)
           }
 
           package release "${{ matrix.suffix }}" staging-rel
@@ -161,7 +161,7 @@ jobs:
                 -output "$staging/$bin"
             done
             cp LICENSE README.md "$staging/"
-            (cd "$staging" && 7z a "../artifacts/gecko-$suffix.zip" *)
+            (cd "$staging" && 7z a "../artifacts/recko-$suffix.zip" *)
           }
 
           package release macos-universal staging-rel

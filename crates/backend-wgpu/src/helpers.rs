@@ -1,4 +1,4 @@
-use gecko::flipper::gx::regs::{BlendFactor, CompareFunc, MagFilter, MinFilter, WrapMode};
+use recko::flipper::gx::regs::{BlendFactor, CompareFunc, MagFilter, MinFilter, WrapMode};
 
 pub fn map_wrap_mode(wrap: WrapMode) -> wgpu::AddressMode {
     match wrap {

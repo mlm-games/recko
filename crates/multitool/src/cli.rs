@@ -83,7 +83,7 @@ pub enum Command {
 #[command(
     about = "GameCube/Wii multitool",
     long_about = None,
-    after_help = "Repository: https://github.com/ioncodes/gecko",
+    after_help = "Repository: https://github.com/ioncodes/recko",
 )]
 pub struct Args {
     #[command(subcommand)]

@@ -1,5 +1,5 @@
 use egui::{Context, Grid};
-use gecko::flipper::exi::ExternalInterface;
+use recko::flipper::exi::ExternalInterface;
 
 use super::flag;
 
@@ -46,7 +46,7 @@ struct ChannelInfo {
 }
 
 fn channel_info(exi: &ExternalInterface, ch: usize) -> ChannelInfo {
-    use gecko::flipper::exi::regs::TransferType;
+    use recko::flipper::exi::regs::TransferType;
     match ch {
         0 => ChannelInfo {
             name: "CH0",

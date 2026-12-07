@@ -7,7 +7,7 @@ edition = "2024"
 renderdoc-capture = ["backend-wgpu/renderdoc-capture"]
 
 [dependencies]
-gecko = { path = "../gecko", features = ["hooks", "audio-wav-dump", "clap"] }
+recko = { path = "../recko", features = ["hooks", "audio-wav-dump", "clap"] }
 scripting = { path = "../scripting" }
 image = { path = "../image", features = ["symbols"] }
 dbglib = { path = "../dbglib" }

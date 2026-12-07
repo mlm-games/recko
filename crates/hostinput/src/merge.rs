@@ -1,5 +1,5 @@
-use gecko::HostInput;
-use gecko::flipper::si::pad::{PadStatus, STICK_CENTER};
+use recko::HostInput;
+use recko::flipper::si::pad::{PadStatus, STICK_CENTER};
 
 pub fn gc(pad: PadStatus, kb: PadStatus) -> PadStatus {
     PadStatus {

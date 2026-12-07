@@ -1,4 +1,4 @@
-use gecko::gamecube::GameCube;
+use recko::gamecube::GameCube;
 
 fn main() {
     let entry: u32 = 0x8000_0000;

@@ -1,7 +1,7 @@
-use gecko::HostInput;
-use gecko::flipper::gx::recorder::FifoRecorder;
-use gecko::pacing::FramePacer;
-use gecko::system::{System, SystemId};
+use recko::HostInput;
+use recko::flipper::gx::recorder::FifoRecorder;
+use recko::pacing::FramePacer;
+use recko::system::{System, SystemId};
 use spin_sleep::SpinSleeper;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,7 @@
 use disasm::tokenizer::{self, AsmToken};
-use gecko::flipper::dsp::Dsp;
-use gecko::flipper::dsp::core::Registers as DspRegisters;
-use gecko::system::{System, SystemId};
+use recko::flipper::dsp::Dsp;
+use recko::flipper::dsp::core::Registers as DspRegisters;
+use recko::system::{System, SystemId};
 
 const DISASM_COL: usize = 22;
 const COMMENT_COL: usize = 50;

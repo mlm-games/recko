@@ -1,5 +1,5 @@
-use gecko::flipper::gx::draw::{TextureFormat, TlutFormat};
-use gecko::flipper::gx::texture;
+use recko::flipper::gx::draw::{TextureFormat, TlutFormat};
+use recko::flipper::gx::texture;
 
 pub fn decode(encoded: image::banner::Texture<'_>) -> Option<Vec<u8>> {
     let format = match encoded.format {

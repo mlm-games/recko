@@ -2,7 +2,7 @@ use super::constants::*;
 
 pub(super) fn unimplemented(bank: &str, reg: usize, value: u32) {
     tracing::warn!(
-        target: "gecko::gx::unimplemented",
+        target: "recko::gx::unimplemented",
         %bank, reg = format_args!("{reg:#06X}"), value = format_args!("{value:#010X}"),
         "unimplemented GX register write"
     );
