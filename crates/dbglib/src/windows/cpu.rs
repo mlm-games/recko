@@ -139,12 +139,12 @@ pub fn show_cpu<const SYSTEM: SystemId>(
                                                 egui::FontFamily::Name("phosphor-fill".into()),
                                             );
                                             ui.label(
-                                                RichText::new(egui_phosphor::fill::CIRCLE).color(color).font(font_id),
+                                                RichText::new(egui_phosphor::variants::fill::CIRCLE).color(color).font(font_id),
                                             );
                                         }
                                         if is_pc {
                                             ui.label(
-                                                RichText::new(egui_phosphor::regular::PLAY)
+                                                RichText::new(egui_phosphor::variants::regular::PLAY)
                                                     .color(Color32::from_rgb(120, 220, 120)),
                                             );
                                         }

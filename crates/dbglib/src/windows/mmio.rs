@@ -24,11 +24,11 @@ pub fn show_mmio<const SYSTEM: SystemId>(
                     *base = addr & !0xF;
                 }
             }
-            if ui.button(egui_phosphor::regular::CARET_LEFT).clicked() {
+            if ui.button(egui_phosphor::variants::regular::CARET_LEFT).clicked() {
                 *base = base.saturating_sub(256);
                 *addr_input = format!("{:08X}", base);
             }
-            if ui.button(egui_phosphor::regular::CARET_RIGHT).clicked() {
+            if ui.button(egui_phosphor::variants::regular::CARET_RIGHT).clicked() {
                 *base = base.saturating_add(256);
                 *addr_input = format!("{:08X}", base);
             }

@@ -1,5 +1,5 @@
 use egui::{Context, Grid, ScrollArea};
-use egui_phosphor::regular as icons;
+use egui_phosphor::variants::regular as icons;
 
 use crate::Debugger;
 

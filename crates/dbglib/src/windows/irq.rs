@@ -16,15 +16,15 @@ fn interrupt_row(ui: &mut egui::Ui, name: &str, pending: bool, masked: bool) {
     };
 
     let (pending_icon, pending_color) = if pending {
-        (egui_phosphor::regular::CHECK_CIRCLE, Color32::from_rgb(255, 180, 60))
+        (egui_phosphor::variants::regular::CHECK_CIRCLE, Color32::from_rgb(255, 180, 60))
     } else {
-        (egui_phosphor::regular::CIRCLE, Color32::from_rgb(70, 70, 70))
+        (egui_phosphor::variants::regular::CIRCLE, Color32::from_rgb(70, 70, 70))
     };
 
     let (mask_icon, mask_color) = if masked {
-        (egui_phosphor::regular::CHECK_SQUARE, Color32::from_rgb(100, 180, 255))
+        (egui_phosphor::variants::regular::CHECK_SQUARE, Color32::from_rgb(100, 180, 255))
     } else {
-        (egui_phosphor::regular::SQUARE, Color32::from_rgb(70, 70, 70))
+        (egui_phosphor::variants::regular::SQUARE, Color32::from_rgb(70, 70, 70))
     };
 
     ui.label(RichText::new(name).color(name_color));
@@ -44,9 +44,9 @@ pub fn show_irq(ctx: &Context, open: &mut bool, cpu: &Gekko, pi: &ProcessorInter
             ui.label("MSR.EE");
             ui.horizontal(|ui| {
                 let (icon, color) = if ee {
-                    (egui_phosphor::regular::CHECK_CIRCLE, Color32::from_rgb(80, 220, 80))
+                    (egui_phosphor::variants::regular::CHECK_CIRCLE, Color32::from_rgb(80, 220, 80))
                 } else {
-                    (egui_phosphor::regular::X_CIRCLE, Color32::from_rgb(200, 60, 60))
+                    (egui_phosphor::variants::regular::X_CIRCLE, Color32::from_rgb(200, 60, 60))
                 };
                 ui.label(RichText::new(icon).color(color));
                 ui.label(if ee {

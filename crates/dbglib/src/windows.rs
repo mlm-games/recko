@@ -17,9 +17,9 @@ use egui::{Color32, RichText};
 
 pub(crate) fn flag(ui: &mut egui::Ui, val: bool) {
     let (icon, color) = if val {
-        (egui_phosphor::regular::CHECK_CIRCLE, Color32::from_rgb(100, 220, 100))
+        (egui_phosphor::variants::regular::CHECK_CIRCLE, Color32::from_rgb(100, 220, 100))
     } else {
-        (egui_phosphor::regular::CIRCLE, Color32::from_rgb(70, 70, 70))
+        (egui_phosphor::variants::regular::CIRCLE, Color32::from_rgb(70, 70, 70))
     };
     ui.label(RichText::new(icon).color(color));
 }
