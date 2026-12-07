@@ -180,6 +180,22 @@ fn drain_buf<const SYSTEM: SystemId>(
                 let count = u16::from_be_bytes([fifo[pos + 1], fifo[pos + 2]]) as usize;
                 let vertex_format_index = (cmd & 0b111) as usize;
                 let vertex_data_len = count * gp.vertex_stride(vertex_format_index);
+                if count > 100_000 {
+                    static ABSURD_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let n = ABSURD_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 8 {
+                        eprintln!(
+                            "recko-gx: absurd draw cmd={cmd:#04x} fmt={vertex_format_index} count={count} stride={} vcdlo={:#010x} vcdhi={:#010x} vatA={:#010x} vatB={:#010x} vatC={:#010x} pos={:#010x}",
+                            gp.vertex_stride(vertex_format_index),
+                            gp.cp_regs[super::constants::VCD_LO_REG],
+                            gp.cp_regs[super::constants::VCD_HI_REG],
+                            gp.cp_regs[super::constants::VATA_REG + vertex_format_index],
+                            gp.cp_regs[super::constants::VATB_REG + vertex_format_index],
+                            gp.cp_regs[super::constants::VATC_REG + vertex_format_index],
+                            pos,
+                        );
+                    }
+                }
                 let total = 3 + vertex_data_len;
                 if remaining < total {
                     break;
