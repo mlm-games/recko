@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use backend_wgpu::capture::CapturedFrame;
 use backend_wgpu::sink::{Renderer, TargetAspect};
-use gecko::audio::EmptyAudioSink;
-use gecko::fps::{self, FpsShared};
-use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb;
-use gecko::wii::Wii;
-use gecko::{HostInput, system};
+use recko::audio::EmptyAudioSink;
+use recko::fps::{self, FpsShared};
+use recko::gamecube::GameCube;
+use recko::hollywood::ipc::usb;
+use recko::wii::Wii;
+use recko::{HostInput, system};
 use iced::keyboard::key::{Code, Physical};
 use iced::mouse::Button as MouseButton;
 
@@ -27,7 +27,7 @@ struct BootParams {
     skip_ipl: bool,
     sram_path: Option<PathBuf>,
     memcard_path: Option<PathBuf>,
-    execution_mode: gecko::ExecutionMode,
+    execution_mode: recko::ExecutionMode,
     input_config: hostinput::InputConfig,
     texture_packs: bool,
 }
@@ -158,7 +158,7 @@ impl PlayerState {
         let queue = queue.clone();
         let state = this.clone();
         std::thread::Builder::new()
-            .name("gecko-player".into())
+            .name("recko-player".into())
             .spawn(move || self::player_thread(state, params, device, queue, format))
             .expect("spawn player thread");
     }
@@ -241,7 +241,7 @@ impl PlayerState {
         if self.platform != Platform::Wii {
             return;
         }
-        let (ir_x, ir_y) = gecko::input::aim_to_ir(aim_x, aim_y);
+        let (ir_x, ir_y) = recko::input::aim_to_ir(aim_x, aim_y);
         let mut input_guard = self.input.lock().unwrap();
         if let HostInput::Wii { ir_pointer, .. } = &mut *input_guard {
             *ir_pointer = Some((ir_x, ir_y));
@@ -333,7 +333,7 @@ fn player_thread(
     }
 
     if params.format == Format::Dol {
-        let game_id = gecko::jit::cache::dol_cache_id(&data);
+        let game_id = recko::jit::cache::dol_cache_id(&data);
         let dol = image::Dol::parse(data);
         match state.platform {
             Platform::Wii => self::finish_boot(state, params, renderer, sink, Wii::with_image(&dol), game_id),
@@ -354,16 +354,16 @@ fn player_thread(
     }
 }
 
-fn finish_boot<const S: gecko::system::SystemId>(
+fn finish_boot<const S: recko::system::SystemId>(
     state: Arc<PlayerState>,
     params: BootParams,
     renderer: Renderer,
     sink: backend_wgpu::sink::ThreadedSink,
-    mut emu: gecko::system::System<S>,
+    mut emu: recko::system::System<S>,
     game_id: String,
 ) {
     if params.texture_packs {
-        sink.load_texture_pack(&gecko::paths::resolve("texturepacks"), &game_id);
+        sink.load_texture_pack(&recko::paths::resolve("texturepacks"), &game_id);
     }
     self::configure_emu(&mut emu, &params, sink, state.fps.clone());
     if S == system::WII {
@@ -375,7 +375,7 @@ fn finish_boot<const S: gecko::system::SystemId>(
     let _ = emu.load_jit_cache(&game_id);
     self::set_initialized(&state, renderer, audio, &game_id);
 
-    let savestate_path = gecko::savestate::state_path(Some(&game_id));
+    let savestate_path = recko::savestate::state_path(Some(&game_id));
 
     emu_thread::run::<S>(
         emu,
@@ -400,7 +400,7 @@ fn ensure_internal_dir(path: Option<&Path>) {
     }
 }
 
-fn build_gamecube(dvd: Box<dyn image::Dvd>, params: &BootParams) -> gecko::system::System<{ system::GC }> {
+fn build_gamecube(dvd: Box<dyn image::Dvd>, params: &BootParams) -> recko::system::System<{ system::GC }> {
     let mut emu = match params.ipl_path.as_deref() {
         None => GameCube::with_ipl_hle(dvd),
         Some(ipl_path) => match std::fs::read(ipl_path) {
@@ -431,8 +431,8 @@ fn build_gamecube(dvd: Box<dyn image::Dvd>, params: &BootParams) -> gecko::syste
     emu
 }
 
-fn configure_emu<const S: gecko::system::SystemId>(
-    emu: &mut gecko::system::System<S>,
+fn configure_emu<const S: recko::system::SystemId>(
+    emu: &mut recko::system::System<S>,
     params: &BootParams,
     sink: backend_wgpu::sink::ThreadedSink,
     fps: FpsShared,
@@ -470,8 +470,8 @@ Place it under {} or set an explicit path in config.toml.",
     ))
 }
 
-fn load_dsp_roms<const S: gecko::system::SystemId>(
-    emulator: &mut gecko::system::System<S>,
+fn load_dsp_roms<const S: recko::system::SystemId>(
+    emulator: &mut recko::system::System<S>,
     dsp_path: Option<&Path>,
     coef_path: Option<&Path>,
 ) {
@@ -490,8 +490,8 @@ fn load_dsp_roms<const S: gecko::system::SystemId>(
     }
 }
 
-fn install_audio_sink<const S: gecko::system::SystemId>(
-    emulator: &mut gecko::system::System<S>,
+fn install_audio_sink<const S: recko::system::SystemId>(
+    emulator: &mut recko::system::System<S>,
 ) -> Option<cpal::Stream> {
     let emulated_rate = emulator.ai.control.aid_sample_rate_hz();
     match audio::open(emulated_rate) {

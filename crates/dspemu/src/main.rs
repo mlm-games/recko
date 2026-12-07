@@ -1,6 +1,6 @@
 use clap::Parser;
 use disasm::dsp::GcDspInstruction;
-use gecko::gamecube::GameCube;
+use recko::gamecube::GameCube;
 
 #[derive(Parser)]
 #[command(about = "DSP microcode tracer")]

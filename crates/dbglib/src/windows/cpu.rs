@@ -1,7 +1,7 @@
 use egui::{Color32, Context, Grid, RichText, ScrollArea};
-use gecko::SystemId;
-use gecko::gekko::Gekko;
-use gecko::mmio::Mmio;
+use recko::SystemId;
+use recko::gekko::Gekko;
+use recko::mmio::Mmio;
 use image::symbols::SymbolTable;
 
 use super::token_color;

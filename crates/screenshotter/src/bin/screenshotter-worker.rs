@@ -1,12 +1,12 @@
 use backend_wgpu::sink::{InlineSink, TargetAspect};
 use backend_wgpu::{GxRenderer, capture};
-use gecko::HostInput;
-use gecko::flipper::si::pad;
-use gecko::flipper::vi::regs::RefreshRate;
-use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
-use gecko::system::{System, SystemId};
-use gecko::wii::Wii;
+use recko::HostInput;
+use recko::flipper::si::pad;
+use recko::flipper::vi::regs::RefreshRate;
+use recko::gamecube::GameCube;
+use recko::hollywood::ipc::usb as wiimote;
+use recko::system::{System, SystemId};
+use recko::wii::Wii;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -131,7 +131,7 @@ fn drive<const SYSTEM: SystemId>(
     let mut frame: u32 = framerate * 2;
     {
         let g = gx.lock().unwrap();
-        take_screenshot(device, queue, &g, code, frame, SYSTEM == gecko::system::WII);
+        take_screenshot(device, queue, &g, code, frame, SYSTEM == recko::system::WII);
     }
 
     for idx in 0..20 {
@@ -144,7 +144,7 @@ fn drive<const SYSTEM: SystemId>(
         }
 
         let g = gx.lock().unwrap();
-        take_screenshot(device, queue, &g, code, frame, SYSTEM == gecko::system::WII);
+        take_screenshot(device, queue, &g, code, frame, SYSTEM == recko::system::WII);
     }
 }
 

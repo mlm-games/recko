@@ -21,7 +21,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug, Clone)]
-#[command(version, about = "Gecko: A humble GameCube/Wii emulator")]
+#[command(version, about = "Recko: A humble GameCube/Wii emulator")]
 struct Args {
     #[arg(long)]
     gcn: Option<PathBuf>,

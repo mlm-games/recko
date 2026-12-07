@@ -1,7 +1,7 @@
 use crate::{GxRenderer, PendingWriteback, align_up, compute_draw_buffer_layout};
-use gecko::common::Address;
-use gecko::flipper::gx::texture::{self, CopyFormat};
-use gecko::host::XfbPart;
+use recko::common::Address;
+use recko::flipper::gx::texture::{self, CopyFormat};
+use recko::host::XfbPart;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1267,7 +1267,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        ram: &mut gecko::mmio::RamViewMut<'_>,
+        ram: &mut recko::mmio::RamViewMut<'_>,
     ) {
         if self.pending_writebacks.is_empty() {
             return;

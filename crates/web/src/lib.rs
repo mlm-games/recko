@@ -4,11 +4,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use egui::ViewportId;
-use gecko::HostInput;
-use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::flipper::vi::regs::RefreshRate;
-use gecko::gamecube::GameCube;
-use gecko::host::{DrawVertex, GxAction, RenderSink};
+use recko::HostInput;
+use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
+use recko::flipper::vi::regs::RefreshRate;
+use recko::gamecube::GameCube;
+use recko::host::{DrawVertex, GxAction, RenderSink};
 use image::Dol;
 use wasm_bindgen::prelude::*;
 use winit::application::ApplicationHandler;
@@ -71,10 +71,10 @@ type WebSinkQueue = Arc<Mutex<WebSinkShared>>;
 /// RenderSink that queues actions for synchronous processing on the main thread.
 struct WebSink {
     shared: WebSinkQueue,
-    /// Vertex scratch handed to the gecko side via
+    /// Vertex scratch handed to the recko side via
     /// [`RenderSink::vertex_scratch`]. Cleared when the main thread bumps
     /// `shared.epoch` (frame boundary) and again on any action that resets
-    /// the renderer's scratch — keeping the gecko side's `base_vertex` in
+    /// the renderer's scratch — keeping the recko side's `base_vertex` in
     /// step with the per-message deltas we ship to the drainer.
     scratch: Vec<DrawVertex>,
     /// How much of `scratch` has been shipped in a prior `exec` message.
@@ -498,7 +498,7 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(
             event_loop
-                .create_window(Window::default_attributes().with_title("Gecko").with_append(true))
+                .create_window(Window::default_attributes().with_title("Recko").with_append(true))
                 .unwrap(),
         );
 

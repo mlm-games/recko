@@ -7,8 +7,8 @@ pub mod ui;
 
 use crate::playback::{Playback, PlayerSink};
 use edits::{EditModel, EffectiveFrame};
-use gecko::host::{GxAction, RenderSink};
-use gecko::system::SystemId;
+use recko::host::{GxAction, RenderSink};
+use recko::system::SystemId;
 use slice::{CmdKind, Command, CommandIndex, RamOverlay, SliceCtx};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -74,7 +74,7 @@ impl Breakpoints {
             CmdKind::Bp { reg, .. } => {
                 self.on_bp
                     || self.bp_regs.contains(reg)
-                    || (self.on_efb_copy && *reg as usize == gecko::flipper::gx::constants::BP_PE_COPY_CMD)
+                    || (self.on_efb_copy && *reg as usize == recko::flipper::gx::constants::BP_PE_COPY_CMD)
             }
             CmdKind::Xf { addr, values } => {
                 self.on_xf

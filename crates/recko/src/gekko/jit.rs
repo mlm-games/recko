@@ -214,123 +214,123 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
         let syms: SymTable = match SYSTEM {
             GC => SymTable {
                 cause_invalid_opcode: (
-                    "gecko_jit_cause_invalid_opcode_gc",
+                    "recko_jit_cause_invalid_opcode_gc",
                     runtime::cause_invalid_opcode_gc as *const u8,
                 ),
                 advance_to_deadline: (
-                    "gecko_jit_advance_to_deadline_gc",
+                    "recko_jit_advance_to_deadline_gc",
                     runtime::advance_to_deadline_gc as *const u8,
                 ),
-                read_u8: ("gecko_jit_read_u8_gc", runtime::read_u8_gc as *const u8),
-                read_u16: ("gecko_jit_read_u16_gc", runtime::read_u16_gc as *const u8),
-                read_u32: ("gecko_jit_read_u32_gc", runtime::read_u32_gc as *const u8),
-                write_u8: ("gecko_jit_write_u8_gc", runtime::write_u8_gc as *const u8),
-                write_u16: ("gecko_jit_write_u16_gc", runtime::write_u16_gc as *const u8),
-                write_u32: ("gecko_jit_write_u32_gc", runtime::write_u32_gc as *const u8),
-                read_f32: ("gecko_jit_read_f32_gc", runtime::read_f32_gc as *const u8),
-                read_f64: ("gecko_jit_read_f64_gc", runtime::read_f64_gc as *const u8),
-                write_f32: ("gecko_jit_write_f32_gc", runtime::write_f32_gc as *const u8),
-                write_f64: ("gecko_jit_write_f64_gc", runtime::write_f64_gc as *const u8),
-                write_msr: ("gecko_jit_write_msr_gc", runtime::write_msr_gc as *const u8),
-                read_spr: ("gecko_jit_read_spr_gc", runtime::read_spr_gc as *const u8),
-                write_spr: ("gecko_jit_write_spr_gc", runtime::write_spr_gc as *const u8),
-                read_sr: ("gecko_jit_read_sr_gc", runtime::read_sr_gc as *const u8),
-                write_sr: ("gecko_jit_write_sr_gc", runtime::write_sr_gc as *const u8),
+                read_u8: ("recko_jit_read_u8_gc", runtime::read_u8_gc as *const u8),
+                read_u16: ("recko_jit_read_u16_gc", runtime::read_u16_gc as *const u8),
+                read_u32: ("recko_jit_read_u32_gc", runtime::read_u32_gc as *const u8),
+                write_u8: ("recko_jit_write_u8_gc", runtime::write_u8_gc as *const u8),
+                write_u16: ("recko_jit_write_u16_gc", runtime::write_u16_gc as *const u8),
+                write_u32: ("recko_jit_write_u32_gc", runtime::write_u32_gc as *const u8),
+                read_f32: ("recko_jit_read_f32_gc", runtime::read_f32_gc as *const u8),
+                read_f64: ("recko_jit_read_f64_gc", runtime::read_f64_gc as *const u8),
+                write_f32: ("recko_jit_write_f32_gc", runtime::write_f32_gc as *const u8),
+                write_f64: ("recko_jit_write_f64_gc", runtime::write_f64_gc as *const u8),
+                write_msr: ("recko_jit_write_msr_gc", runtime::write_msr_gc as *const u8),
+                read_spr: ("recko_jit_read_spr_gc", runtime::read_spr_gc as *const u8),
+                write_spr: ("recko_jit_write_spr_gc", runtime::write_spr_gc as *const u8),
+                read_sr: ("recko_jit_read_sr_gc", runtime::read_sr_gc as *const u8),
+                write_sr: ("recko_jit_write_sr_gc", runtime::write_sr_gc as *const u8),
                 cause_trap_exception: (
-                    "gecko_jit_cause_trap_exception_gc",
+                    "recko_jit_cause_trap_exception_gc",
                     runtime::cause_trap_exception_gc as *const u8,
                 ),
                 cause_syscall_interrupt: (
-                    "gecko_jit_cause_syscall_interrupt_gc",
+                    "recko_jit_cause_syscall_interrupt_gc",
                     runtime::cause_syscall_interrupt_gc as *const u8,
                 ),
-                do_rfi: ("gecko_jit_do_rfi_gc", runtime::do_rfi_gc as *const u8),
+                do_rfi: ("recko_jit_do_rfi_gc", runtime::do_rfi_gc as *const u8),
                 cause_fp_unavailable: (
-                    "gecko_jit_cause_fp_unavailable_gc",
+                    "recko_jit_cause_fp_unavailable_gc",
                     runtime::cause_fp_unavailable_gc as *const u8,
                 ),
-                set_reservation: ("gecko_jit_set_reservation_gc", runtime::set_reservation_gc as *const u8),
+                set_reservation: ("recko_jit_set_reservation_gc", runtime::set_reservation_gc as *const u8),
                 try_clear_reservation: (
-                    "gecko_jit_try_clear_reservation_gc",
+                    "recko_jit_try_clear_reservation_gc",
                     runtime::try_clear_reservation_gc as *const u8,
                 ),
-                do_lswi: ("gecko_jit_do_lswi_gc", runtime::do_lswi_gc as *const u8),
-                do_stswi: ("gecko_jit_do_stswi_gc", runtime::do_stswi_gc as *const u8),
-                do_lswx: ("gecko_jit_do_lswx_gc", runtime::do_lswx_gc as *const u8),
-                do_stswx: ("gecko_jit_do_stswx_gc", runtime::do_stswx_gc as *const u8),
-                do_psq_load: ("gecko_jit_do_psq_load_gc", runtime::do_psq_load_gc as *const u8),
-                do_psq_store: ("gecko_jit_do_psq_store_gc", runtime::do_psq_store_gc as *const u8),
-                read_timebase: ("gecko_jit_read_timebase_gc", runtime::read_timebase_gc as *const u8),
-                cause_icbi: ("gecko_jit_cause_icbi_gc", runtime::cause_icbi_gc as *const u8),
+                do_lswi: ("recko_jit_do_lswi_gc", runtime::do_lswi_gc as *const u8),
+                do_stswi: ("recko_jit_do_stswi_gc", runtime::do_stswi_gc as *const u8),
+                do_lswx: ("recko_jit_do_lswx_gc", runtime::do_lswx_gc as *const u8),
+                do_stswx: ("recko_jit_do_stswx_gc", runtime::do_stswx_gc as *const u8),
+                do_psq_load: ("recko_jit_do_psq_load_gc", runtime::do_psq_load_gc as *const u8),
+                do_psq_store: ("recko_jit_do_psq_store_gc", runtime::do_psq_store_gc as *const u8),
+                read_timebase: ("recko_jit_read_timebase_gc", runtime::read_timebase_gc as *const u8),
+                cause_icbi: ("recko_jit_cause_icbi_gc", runtime::cause_icbi_gc as *const u8),
                 mark_memory_writeback: (
-                    "gecko_jit_mark_memory_writeback_gc",
+                    "recko_jit_mark_memory_writeback_gc",
                     runtime::mark_memory_writeback_gc as *const u8,
                 ),
-                cause_smc_write: ("gecko_jit_cause_smc_write_gc", runtime::cause_smc_write_gc as *const u8),
-                dcbz: ("gecko_jit_dcbz_gc", runtime::dcbz_gc as *const u8),
+                cause_smc_write: ("recko_jit_cause_smc_write_gc", runtime::cause_smc_write_gc as *const u8),
+                dcbz: ("recko_jit_dcbz_gc", runtime::dcbz_gc as *const u8),
             },
             WII => SymTable {
                 cause_invalid_opcode: (
-                    "gecko_jit_cause_invalid_opcode_wii",
+                    "recko_jit_cause_invalid_opcode_wii",
                     runtime::cause_invalid_opcode_wii as *const u8,
                 ),
                 advance_to_deadline: (
-                    "gecko_jit_advance_to_deadline_wii",
+                    "recko_jit_advance_to_deadline_wii",
                     runtime::advance_to_deadline_wii as *const u8,
                 ),
-                read_u8: ("gecko_jit_read_u8_wii", runtime::read_u8_wii as *const u8),
-                read_u16: ("gecko_jit_read_u16_wii", runtime::read_u16_wii as *const u8),
-                read_u32: ("gecko_jit_read_u32_wii", runtime::read_u32_wii as *const u8),
-                write_u8: ("gecko_jit_write_u8_wii", runtime::write_u8_wii as *const u8),
-                write_u16: ("gecko_jit_write_u16_wii", runtime::write_u16_wii as *const u8),
-                write_u32: ("gecko_jit_write_u32_wii", runtime::write_u32_wii as *const u8),
-                read_f32: ("gecko_jit_read_f32_wii", runtime::read_f32_wii as *const u8),
-                read_f64: ("gecko_jit_read_f64_wii", runtime::read_f64_wii as *const u8),
-                write_f32: ("gecko_jit_write_f32_wii", runtime::write_f32_wii as *const u8),
-                write_f64: ("gecko_jit_write_f64_wii", runtime::write_f64_wii as *const u8),
-                write_msr: ("gecko_jit_write_msr_wii", runtime::write_msr_wii as *const u8),
-                read_spr: ("gecko_jit_read_spr_wii", runtime::read_spr_wii as *const u8),
-                write_spr: ("gecko_jit_write_spr_wii", runtime::write_spr_wii as *const u8),
-                read_sr: ("gecko_jit_read_sr_wii", runtime::read_sr_wii as *const u8),
-                write_sr: ("gecko_jit_write_sr_wii", runtime::write_sr_wii as *const u8),
+                read_u8: ("recko_jit_read_u8_wii", runtime::read_u8_wii as *const u8),
+                read_u16: ("recko_jit_read_u16_wii", runtime::read_u16_wii as *const u8),
+                read_u32: ("recko_jit_read_u32_wii", runtime::read_u32_wii as *const u8),
+                write_u8: ("recko_jit_write_u8_wii", runtime::write_u8_wii as *const u8),
+                write_u16: ("recko_jit_write_u16_wii", runtime::write_u16_wii as *const u8),
+                write_u32: ("recko_jit_write_u32_wii", runtime::write_u32_wii as *const u8),
+                read_f32: ("recko_jit_read_f32_wii", runtime::read_f32_wii as *const u8),
+                read_f64: ("recko_jit_read_f64_wii", runtime::read_f64_wii as *const u8),
+                write_f32: ("recko_jit_write_f32_wii", runtime::write_f32_wii as *const u8),
+                write_f64: ("recko_jit_write_f64_wii", runtime::write_f64_wii as *const u8),
+                write_msr: ("recko_jit_write_msr_wii", runtime::write_msr_wii as *const u8),
+                read_spr: ("recko_jit_read_spr_wii", runtime::read_spr_wii as *const u8),
+                write_spr: ("recko_jit_write_spr_wii", runtime::write_spr_wii as *const u8),
+                read_sr: ("recko_jit_read_sr_wii", runtime::read_sr_wii as *const u8),
+                write_sr: ("recko_jit_write_sr_wii", runtime::write_sr_wii as *const u8),
                 cause_trap_exception: (
-                    "gecko_jit_cause_trap_exception_wii",
+                    "recko_jit_cause_trap_exception_wii",
                     runtime::cause_trap_exception_wii as *const u8,
                 ),
                 cause_syscall_interrupt: (
-                    "gecko_jit_cause_syscall_interrupt_wii",
+                    "recko_jit_cause_syscall_interrupt_wii",
                     runtime::cause_syscall_interrupt_wii as *const u8,
                 ),
-                do_rfi: ("gecko_jit_do_rfi_wii", runtime::do_rfi_wii as *const u8),
+                do_rfi: ("recko_jit_do_rfi_wii", runtime::do_rfi_wii as *const u8),
                 cause_fp_unavailable: (
-                    "gecko_jit_cause_fp_unavailable_wii",
+                    "recko_jit_cause_fp_unavailable_wii",
                     runtime::cause_fp_unavailable_wii as *const u8,
                 ),
                 set_reservation: (
-                    "gecko_jit_set_reservation_wii",
+                    "recko_jit_set_reservation_wii",
                     runtime::set_reservation_wii as *const u8,
                 ),
                 try_clear_reservation: (
-                    "gecko_jit_try_clear_reservation_wii",
+                    "recko_jit_try_clear_reservation_wii",
                     runtime::try_clear_reservation_wii as *const u8,
                 ),
-                do_lswi: ("gecko_jit_do_lswi_wii", runtime::do_lswi_wii as *const u8),
-                do_stswi: ("gecko_jit_do_stswi_wii", runtime::do_stswi_wii as *const u8),
-                do_lswx: ("gecko_jit_do_lswx_wii", runtime::do_lswx_wii as *const u8),
-                do_stswx: ("gecko_jit_do_stswx_wii", runtime::do_stswx_wii as *const u8),
-                do_psq_load: ("gecko_jit_do_psq_load_wii", runtime::do_psq_load_wii as *const u8),
-                do_psq_store: ("gecko_jit_do_psq_store_wii", runtime::do_psq_store_wii as *const u8),
-                read_timebase: ("gecko_jit_read_timebase_wii", runtime::read_timebase_wii as *const u8),
-                cause_icbi: ("gecko_jit_cause_icbi_wii", runtime::cause_icbi_wii as *const u8),
+                do_lswi: ("recko_jit_do_lswi_wii", runtime::do_lswi_wii as *const u8),
+                do_stswi: ("recko_jit_do_stswi_wii", runtime::do_stswi_wii as *const u8),
+                do_lswx: ("recko_jit_do_lswx_wii", runtime::do_lswx_wii as *const u8),
+                do_stswx: ("recko_jit_do_stswx_wii", runtime::do_stswx_wii as *const u8),
+                do_psq_load: ("recko_jit_do_psq_load_wii", runtime::do_psq_load_wii as *const u8),
+                do_psq_store: ("recko_jit_do_psq_store_wii", runtime::do_psq_store_wii as *const u8),
+                read_timebase: ("recko_jit_read_timebase_wii", runtime::read_timebase_wii as *const u8),
+                cause_icbi: ("recko_jit_cause_icbi_wii", runtime::cause_icbi_wii as *const u8),
                 mark_memory_writeback: (
-                    "gecko_jit_mark_memory_writeback_wii",
+                    "recko_jit_mark_memory_writeback_wii",
                     runtime::mark_memory_writeback_wii as *const u8,
                 ),
                 cause_smc_write: (
-                    "gecko_jit_cause_smc_write_wii",
+                    "recko_jit_cause_smc_write_wii",
                     runtime::cause_smc_write_wii as *const u8,
                 ),
-                dcbz: ("gecko_jit_dcbz_wii", runtime::dcbz_wii as *const u8),
+                dcbz: ("recko_jit_dcbz_wii", runtime::dcbz_wii as *const u8),
             },
             _ => unreachable!(),
         };
@@ -819,7 +819,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             return id;
         }
 
-        let id = self.declare_block_fn("gecko_block", pc);
+        let id = self.declare_block_fn("recko_block", pc);
         self.block_func_ids.insert(pc, id);
 
         id
@@ -1182,7 +1182,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
 
         let assumptions = GqrAssumptions::for_block(spec, gqrs);
         let specialization = assumptions.as_ref().map(|assumptions| {
-            let fallback_id = self.declare_block_fn("gecko_generic", spec.start_pc);
+            let fallback_id = self.declare_block_fn("recko_generic", spec.start_pc);
             let fallback = self.compile_function(spec, gprs, fallback_id, entry_counter_addr, None);
             (assumptions, fallback)
         });
@@ -1312,7 +1312,7 @@ fn build_trampoline(
     tramp_sig.returns.push(AbiParam::new(types::I32));
 
     let func_id = module
-        .declare_function("gecko_jit_trampoline", Linkage::Local, &tramp_sig)
+        .declare_function("recko_jit_trampoline", Linkage::Local, &tramp_sig)
         .expect("declare trampoline");
 
     let mut ctx = Context::new();

@@ -1,4 +1,4 @@
-use gecko::flipper::gx::texture::CopyFormat;
+use recko::flipper::gx::texture::CopyFormat;
 
 pub(crate) struct PaletteConverter {
     layout: wgpu::BindGroupLayout,

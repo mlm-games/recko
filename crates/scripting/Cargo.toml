@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-hooks-mut-traps = ["gecko/hooks-mut-traps"]
+hooks-mut-traps = ["recko/hooks-mut-traps"]
 
 [dependencies]
-gecko = { path = "../gecko", features = ["hooks"] }
+recko = { path = "../recko", features = ["hooks"] }
 mlua = { version = "0.10.5", features = ["luau-jit", "send", "vendored"] }
 tracing = "0.1.44"

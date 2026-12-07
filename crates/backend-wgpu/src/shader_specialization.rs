@@ -1,5 +1,5 @@
-use gecko::flipper::gx::regs::{AlphaCompare, AlphaOp, CompareFunc};
-use gecko::host::DrawState;
+use recko::flipper::gx::regs::{AlphaCompare, AlphaOp, CompareFunc};
+use recko::host::DrawState;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write as IoWrite};
 use std::path::Path;
@@ -19,7 +19,7 @@ const CACHE_MAGIC: [u8; 4] = *b"GSKC";
 const CACHE_VERSION: u32 = 11;
 
 pub(crate) fn shader_cache_path() -> std::path::PathBuf {
-    gecko::paths::cache("shader_keys.bin")
+    recko::paths::cache("shader_keys.bin")
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
@@ -439,7 +439,7 @@ pub(crate) fn compile_variant(key: ShaderKey) -> String {
         .to_string();
     #[cfg(feature = "dump-wgsl")]
     {
-        let dir = gecko::paths::cache("wgsl");
+        let dir = recko::paths::cache("wgsl");
         let _ = std::fs::create_dir_all(&dir);
         let name: String = key.to_bytes().iter().map(|b| format!("{b:02X}")).collect();
         let _ = std::fs::write(dir.join(format!("variant_{name}.wgsl")), &out);

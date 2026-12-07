@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["gecko/rendersink-blackbox"]
-jit-stats = ["gecko/jit-stats"]
+default = ["recko/rendersink-blackbox"]
+jit-stats = ["recko/jit-stats"]
 
 [dependencies]
-gecko = { path = "../gecko" }
+recko = { path = "../recko" }
 image = { path = "../image" }
 clap = { version = "4.6.0", features = ["derive"] }

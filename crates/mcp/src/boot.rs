@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
-use gecko::HostInput;
-use gecko::gamecube::GameCube;
-use gecko::wii::Wii;
+use recko::HostInput;
+use recko::gamecube::GameCube;
+use recko::wii::Wii;
 use image::Dol;
 
 use crate::sink::{Introspection, McpSink};

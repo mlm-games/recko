@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gecko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
-use gecko::system::{System, SystemId};
+use recko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
+use recko::system::{System, SystemId};
 use mlua::{Function, Lua, RegistryKey, Result as LuaResult, Table, UserDataMethods, Value};
 
 pub struct LuaHost {
@@ -299,7 +299,7 @@ impl LuaHost {
             Ok(())
         });
         methods.add_method("virt_to_phys", |_, _this, addr: u32| {
-            Ok(gecko::mmio::virt_to_phys(addr))
+            Ok(recko::mmio::virt_to_phys(addr))
         });
     }
 

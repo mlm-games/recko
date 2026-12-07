@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use gecko::gamecube::GameCube;
-use gecko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
+use recko::gamecube::GameCube;
+use recko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
 use image::Dol;
 
 const DSP_IROM: &[u8] = include_bytes!("../../../../private/dsp_rom.bin");
@@ -52,7 +52,7 @@ impl DspTestHarness {
 }
 
 #[rustfmt::skip]
-impl Host<{ gecko::system::GC }> for DspTestHarness {
+impl Host<{ recko::system::GC }> for DspTestHarness {
     fn hook_state(&self) -> HookState { self.hook_state.clone() }
 
     fn on_cpu_pre(&mut self, _emu: &mut GameCube) {}

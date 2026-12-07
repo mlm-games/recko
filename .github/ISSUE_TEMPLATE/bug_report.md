@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Create a report to help us improve Gecko
+about: Create a report to help us improve Recko
 title: "[GC/WII] Bug Title"
 labels: bug
 assignees: ''

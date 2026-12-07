@@ -1,4 +1,4 @@
-use gecko::gekko::condition::ConditionRegister;
+use recko::gekko::condition::ConditionRegister;
 
 #[derive(Clone, Copy)]
 pub struct CpuSnapshot {
@@ -10,7 +10,7 @@ pub struct CpuSnapshot {
 }
 
 impl CpuSnapshot {
-    pub fn from_cpu(cpu: &gecko::gekko::Gekko) -> Self {
+    pub fn from_cpu(cpu: &recko::gekko::Gekko) -> Self {
         Self {
             gprs: cpu.gprs,
             fprs: cpu.fpr_array(),

@@ -413,7 +413,7 @@ fn compatibility_menu(palette: &Palette) -> Menu<'static, Message, iced::Theme, 
 
 fn about_menu(palette: &Palette) -> Menu<'static, Message, iced::Theme, iced::Renderer> {
     Menu::new(vec![
-        Item::new(self::menu_item(palette, "About Gecko", Message::MenuAbout, None)),
+        Item::new(self::menu_item(palette, "About Recko", Message::MenuAbout, None)),
         Item::new(self::menu_item(
             palette,
             "Check for Updates",

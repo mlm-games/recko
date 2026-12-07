@@ -1,6 +1,6 @@
 use egui::{Context, Grid, ScrollArea};
-use gecko::SystemId;
-use gecko::mmio::Mmio;
+use recko::SystemId;
+use recko::mmio::Mmio;
 
 pub fn show_mmio<const SYSTEM: SystemId>(
     ctx: &Context,

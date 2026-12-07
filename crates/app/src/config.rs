@@ -215,7 +215,7 @@ impl Config {
 }
 
 pub fn data_relative(rel: impl AsRef<Path>) -> PathBuf {
-    gecko::paths::resolve(rel)
+    recko::paths::resolve(rel)
 }
 
 pub fn config_path() -> PathBuf {

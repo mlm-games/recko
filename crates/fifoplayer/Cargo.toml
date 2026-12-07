@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 dff = { path = "../dff" }
-gecko = { path = "../gecko" }
+recko = { path = "../recko" }
 backend-wgpu = { path = "../backend-wgpu" }
 clap = { version = "4.6.1", features = ["derive"] }
 egui = "0.34.2"

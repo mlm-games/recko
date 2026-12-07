@@ -134,7 +134,7 @@ impl Setup {
     }
 
     pub fn view(&self, palette: &Palette, cfg: &Config) -> Element<'static, Message> {
-        let heading = text("Set up Gecko").size(24).font(self::semibold()).color(palette.text);
+        let heading = text("Set up Recko").size(24).font(self::semibold()).color(palette.text);
 
         let mut steps = row![].spacing(16);
         for (index, step) in Step::ALL.into_iter().enumerate() {
@@ -213,7 +213,7 @@ impl Setup {
             if self.sources.nand.is_some() {
                 content = content.push(self::summary_row(
                     "Import Wii NAND to",
-                    &gecko::paths::fs_root(),
+                    &recko::paths::fs_root(),
                     palette,
                 ));
             }
@@ -269,7 +269,7 @@ impl Setup {
             body = body.push(text(error.clone()).size(12).color(palette.purple));
         }
         if self.busy {
-            body = body.push(self::note("Working... Keep Gecko open.", palette));
+            body = body.push(self::note("Working... Keep Recko open.", palette));
         }
         let body = body.push(column![self::divider(palette.border), actions].spacing(16));
 
@@ -589,7 +589,7 @@ pub fn install(sources: Sources, mut cfg: Config, config_path: &Path, nand_dest:
 
 pub async fn run_install(sources: Sources, cfg: Config) -> Result<Config, String> {
     let path = config::config_path();
-    let nand = gecko::paths::fs_root();
+    let nand = recko::paths::fs_root();
 
     tokio::task::spawn_blocking(move || self::install(sources, cfg, &path, &nand).map_err(|e| format!("{e:#}")))
         .await

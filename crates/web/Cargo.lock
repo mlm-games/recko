@@ -178,10 +178,10 @@ dependencies = [
  "chapa",
  "crossbeam-channel",
  "ddsfile",
- "gecko",
  "glam",
  "image 0.25.10",
  "png",
+ "recko",
  "rustc-hash 2.1.4",
  "texture2ddecoder",
  "tracing",
@@ -569,9 +569,9 @@ dependencies = [
  "disasm",
  "egui 0.34.3",
  "egui-phosphor",
- "gecko",
  "glam",
  "image 0.1.0",
+ "recko",
 ]
 
 [[package]]
@@ -1055,29 +1055,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "gecko"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "chapa",
- "chipi-build",
- "crc32fast",
- "crossbeam-channel",
- "dff",
- "disasm",
- "glam",
- "image 0.1.0",
- "libc",
- "multiversion",
- "rustc-hash 2.1.4",
- "smallvec",
- "tracing",
- "twox-hash",
- "zerocopy",
- "zstd",
 ]
 
 [[package]]
@@ -2561,6 +2538,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "recko"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "chapa",
+ "chipi-build",
+ "crc32fast",
+ "crossbeam-channel",
+ "dff",
+ "disasm",
+ "glam",
+ "image 0.1.0",
+ "libc",
+ "multiversion",
+ "rustc-hash 2.1.4",
+ "smallvec",
+ "tracing",
+ "twox-hash",
+ "zerocopy",
+ "zstd",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3484,9 +3484,9 @@ dependencies = [
  "egui-phosphor",
  "egui-wgpu",
  "egui-winit",
- "gecko",
  "getrandom 0.3.4",
  "image 0.1.0",
+ "recko",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

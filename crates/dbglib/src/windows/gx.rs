@@ -1,8 +1,8 @@
 use egui::{Context, Grid, ScrollArea};
-use gecko::SystemId;
-use gecko::flipper::gx::GraphicsProcessor;
-use gecko::flipper::gx::draw::{TextureDescriptor, TlutRef};
-use gecko::mmio::Mmio;
+use recko::SystemId;
+use recko::flipper::gx::GraphicsProcessor;
+use recko::flipper::gx::draw::{TextureDescriptor, TlutRef};
+use recko::mmio::Mmio;
 use glam::{Mat3, Mat4, Vec3};
 
 pub struct Freecam {
@@ -107,7 +107,7 @@ impl Freecam {
 
 fn texture_preview(ui: &mut egui::Ui, tex: &TextureDescriptor, ram: &[u8], palette: &[u16], tlut: TlutRef) {
     let rgba =
-        gecko::flipper::gx::texture::decode_to_rgba(ram, tex.width, tex.height, tex.format, palette, tlut.format);
+        recko::flipper::gx::texture::decode_to_rgba(ram, tex.width, tex.height, tex.format, palette, tlut.format);
     let size = [tex.width as usize, tex.height as usize];
     let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
     let handle = ui.ctx().load_texture(

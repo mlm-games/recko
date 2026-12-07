@@ -544,11 +544,11 @@ dependencies = [
  "chapa",
  "crossbeam-channel",
  "ddsfile",
- "gecko",
  "glam 0.33.7",
  "hotpath",
  "image 0.25.10",
  "png",
+ "recko",
  "renderdoc",
  "rustc-hash 2.1.2",
  "texture2ddecoder",
@@ -1583,9 +1583,9 @@ dependencies = [
  "disasm",
  "egui",
  "egui-phosphor",
- "gecko",
  "glam 0.33.7",
  "image 0.1.0",
+ "recko",
 ]
 
 [[package]]
@@ -1613,9 +1613,9 @@ dependencies = [
  "egui-phosphor",
  "egui-wgpu",
  "egui-winit",
- "gecko",
  "image 0.1.0",
  "pollster",
+ "recko",
  "scripting",
  "tracing-subscriber",
  "wgpu 29.0.3",
@@ -1757,7 +1757,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "disasm",
- "gecko",
+ "recko",
  "tracing-subscriber",
 ]
 
@@ -1766,8 +1766,8 @@ name = "dsptestrunner"
 version = "0.1.0"
 dependencies = [
  "disasm",
- "gecko",
  "image 0.1.0",
+ "recko",
 ]
 
 [[package]]
@@ -2123,9 +2123,9 @@ dependencies = [
  "egui-phosphor",
  "egui-wgpu",
  "egui-winit",
- "gecko",
  "glam 0.33.7",
  "pollster",
+ "recko",
  "tracing",
  "tracing-subscriber",
  "wgpu 29.0.3",
@@ -2361,79 +2361,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "gecko"
-version = "0.1.0"
-dependencies = [
- "backtrace",
- "bytemuck",
- "chapa",
- "chipi-build",
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "crc32fast",
- "crossbeam-channel",
- "dff",
- "disasm",
- "glam 0.33.7",
- "hotpath",
- "hound",
- "image 0.1.0",
- "libc",
- "multiversion",
- "region",
- "rustc-hash 2.1.2",
- "smallvec",
- "tracing",
- "twox-hash",
- "windows-sys 0.61.2",
- "zerocopy",
- "zstd",
-]
-
-[[package]]
-name = "gecko-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "backend-wgpu",
- "bincode 2.0.1",
- "clap",
- "cpal",
- "futures",
- "gecko",
- "hostinput",
- "iced",
- "iced_aw",
- "image 0.1.0",
- "indexed_deflate",
- "mimalloc",
- "nod",
- "reqwest",
- "rfd",
- "ringbuf",
- "serde",
- "serde_bytes",
- "spin_sleep",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "walkdir",
- "wayland-client",
- "wayland-protocols",
- "webbrowser",
- "wgpu 29.0.3",
- "windows-sys 0.61.2",
- "x11-dl",
- "zerocopy",
- "zip",
 ]
 
 [[package]]
@@ -2743,7 +2670,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 name = "hostinput"
 version = "0.1.0"
 dependencies = [
- "gecko",
+ "recko",
  "sdl3",
  "serde",
  "tracing",
@@ -3946,10 +3873,10 @@ dependencies = [
  "base64",
  "clap",
  "disasm",
- "gecko",
  "image 0.1.0",
  "png",
  "pollster",
+ "recko",
  "rmcp",
  "schemars",
  "serde",
@@ -5486,6 +5413,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "recko"
+version = "0.1.0"
+dependencies = [
+ "backtrace",
+ "bytemuck",
+ "chapa",
+ "chipi-build",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "crc32fast",
+ "crossbeam-channel",
+ "dff",
+ "disasm",
+ "glam 0.33.7",
+ "hotpath",
+ "hound",
+ "image 0.1.0",
+ "libc",
+ "multiversion",
+ "region",
+ "rustc-hash 2.1.2",
+ "smallvec",
+ "tracing",
+ "twox-hash",
+ "windows-sys 0.61.2",
+ "zerocopy",
+ "zstd",
+]
+
+[[package]]
+name = "recko-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "backend-wgpu",
+ "bincode 2.0.1",
+ "clap",
+ "cpal",
+ "futures",
+ "hostinput",
+ "iced",
+ "iced_aw",
+ "image 0.1.0",
+ "indexed_deflate",
+ "mimalloc",
+ "nod",
+ "recko",
+ "reqwest",
+ "rfd",
+ "ringbuf",
+ "serde",
+ "serde_bytes",
+ "spin_sleep",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "walkdir",
+ "wayland-client",
+ "wayland-protocols",
+ "webbrowser",
+ "wgpu 29.0.3",
+ "windows-sys 0.61.2",
+ "x11-dl",
+ "zerocopy",
+ "zip",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6011,10 +6011,10 @@ name = "screenshotter"
 version = "0.1.0"
 dependencies = [
  "backend-wgpu",
- "gecko",
  "image 0.1.0",
  "png",
  "pollster",
+ "recko",
  "tracing",
  "tracing-subscriber",
  "wgpu 29.0.3",
@@ -6024,8 +6024,8 @@ dependencies = [
 name = "scripting"
 version = "0.1.0"
 dependencies = [
- "gecko",
  "mlua",
+ "recko",
  "tracing",
 ]
 
@@ -6862,12 +6862,12 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
- "gecko",
  "hostinput",
  "hotpath",
  "image 0.1.0",
  "mimalloc",
  "pollster",
+ "recko",
  "ringbuf",
  "scripting",
  "spin_sleep",
@@ -6882,8 +6882,8 @@ name = "tinybench"
 version = "0.1.0"
 dependencies = [
  "clap",
- "gecko",
  "image 0.1.0",
+ "recko",
 ]
 
 [[package]]
@@ -6904,8 +6904,8 @@ dependencies = [
  "clap",
  "colored",
  "disasm",
- "gecko",
  "image 0.1.0",
+ "recko",
  "scripting",
  "tracing-subscriber",
 ]

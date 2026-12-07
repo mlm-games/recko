@@ -98,11 +98,11 @@ fn main() {
         let Some(ref dvd) = args.dvd else {
             panic!("--ipl-hle requires --dvd");
         };
-        gecko::gamecube::GameCube::with_ipl_hle(image::load_dvd(std::fs::read(dvd).expect("failed to read DVD")))
+        recko::gamecube::GameCube::with_ipl_hle(image::load_dvd(std::fs::read(dvd).expect("failed to read DVD")))
     } else if let Some(ref dol) = args.dol {
-        gecko::gamecube::GameCube::with_image(&image::Dol::parse(std::fs::read(dol).expect("failed to read DOL")))
+        recko::gamecube::GameCube::with_image(&image::Dol::parse(std::fs::read(dol).expect("failed to read DOL")))
     } else if let Some(ref ipl) = args.ipl {
-        let mut gc = gecko::gamecube::GameCube::with_ipl(&std::fs::read(ipl).expect("failed to read IPL"), false);
+        let mut gc = recko::gamecube::GameCube::with_ipl(&std::fs::read(ipl).expect("failed to read IPL"), false);
         if let Some(ref dvd) = args.dvd {
             gc.insert_dvd(image::load_dvd(std::fs::read(dvd).expect("failed to read DVD")));
         }
@@ -140,7 +140,7 @@ fn main() {
     kitty::render_xfb(&pixels, video_format.columns(), video_format.lines());
 }
 
-fn run_emulator(emulator: &mut gecko::gamecube::GameCube, args: &Args, symbols: Option<&image::symbols::SymbolTable>) {
+fn run_emulator(emulator: &mut recko::gamecube::GameCube, args: &Args, symbols: Option<&image::symbols::SymbolTable>) {
     let mut prev_snapshot = CpuSnapshot::from_cpu(&emulator.gekko);
     let mut prev_pc = emulator.gekko.pc;
     let mut prev_dsp_pc = emulator.dsp.registers.pc;
@@ -206,7 +206,7 @@ fn run_emulator(emulator: &mut gecko::gamecube::GameCube, args: &Args, symbols: 
 }
 
 fn print_cpu_instruction(
-    emulator: &gecko::gamecube::GameCube,
+    emulator: &recko::gamecube::GameCube,
     prev_snapshot: &CpuSnapshot,
     debug: bool,
     prefix_tag: bool,
@@ -252,7 +252,7 @@ fn print_cpu_instruction(
     }
 }
 
-fn print_dsp_instruction(emulator: &gecko::gamecube::GameCube, pc: u16, prefix_tag: bool) {
+fn print_dsp_instruction(emulator: &recko::gamecube::GameCube, pc: u16, prefix_tag: bool) {
     let w0 = emulator.dsp.read_imem(pc);
     let w1 = emulator.dsp.read_imem(pc.wrapping_add(1));
     let bytes = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];

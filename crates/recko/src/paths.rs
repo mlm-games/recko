@@ -9,7 +9,7 @@ pub fn set_base(dir: impl Into<PathBuf>) {
 
 pub fn base() -> &'static Path {
     BASE.get_or_init(|| {
-        if let Some(custom) = std::env::var_os("GECKO_DATA_DIR") {
+        if let Some(custom) = std::env::var_os("RECKO_DATA_DIR") {
             return PathBuf::from(custom);
         }
 
@@ -22,7 +22,7 @@ pub fn resolve(rel: impl AsRef<Path>) -> PathBuf {
 }
 
 pub fn fs_root() -> PathBuf {
-    if let Some(custom) = std::env::var_os("GECKO_FS_ROOT") {
+    if let Some(custom) = std::env::var_os("RECKO_FS_ROOT") {
         return PathBuf::from(custom);
     }
 

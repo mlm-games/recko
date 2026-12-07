@@ -61,7 +61,7 @@ impl Palette {
 }
 
 pub fn theme(palette: &Palette) -> Theme {
-    let name = if palette.is_dark { "Gecko Dark" } else { "Gecko Light" };
+    let name = if palette.is_dark { "Recko Dark" } else { "Recko Light" };
     Theme::custom(
         name.to_owned(),
         iced::theme::palette::Seed {

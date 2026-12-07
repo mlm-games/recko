@@ -1,6 +1,6 @@
 use crate::device::DeviceState;
 use crate::mapping::{self, GcProfile};
-use gecko::flipper::si::pad::{self, PadStatus};
+use recko::flipper::si::pad::{self, PadStatus};
 
 pub const TRIGGER_THRESHOLD: f32 = 0.85;
 

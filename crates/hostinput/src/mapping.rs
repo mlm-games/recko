@@ -2,8 +2,8 @@ pub mod gc;
 pub mod wii;
 
 use crate::device::Button;
-use gecko::flipper::si::pad;
-use gecko::hollywood::ipc::usb;
+use recko::flipper::si::pad;
+use recko::hollywood::ipc::usb;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PointerSource {

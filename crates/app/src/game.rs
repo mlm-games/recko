@@ -119,11 +119,11 @@ impl CpuMode {
     }
 }
 
-impl From<CpuMode> for gecko::ExecutionMode {
+impl From<CpuMode> for recko::ExecutionMode {
     fn from(mode: CpuMode) -> Self {
         match mode {
-            CpuMode::Jit => gecko::ExecutionMode::Jit,
-            CpuMode::Interpreter => gecko::ExecutionMode::Interpreter,
+            CpuMode::Jit => recko::ExecutionMode::Jit,
+            CpuMode::Interpreter => recko::ExecutionMode::Interpreter,
         }
     }
 }
@@ -215,7 +215,7 @@ impl Game {
     pub fn from_dol(path: &Path, data: &[u8], platform: Platform) -> Self {
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_owned();
         let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("DOL").to_owned();
-        let game_id = gecko::jit::cache::dol_cache_id(data);
+        let game_id = recko::jit::cache::dol_cache_id(data);
 
         let title_lc = title.to_lowercase();
         let file_name_lc = file_name.to_lowercase();

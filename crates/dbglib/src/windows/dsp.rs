@@ -1,5 +1,5 @@
 use egui::{Color32, Context, Grid, RichText, ScrollArea};
-use gecko::flipper::dsp::Dsp;
+use recko::flipper::dsp::Dsp;
 
 use super::token_color;
 

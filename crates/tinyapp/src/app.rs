@@ -1,9 +1,9 @@
 use backend_wgpu::capture::{self, CaptureRequest, ScreenshotControl};
 use egui::ViewportId;
-use gecko::HostInput;
+use recko::HostInput;
 #[cfg(feature = "fps-counter")]
-use gecko::fps::{self, FpsShared};
-use gecko::hollywood::ipc::usb;
+use recko::fps::{self, FpsShared};
+use recko::hollywood::ipc::usb;
 use spin_sleep::SpinSleeper;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -213,10 +213,10 @@ impl State {
                     .show(&ctx, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new("Gecko").size(20.0).strong());
+                            ui.label(egui::RichText::new("Recko").size(20.0).strong());
                             ui.label("GameCube / Wii emulator");
                             ui.add_space(6.0);
-                            ui.hyperlink_to("https://github.com/ioncodes/gecko", "https://github.com/ioncodes/gecko");
+                            ui.hyperlink_to("https://github.com/ioncodes/recko", "https://github.com/ioncodes/recko");
                             ui.add_space(8.0);
                         });
 
@@ -377,7 +377,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("Tiny Gecko")
+                        .with_title("Tiny Recko")
                         .with_inner_size(winit::dpi::PhysicalSize::new(initial_size.0, initial_size.1)),
                 )
                 .unwrap(),
@@ -561,7 +561,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
 
                 let aim_x = (position.x / size.width as f64) as f32;
                 let aim_y = (position.y / size.height as f64) as f32;
-                let (ir_x, ir_y) = gecko::input::aim_to_ir(aim_x, aim_y);
+                let (ir_x, ir_y) = recko::input::aim_to_ir(aim_x, aim_y);
 
                 let mut input = self.input.lock().unwrap();
                 if let HostInput::Wii { ir_pointer, .. } = &mut *input

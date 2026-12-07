@@ -5,9 +5,9 @@ use backend_wgpu::GxRenderer;
 use backend_wgpu::sink::InlineSink;
 use egui::ViewportId;
 use egui_phosphor::regular as icons;
-use gecko::flipper::gx::constants::{BP_GEN_MODE, BP_PE_ALPHA_COMPARE, BP_PE_CMODE0, BP_PE_ZMODE};
-use gecko::flipper::gx::regs::{AlphaCompare, BlendMode, GenMode, ZMode};
-use gecko::system::SystemId;
+use recko::flipper::gx::constants::{BP_GEN_MODE, BP_PE_ALPHA_COMPARE, BP_PE_CMODE0, BP_PE_ZMODE};
+use recko::flipper::gx::regs::{AlphaCompare, BlendMode, GenMode, ZMode};
+use recko::system::SystemId;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1112,8 +1112,8 @@ impl<const SYSTEM: SystemId> DebugApp<SYSTEM> {
                 (
                     self.efb_tex,
                     egui::vec2(
-                        gecko::flipper::gx::constants::EFB_WIDTH as f32,
-                        gecko::flipper::gx::constants::EFB_HEIGHT as f32,
+                        recko::flipper::gx::constants::EFB_WIDTH as f32,
+                        recko::flipper::gx::constants::EFB_HEIGHT as f32,
                     ),
                     "EFB",
                 )
@@ -1277,7 +1277,7 @@ impl<const SYSTEM: SystemId> ApplicationHandler for DebugApp<SYSTEM> {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("Gecko — FIFO Debugger")
+                        .with_title("Recko — FIFO Debugger")
                         .with_inner_size(winit::dpi::PhysicalSize::new(1760, 990)),
                 )
                 .unwrap(),

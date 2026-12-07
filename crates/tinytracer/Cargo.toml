@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-hooks = ["gecko/hooks", "dep:scripting"]
-hooks-mut-traps = ["hooks", "gecko/hooks-mut-traps", "scripting/hooks-mut-traps"]
+hooks = ["recko/hooks", "dep:scripting"]
+hooks-mut-traps = ["hooks", "recko/hooks-mut-traps", "scripting/hooks-mut-traps"]
 
 [dependencies]
-gecko = { path = "../gecko" }
+recko = { path = "../recko" }
 scripting = { path = "../scripting", optional = true }
 image = { path = "../image" }
 colored = "3.1.1"

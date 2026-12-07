@@ -35,15 +35,15 @@ static GLOBAL: hotpath::CountingAllocator<DefaultMiMalloc> = hotpath::CountingAl
 
 use backend_wgpu::sink::TargetAspect;
 use clap::Parser;
-use gecko::HostInput;
+use recko::HostInput;
 #[cfg(feature = "audio-wav-dump")]
-use gecko::audio::WavAudioSink;
-use gecko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
-use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
-use gecko::system::{self, System, SystemId};
-use gecko::wii::Wii;
+use recko::audio::WavAudioSink;
+use recko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
+use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
+use recko::gamecube::GameCube;
+use recko::hollywood::ipc::usb as wiimote;
+use recko::system::{self, System, SystemId};
+use recko::wii::Wii;
 use image::Dol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,7 +60,7 @@ pub enum UserEvent {
 #[derive(Parser)]
 #[command(
     about = "GameCube/Wii emulator",
-    after_help = "Repository: https://github.com/ioncodes/gecko"
+    after_help = "Repository: https://github.com/ioncodes/recko"
 )]
 struct Args {
     /// Path to the DOL file (GameCube homebrew by default)
@@ -263,7 +263,7 @@ fn main() {
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
     if let Some(ref dol) = args.dol {
         let data = std::fs::read(dol).expect("failed to read DOL");
-        let game_id = gecko::jit::cache::dol_cache_id(&data);
+        let game_id = recko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
             let mut emulator = Wii::with_image(&dol);
@@ -318,9 +318,9 @@ fn main() {
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {
     emulator.set_execution_mode(if args.interpreter {
-        gecko::ExecutionMode::Interpreter
+        recko::ExecutionMode::Interpreter
     } else {
-        gecko::ExecutionMode::Jit
+        recko::ExecutionMode::Jit
     });
 
     if SYSTEM == system::WII {
@@ -338,7 +338,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
         emulator.dsp.load_coef(&coef_data);
     }
 
-    if SYSTEM == gecko::GC {
+    if SYSTEM == recko::GC {
         if let Some(path) = &args.memcard {
             emulator.insert_memory_card(0, Some(std::path::PathBuf::from(path)), 256);
         }
@@ -362,7 +362,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
 
     #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     {
-        emulator.heatmap = gecko::profile::HeatmapConfig {
+        emulator.heatmap = recko::profile::HeatmapConfig {
             enabled: args.heatmap,
             interval_frames: args.heatmap_interval_frames,
             out_dir: std::path::PathBuf::from(&args.heatmap_out),
@@ -372,7 +372,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
 
     #[cfg(feature = "profile")]
     if let Some(secs) = args.pprof_secs {
-        emulator.pprof_config = Some(gecko::profile::PprofConfig {
+        emulator.pprof_config = Some(recko::profile::PprofConfig {
             hz: args.pprof_hz,
             secs,
             out: std::path::PathBuf::from(&args.pprof_out),
@@ -419,7 +419,7 @@ fn run<const SYSTEM: SystemId>(
         let root = args
             .texture_pack_dir
             .clone()
-            .unwrap_or_else(|| gecko::paths::resolve("texturepacks"));
+            .unwrap_or_else(|| recko::paths::resolve("texturepacks"));
         sink.load_texture_pack(&root, id);
     }
     emulator.render_sink = Box::new(sink);
@@ -474,7 +474,7 @@ fn run<const SYSTEM: SystemId>(
         save: AtomicBool::new(false),
         load: AtomicBool::new(false),
     });
-    let savestate_path = gecko::savestate::state_path(game_id.as_deref());
+    let savestate_path = recko::savestate::state_path(game_id.as_deref());
 
     if let Some(ref path) = args.load_state {
         match emulator.load_state_from_file(std::path::Path::new(path)) {

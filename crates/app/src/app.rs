@@ -21,8 +21,8 @@ use crate::update::{self, Outcome};
 use crate::widgets::input_settings::{self, BindTarget, InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, menubar, overlay, search_bar, statusbar};
 
-const REPO_URL: &str = "https://github.com/ioncodes/gecko";
-pub(crate) const ISSUE_URL: &str = "https://github.com/ioncodes/gecko/issues/new?template=bug_report.md";
+const REPO_URL: &str = "https://github.com/ioncodes/recko";
+pub(crate) const ISSUE_URL: &str = "https://github.com/ioncodes/recko/issues/new?template=bug_report.md";
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const TOAST_DURATION: Duration = Duration::from_secs(3);
 
@@ -228,11 +228,11 @@ impl App {
 
     pub fn title(&self, window_id: window::Id) -> String {
         if Some(window_id) == self.library_window {
-            "Gecko".to_owned()
+            "Recko".to_owned()
         } else if let Some(player) = self.players.get(&window_id) {
-            format!("Gecko — {}", player.game.title)
+            format!("Recko — {}", player.game.title)
         } else {
-            "Gecko".to_owned()
+            "Recko".to_owned()
         }
     }
 
@@ -1154,8 +1154,8 @@ impl App {
 }
 
 fn version_label() -> String {
-    let hash = env!("GECKO_GIT_HASH");
-    let channel = env!("GECKO_CHANNEL");
+    let hash = env!("RECKO_GIT_HASH");
+    let channel = env!("RECKO_CHANNEL");
     if channel.is_empty() {
         hash.to_owned()
     } else {
@@ -1357,7 +1357,7 @@ fn about_overlay(palette: &Palette) -> Element<'static, Message> {
         });
 
     let content: Element<'static, Message> = column![
-        text("Gecko").size(28).color(text_color),
+        text("Recko").size(28).color(text_color),
         text("GameCube / Wii emulator").size(13).color(dim),
         link_button,
         container(text(""))

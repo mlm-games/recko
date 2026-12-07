@@ -513,7 +513,7 @@ impl McpServer {
     )]
     async fn get_texture(&self, Parameters(args): Parameters<GetTextureArgs>) -> Result<CallToolResult, McpError> {
         let intro = self.shared.introspect.lock().unwrap();
-        let key = gecko::host::TextureKey {
+        let key = recko::host::TextureKey {
             ram_addr: args.ram_addr,
             variant: args.variant.unwrap_or(0),
         };
@@ -555,7 +555,7 @@ impl McpServer {
     #[tool(description = "Update the GameCube controller (port 1) state. Unspecified fields stay at their last value.")]
     async fn set_pad(&self, Parameters(args): Parameters<SetPadArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
-        let mut pad = gecko::flipper::si::pad::PadStatus::default();
+        let mut pad = recko::flipper::si::pad::PadStatus::default();
         pad.connected = true;
         if let Some(v) = args.stick_x {
             pad.stick_x = v;
@@ -578,7 +578,7 @@ impl McpServer {
         if let Some(v) = args.buttons {
             pad.buttons = v;
         }
-        let input = gecko::HostInput::Gc(pad);
+        let input = recko::HostInput::Gc(pad);
         let mut s = self.shared.state.lock().unwrap();
         s.backend.as_mut().unwrap().apply_host_input(&input);
         ok_json(&json!({"applied": true}))
@@ -589,7 +589,7 @@ impl McpServer {
     )]
     async fn set_wiimote(&self, Parameters(args): Parameters<SetWiimoteArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
-        let input = gecko::HostInput::Wii {
+        let input = recko::HostInput::Wii {
             nunchuk_attached: true,
             sideways: false,
             wiimote_buttons: args.buttons.unwrap_or(0),
@@ -597,10 +597,10 @@ impl McpServer {
             nunchuk_buttons: args.nunchuk_buttons.unwrap_or(0),
             nunchuk_stick_x: args
                 .nunchuk_stick_x
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(recko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
             nunchuk_stick_y: args
                 .nunchuk_stick_y
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(recko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
             ir_pointer: args.ir_x.zip(args.ir_y),
             accel: None,
         };
@@ -617,7 +617,7 @@ impl ServerHandler for McpServer {
             .with_server_info(Implementation::from_build_env())
             .with_protocol_version(ProtocolVersion::V_2024_11_05)
             .with_instructions(
-                "Headless gecko (GameCube/Wii) emulator. Tools: load_game, status, pause/resume, step, run_frames, run_until_pc, run_until_vsync, read_memory, write_memory, search_bytes, get_registers, disassemble, get_view, list_textures, get_texture, list_bound_textures, set_pad, set_wiimote."
+                "Headless recko (GameCube/Wii) emulator. Tools: load_game, status, pause/resume, step, run_frames, run_until_pc, run_until_vsync, read_memory, write_memory, search_bytes, get_registers, disassemble, get_view, list_textures, get_texture, list_bound_textures, set_pad, set_wiimote."
                     .to_string(),
             )
     }
@@ -713,7 +713,7 @@ fn read_u32(backend: &Backend, addr: u32, virt: bool) -> Result<u32, McpError> {
     })
 }
 
-fn registers_of<const SYSTEM: gecko::SystemId>(sys: &gecko::System<{ SYSTEM }>) -> RegistersJson {
+fn registers_of<const SYSTEM: recko::SystemId>(sys: &recko::System<{ SYSTEM }>) -> RegistersJson {
     let g = &sys.gekko;
     RegistersJson {
         pc: g.pc,
@@ -732,8 +732,8 @@ fn registers_of<const SYSTEM: gecko::SystemId>(sys: &gecko::System<{ SYSTEM }>) 
     }
 }
 
-fn format_name(fmt: gecko::flipper::gx::draw::TextureFormat) -> &'static str {
-    use gecko::flipper::gx::draw::TextureFormat as TF;
+fn format_name(fmt: recko::flipper::gx::draw::TextureFormat) -> &'static str {
+    use recko::flipper::gx::draw::TextureFormat as TF;
     match fmt {
         TF::I4 => "I4",
         TF::I8 => "I8",

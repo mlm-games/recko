@@ -3,7 +3,7 @@ use crate::shader_specialization::{
     KEY_BYTES as SHADER_KEY_BYTES, SPECIALIZATION_KEY_BYTES, ShaderKey, ShaderSpecializationKey,
 };
 use chapa::BitField;
-use gecko::flipper::gx::regs::{BlendFactor, CompareFunc, CullMode, LogicOp};
+use recko::flipper::gx::regs::{BlendFactor, CompareFunc, CullMode, LogicOp};
 
 fn make_blend_state(
     src_factor: wgpu::BlendFactor,
@@ -200,11 +200,11 @@ const UBER_PIPELINE_CACHE_MAGIC: [u8; 4] = *b"GUKC";
 const PIPELINE_CACHE_VERSION: u32 = 11;
 
 pub(crate) fn pipeline_cache_path() -> std::path::PathBuf {
-    gecko::paths::cache("pipeline_keys.bin")
+    recko::paths::cache("pipeline_keys.bin")
 }
 
 pub(crate) fn uber_pipeline_cache_path() -> std::path::PathBuf {
-    gecko::paths::cache("uber_pipeline_keys.bin")
+    recko::paths::cache("uber_pipeline_keys.bin")
 }
 
 impl FullPipelineKey {

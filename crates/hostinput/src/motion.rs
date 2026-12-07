@@ -1,4 +1,4 @@
-use gecko::input::aim_to_ir;
+use recko::input::aim_to_ir;
 
 const FOV_X: f32 = 0.60;
 const FOV_Y: f32 = 0.45;

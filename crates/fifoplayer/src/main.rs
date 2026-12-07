@@ -3,7 +3,7 @@ mod playback;
 
 use backend_wgpu::sink::{InlineSink, TargetAspect};
 use clap::Parser;
-use gecko::system::{GC, WII};
+use recko::system::{GC, WII};
 use std::path::PathBuf;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
@@ -99,7 +99,7 @@ fn main() {
     }
 }
 
-fn run<const SYSTEM: gecko::SystemId>(file: dff::DffFile, args: Args) {
+fn run<const SYSTEM: recko::SystemId>(file: dff::DffFile, args: Args) {
     let last = file.frames.len() - 1;
     let start = args.start.min(last);
     let end = args.end.unwrap_or(last).clamp(start, last);
@@ -137,7 +137,7 @@ pub(crate) fn init_wgpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu:
     (instance, adapter, device, queue)
 }
 
-fn run_headless<const SYSTEM: gecko::SystemId>(
+fn run_headless<const SYSTEM: recko::SystemId>(
     file: &dff::DffFile,
     start: usize,
     end: usize,
@@ -164,8 +164,8 @@ fn run_headless<const SYSTEM: gecko::SystemId>(
     eprintln!("played frames {start}..={end}, {presented} presents");
 
     if let Some(dir) = dump_textures {
-        use gecko::host::RenderSink;
-        sink.exec(gecko::host::GxAction::DumpTextures { dir: dir.to_path_buf() });
+        use recko::host::RenderSink;
+        sink.exec(recko::host::GxAction::DumpTextures { dir: dir.to_path_buf() });
     }
 
     let _ = device.poll(wgpu::PollType::Wait {
@@ -181,7 +181,7 @@ fn run_headless<const SYSTEM: gecko::SystemId>(
     eprintln!("wrote {}", out.display());
 }
 
-struct WindowedApp<const SYSTEM: gecko::SystemId> {
+struct WindowedApp<const SYSTEM: recko::SystemId> {
     file: dff::DffFile,
     playback: Playback<SYSTEM>,
     sink: PlayerSink,
@@ -200,7 +200,7 @@ struct WindowedApp<const SYSTEM: gecko::SystemId> {
     surface_format: wgpu::TextureFormat,
 }
 
-impl<const SYSTEM: gecko::SystemId> WindowedApp<SYSTEM> {
+impl<const SYSTEM: recko::SystemId> WindowedApp<SYSTEM> {
     fn step(&mut self) {
         if self.finished {
             return;
@@ -222,13 +222,13 @@ impl<const SYSTEM: gecko::SystemId> WindowedApp<SYSTEM> {
     }
 }
 
-impl<const SYSTEM: gecko::SystemId> ApplicationHandler for WindowedApp<SYSTEM> {
+impl<const SYSTEM: recko::SystemId> ApplicationHandler for WindowedApp<SYSTEM> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window = Arc::new(
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("Gecko — FIFO Player")
+                        .with_title("Recko — FIFO Player")
                         .with_inner_size(winit::dpi::PhysicalSize::new(1280, 960)),
                 )
                 .unwrap(),
@@ -310,7 +310,7 @@ impl<const SYSTEM: gecko::SystemId> ApplicationHandler for WindowedApp<SYSTEM> {
     }
 }
 
-fn run_windowed<const SYSTEM: gecko::SystemId>(
+fn run_windowed<const SYSTEM: recko::SystemId>(
     file: dff::DffFile,
     start: usize,
     end: usize,

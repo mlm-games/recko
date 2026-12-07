@@ -1,6 +1,6 @@
 use crate::{GxRenderer, align_up};
-use gecko::flipper::gx::draw::TextureFormat;
-use gecko::flipper::gx::texture::{EncodedTexture, block_dims, mip_dimensions, raw_data_size};
+use recko::flipper::gx::draw::TextureFormat;
+use recko::flipper::gx::texture::{EncodedTexture, block_dims, mip_dimensions, raw_data_size};
 use std::num::NonZeroU64;
 
 const PARAMS_SIZE: u64 = size_of::<DecodeParams>() as u64;

@@ -15,13 +15,13 @@ mod texture_decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod texture_pack;
 
-use gecko::common::Address;
+use recko::common::Address;
 #[cfg(feature = "renderdoc-capture")]
-use gecko::flipper::gx::draw::Primitive;
-use gecko::flipper::gx::draw::{Scissor, TextureFormat, Viewport};
-use gecko::flipper::gx::regs::{AlphaCompare, BlendMode, CompareFunc, CullMode, MagFilter, MinFilter, WrapMode, ZMode};
+use recko::flipper::gx::draw::Primitive;
+use recko::flipper::gx::draw::{Scissor, TextureFormat, Viewport};
+use recko::flipper::gx::regs::{AlphaCompare, BlendMode, CompareFunc, CullMode, MagFilter, MinFilter, WrapMode, ZMode};
 
-use gecko::host::{DrawState, TextureKey};
+use recko::host::{DrawState, TextureKey};
 use glam::Mat4;
 use pipeline::{FullPipelineKey, UberPipelineKey};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -33,7 +33,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-pub(crate) type GpuVertex = gecko::host::DrawVertex;
+pub(crate) type GpuVertex = recko::host::DrawVertex;
 
 #[cfg(feature = "gx-stats")]
 #[derive(Default)]
@@ -72,9 +72,9 @@ pub(crate) struct RendererStats {
 
 #[cfg(feature = "gx-stats")]
 impl RendererStats {
-    pub(crate) fn snapshot(&self, channel_len: usize, channel_cap: usize) -> gecko::host::RenderStats {
+    pub(crate) fn snapshot(&self, channel_len: usize, channel_cap: usize) -> recko::host::RenderStats {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        gecko::host::RenderStats {
+        recko::host::RenderStats {
             actions_sent: load(&self.actions_sent),
             batches_sent: load(&self.batches_sent),
             channel_len,
@@ -252,7 +252,7 @@ pub(crate) struct CachedTexture {
 }
 
 pub(crate) struct EfbCopyEntry {
-    pub(crate) format: gecko::flipper::gx::texture::CopyFormat,
+    pub(crate) format: recko::flipper::gx::texture::CopyFormat,
     /// Guest dimensions. The GPU texture itself is `efb_scale`
     /// times larger.
     pub(crate) native_w: u32,
@@ -444,7 +444,7 @@ pub(crate) struct PendingWriteback {
     pub staging_size: u64,
     pub width: u32,
     pub height: u32,
-    pub copy_format: gecko::flipper::gx::texture::CopyFormat,
+    pub copy_format: recko::flipper::gx::texture::CopyFormat,
     pub stride: u32,
     pub swap_bgra: bool,
     pub force_opaque: bool,

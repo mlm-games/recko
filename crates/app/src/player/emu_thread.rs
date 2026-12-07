@@ -1,5 +1,5 @@
-use gecko::HostInput;
-use gecko::system::{System, SystemId};
+use recko::HostInput;
+use recko::system::{System, SystemId};
 use spin_sleep::SpinSleeper;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

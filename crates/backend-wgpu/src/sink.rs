@@ -1,9 +1,9 @@
-use gecko::host::GxAction;
+use recko::host::GxAction;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::GxRenderer;
 #[cfg(not(target_arch = "wasm32"))]
-use gecko::host::{DrawData, DrawSegment, DrawState, DrawVertex, RenderSink};
+use recko::host::{DrawData, DrawSegment, DrawState, DrawVertex, RenderSink};
 #[cfg(all(not(target_arch = "wasm32"), feature = "gx-stats"))]
 use std::sync::atomic::Ordering;
 #[cfg(not(target_arch = "wasm32"))]
@@ -86,7 +86,7 @@ struct PendingEfbTexture {
     end: u32,
     width: u32,
     height: u32,
-    format: gecko::flipper::gx::texture::CopyFormat,
+    format: recko::flipper::gx::texture::CopyFormat,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -252,7 +252,7 @@ impl RenderWorker {
             // ensures all prior EFB copy commands have reached the worker.
             let mem1 = std::slice::from_raw_parts_mut(request.mem1_addr as *mut u8, request.mem1_len);
             let mem2 = std::slice::from_raw_parts_mut(request.mem2_addr as *mut u8, request.mem2_len);
-            gecko::mmio::RamViewMut {
+            recko::mmio::RamViewMut {
                 mem1,
                 mem2,
                 memory_page_generations: &[],
@@ -387,7 +387,7 @@ impl RenderSink for ThreadedSink {
             ..
         } = &action
         {
-            use gecko::flipper::gx::texture::{CopyFormat, encoded_row_bytes, encoded_row_count};
+            use recko::flipper::gx::texture::{CopyFormat, encoded_row_bytes, encoded_row_count};
             self.efb_writeback_pending = true;
             let format = if *depth_copy {
                 CopyFormat::from_u8_depth(*copy_format)
@@ -463,18 +463,18 @@ impl RenderSink for ThreadedSink {
         addr: u32,
         width: u32,
         height: u32,
-        fmt: gecko::flipper::gx::draw::TextureFormat,
+        fmt: recko::flipper::gx::draw::TextureFormat,
     ) -> bool {
         self.pending_efb_textures.iter().any(|copy| {
             copy.addr == addr
                 && copy.width == width
                 && copy.height == height
                 && (copy.format.base_texture_format() == fmt
-                    || (copy.format.is_palette_index() && fmt == gecko::flipper::gx::draw::TextureFormat::CI8))
+                    || (copy.format.is_palette_index() && fmt == recko::flipper::gx::draw::TextureFormat::CI8))
         })
     }
 
-    fn flush_efb_copies(&mut self, ram: &mut gecko::mmio::RamViewMut<'_>) {
+    fn flush_efb_copies(&mut self, ram: &mut recko::mmio::RamViewMut<'_>) {
         if !self.efb_writeback_pending {
             return;
         }
@@ -525,7 +525,7 @@ impl RenderSink for ThreadedSink {
             .unwrap_or_default()
     }
 
-    fn render_stats(&self) -> gecko::host::RenderStats {
+    fn render_stats(&self) -> recko::host::RenderStats {
         #[cfg(feature = "gx-stats")]
         {
             return self
@@ -534,7 +534,7 @@ impl RenderSink for ThreadedSink {
         }
 
         #[cfg(not(feature = "gx-stats"))]
-        gecko::host::RenderStats::default()
+        recko::host::RenderStats::default()
     }
 }
 
@@ -615,7 +615,7 @@ impl RenderSink for InlineSink {
         &mut self.scratch
     }
 
-    fn flush_efb_copies(&mut self, ram: &mut gecko::mmio::RamViewMut<'_>) {
+    fn flush_efb_copies(&mut self, ram: &mut recko::mmio::RamViewMut<'_>) {
         self.gx
             .lock()
             .unwrap()

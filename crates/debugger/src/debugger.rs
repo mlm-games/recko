@@ -77,7 +77,7 @@ impl Default for DebuggerUi {
             fifo_last_result: String::new(),
             fifo_action: None,
             freecam: Default::default(),
-            savestate_path: gecko::savestate::state_path(None),
+            savestate_path: recko::savestate::state_path(None),
             save_state_requested: false,
             load_state_requested: false,
             savestate_last_result: String::new(),

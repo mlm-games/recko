@@ -1,6 +1,6 @@
-use gecko::flipper::gx::constants::*;
-use gecko::flipper::gx::fifo::vertex_stride_from_cp;
-use gecko::mmio::RamView;
+use recko::flipper::gx::constants::*;
+use recko::flipper::gx::fifo::vertex_stride_from_cp;
+use recko::mmio::RamView;
 use std::collections::HashSet;
 
 pub const MAX_DL_DEPTH: u8 = 4;

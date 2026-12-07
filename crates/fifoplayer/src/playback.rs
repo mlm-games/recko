@@ -1,8 +1,8 @@
-use gecko::flipper::gx::constants::{BP_LOAD_TLUT1, BP_PRELOAD_MODE, BP_REG_SIZE, CP_REG_SIZE};
-use gecko::flipper::gx::{GraphicsProcessor, texture};
-use gecko::host::{DrawData, DrawSegment, DrawVertex, GxAction, RenderSink, XfbPart};
-use gecko::mmio::{Mmio, RamViewMut};
-use gecko::system::SystemId;
+use recko::flipper::gx::constants::{BP_LOAD_TLUT1, BP_PRELOAD_MODE, BP_REG_SIZE, CP_REG_SIZE};
+use recko::flipper::gx::{GraphicsProcessor, texture};
+use recko::host::{DrawData, DrawSegment, DrawVertex, GxAction, RenderSink, XfbPart};
+use recko::mmio::{Mmio, RamViewMut};
+use recko::system::SystemId;
 
 const BP_RESTORE_SKIP: &[usize] = &[0x45, 0x47, 0x48, 0x52, BP_PRELOAD_MODE, BP_LOAD_TLUT1, 0xFE];
 

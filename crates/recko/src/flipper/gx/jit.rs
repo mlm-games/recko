@@ -280,7 +280,7 @@ impl JitVertexEngine {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::VertexCompile);
         self.seq = self.seq.wrapping_add(1);
-        let name = format!("gecko_vtx_parser_{:016x}", self.seq);
+        let name = format!("recko_vtx_parser_{:016x}", self.seq);
         let func_id = self
             .module
             .declare_function(&name, Linkage::Local, &self.parser_sig)

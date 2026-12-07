@@ -8,7 +8,7 @@ name = "input-probe"
 path = "src/probe.rs"
 
 [dependencies]
-gecko = { path = "../gecko", default-features = false }
+recko = { path = "../recko", default-features = false }
 sdl3 = { version = "0.18.4", features = ["build-from-source-static", "hidapi"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tracing = "0.1.44"

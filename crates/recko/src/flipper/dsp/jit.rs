@@ -91,16 +91,16 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
         }
         let syms: Syms = match SYSTEM {
             GC => Syms {
-                read_dmem: ("gecko_dsp_jit_rdmem_gc", runtime::dsp_read_dmem_gc as *const u8),
-                write_dmem: ("gecko_dsp_jit_wdmem_gc", runtime::dsp_write_dmem_gc as *const u8),
-                read_reg_full: ("gecko_dsp_jit_rdregf_gc", runtime::dsp_read_reg_full_gc as *const u8),
-                write_reg_full: ("gecko_dsp_jit_wrregf_gc", runtime::dsp_write_reg_full_gc as *const u8),
+                read_dmem: ("recko_dsp_jit_rdmem_gc", runtime::dsp_read_dmem_gc as *const u8),
+                write_dmem: ("recko_dsp_jit_wdmem_gc", runtime::dsp_write_dmem_gc as *const u8),
+                read_reg_full: ("recko_dsp_jit_rdregf_gc", runtime::dsp_read_reg_full_gc as *const u8),
+                write_reg_full: ("recko_dsp_jit_wrregf_gc", runtime::dsp_write_reg_full_gc as *const u8),
             },
             WII => Syms {
-                read_dmem: ("gecko_dsp_jit_rdmem_wii", runtime::dsp_read_dmem_wii as *const u8),
-                write_dmem: ("gecko_dsp_jit_wdmem_wii", runtime::dsp_write_dmem_wii as *const u8),
-                read_reg_full: ("gecko_dsp_jit_rdregf_wii", runtime::dsp_read_reg_full_wii as *const u8),
-                write_reg_full: ("gecko_dsp_jit_wrregf_wii", runtime::dsp_write_reg_full_wii as *const u8),
+                read_dmem: ("recko_dsp_jit_rdmem_wii", runtime::dsp_read_dmem_wii as *const u8),
+                write_dmem: ("recko_dsp_jit_wdmem_wii", runtime::dsp_write_dmem_wii as *const u8),
+                read_reg_full: ("recko_dsp_jit_rdregf_wii", runtime::dsp_read_reg_full_wii as *const u8),
+                write_reg_full: ("recko_dsp_jit_wrregf_wii", runtime::dsp_write_reg_full_wii as *const u8),
             },
             _ => unreachable!(),
         };
@@ -357,7 +357,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             return id;
         }
         self.block_seq = self.block_seq.wrapping_add(1);
-        let name = format!("gecko_dsp_block_{:04x}_{}", pc, self.block_seq);
+        let name = format!("recko_dsp_block_{:04x}_{}", pc, self.block_seq);
         let id = self
             .module
             .declare_function(&name, Linkage::Local, &self.block_sig)
@@ -667,7 +667,7 @@ fn build_trampoline(
     tramp_sig.returns.push(AbiParam::new(types::I32));
 
     let id = module
-        .declare_function("gecko_dsp_jit_trampoline", Linkage::Local, &tramp_sig)
+        .declare_function("recko_dsp_jit_trampoline", Linkage::Local, &tramp_sig)
         .expect("declare dsp trampoline");
 
     let mut ctx = Context::new();

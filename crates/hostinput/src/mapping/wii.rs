@@ -1,8 +1,8 @@
 use crate::device::PortInput;
 use crate::mapping::{self, PointerSource, WiiProfile};
 use crate::motion;
-use gecko::HostInput;
-use gecko::hollywood::ipc::usb;
+use recko::HostInput;
+use recko::hollywood::ipc::usb;
 
 const STICK_DPAD_THRESHOLD: f32 = 0.5;
 
@@ -65,7 +65,7 @@ pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> Hos
             profile.pointer_invert.apply(state.right),
             profile.deadzone,
         )),
-        PointerSource::Touchpad => port.touch.map(|(x, y)| gecko::input::aim_to_ir(x, y)),
+        PointerSource::Touchpad => port.touch.map(|(x, y)| recko::input::aim_to_ir(x, y)),
         _ => None,
     };
 

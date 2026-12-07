@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "crates/multitool",
     "crates/disasm",
-    "crates/gecko",
+    "crates/recko",
     "crates/image",
     "crates/tinyapp",
     "crates/app",
@@ -26,7 +26,7 @@ members = [
 default-members = [
     "crates/multitool",
     "crates/disasm",
-    "crates/gecko",
+    "crates/recko",
     "crates/image",
     "crates/tinyapp",
     "crates/app",

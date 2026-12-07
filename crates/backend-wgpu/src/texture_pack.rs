@@ -1,5 +1,5 @@
-use gecko::flipper::gx::draw::TextureFormat;
-use gecko::flipper::gx::texture::{EncodedTexture, mip_dimensions, raw_data_size};
+use recko::flipper::gx::draw::TextureFormat;
+use recko::flipper::gx::texture::{EncodedTexture, mip_dimensions, raw_data_size};
 use image_codec::{ImageReader, RgbaImage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, btree_map};

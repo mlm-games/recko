@@ -8,12 +8,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use gecko::HostInput;
-use gecko::audio::{EmptyAudioSink, WavAudioSink};
-use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
-use gecko::wii::Wii;
+use recko::HostInput;
+use recko::audio::{EmptyAudioSink, WavAudioSink};
+use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
+use recko::gamecube::GameCube;
+use recko::hollywood::ipc::usb as wiimote;
+use recko::wii::Wii;
 use image::Dol;
 
 #[derive(Debug, Clone, Copy)]
@@ -50,7 +50,7 @@ impl EmulatorVariant {
         }
     }
 
-    fn install_render_sink(&mut self, sink: Box<dyn gecko::host::RenderSink>) {
+    fn install_render_sink(&mut self, sink: Box<dyn recko::host::RenderSink>) {
         match self {
             Self::Gc(e) => e.render_sink = sink,
             Self::Wii(e) => e.render_sink = sink,
@@ -71,14 +71,14 @@ impl EmulatorVariant {
         }
     }
 
-    fn set_execution_mode(&mut self, mode: gecko::ExecutionMode) {
+    fn set_execution_mode(&mut self, mode: recko::ExecutionMode) {
         match self {
             Self::Gc(e) => e.set_execution_mode(mode),
             Self::Wii(e) => e.set_execution_mode(mode),
         }
     }
 
-    fn install_audio_sink(&mut self, sink: Box<dyn gecko::audio::AudioSink>) {
+    fn install_audio_sink(&mut self, sink: Box<dyn recko::audio::AudioSink>) {
         match self {
             Self::Gc(e) => e.audio_sink = sink,
             Self::Wii(e) => e.audio_sink = sink,
@@ -165,7 +165,7 @@ impl App {
     }
 }
 
-fn try_load_lua<const SYSTEM: gecko::SystemId>(emu: &mut gecko::System<SYSTEM>, ui: &mut DebuggerUi) {
+fn try_load_lua<const SYSTEM: recko::SystemId>(emu: &mut recko::System<SYSTEM>, ui: &mut DebuggerUi) {
     match scripting::LuaHost::from_source("editor", &ui.lua_source) {
         Ok(host) => {
             ui.lua_log.push("[lua] script loaded".to_string());
@@ -194,7 +194,7 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("Gecko Debugger")
+                        .with_title("Recko Debugger")
                         .with_inner_size(winit::dpi::PhysicalSize::new(initial_size.0, initial_size.1)),
                 )
                 .unwrap(),
@@ -389,7 +389,7 @@ impl ApplicationHandler<UserEvent> for App {
 #[derive(Parser)]
 #[command(
     about = "GameCube/Wii debugger",
-    after_help = "Repository: https://github.com/ioncodes/gecko"
+    after_help = "Repository: https://github.com/ioncodes/recko"
 )]
 struct Args {
     /// Path to the DOL file (GameCube homebrew by default)
@@ -493,7 +493,7 @@ fn main() {
     let mut game_id: Option<String> = None;
     let mut emulator = if let Some(ref dol) = args.dol {
         let data = std::fs::read(dol).expect("failed to read DOL");
-        game_id = Some(gecko::jit::cache::dol_cache_id(&data));
+        game_id = Some(recko::jit::cache::dol_cache_id(&data));
         let dol = Dol::parse(data);
         if args.wii {
             EmulatorVariant::Wii(Wii::with_image(&dol))
@@ -522,9 +522,9 @@ fn main() {
     };
 
     emulator.set_execution_mode(if args.interpreter {
-        gecko::ExecutionMode::Interpreter
+        recko::ExecutionMode::Interpreter
     } else {
-        gecko::ExecutionMode::Jit
+        recko::ExecutionMode::Jit
     });
 
     if let Some(ref dsp_path) = args.dsp {
@@ -590,7 +590,7 @@ fn main() {
 
     let ui = DebuggerUi {
         symbols,
-        savestate_path: gecko::savestate::state_path(game_id.as_deref()),
+        savestate_path: recko::savestate::state_path(game_id.as_deref()),
         ..DebuggerUi::default()
     };
 
