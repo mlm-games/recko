@@ -12,6 +12,8 @@ use recko::host::RenderSink;
 use recko::mmio::Mmio;
 use recko::system::GC;
 
+pub mod cabi;
+
 pub mod gx {
     pub const PERSPECTIVE: u32 = 0;
     pub const ORTHOGRAPHIC: u32 = 1;
@@ -338,6 +340,7 @@ const TEX_TLUT_IDS: [u8; 8] = [0x98, 0x99, 0x9A, 0x9B, 0xB8, 0xB9, 0xBA, 0xBB];
 const FILT_CONV: [u32; 6] = [0x00, 0x04, 0x01, 0x05, 0x02, 0x06];
 
 #[derive(Clone, Copy, Default)]
+#[repr(C)]
 pub struct TexObj {
     mode0: u32,
     mode1: u32,
@@ -351,6 +354,7 @@ pub struct TexObj {
 }
 
 #[derive(Clone, Copy, Default)]
+#[repr(C)]
 pub struct TlutObj {
     addr: u32,
     #[allow(dead_code)]
@@ -359,6 +363,7 @@ pub struct TlutObj {
 }
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct LightObj {
     pub px: f32,
     pub py: f32,
@@ -416,7 +421,8 @@ pub struct Gx {
     copy_dst: (u16, u16, u32),
     begin_auto: Option<(usize, u8)>,
     draw_done_cb: Option<fn()>,
-    draw_sync_cb: Option<fn()>,
+    draw_sync_cb: Option<fn(u16)>,
+    capture: Option<Vec<u8>>,
 }
 
 impl Gx {
@@ -443,7 +449,38 @@ impl Gx {
             begin_auto: None,
             draw_done_cb: None,
             draw_sync_cb: None,
+            capture: None,
         }
+    }
+
+    pub fn alias_mem1(&mut self, base: *mut u8, size: usize) {
+        let old = std::mem::replace(
+            &mut self.mmio.ram,
+            unsafe { Vec::from_raw_parts(base, size, size) },
+        );
+        drop(old);
+    }
+
+    pub fn set_line_width(&mut self, width: u8, offs: u32) {
+        let reg = &mut self.bp[0x68];
+        setf(reg, 0, 8, width as u32);
+        setf(reg, 16, 3, offs);
+        self.bp(0x68);
+    }
+
+    pub fn set_point_size(&mut self, point_size: u8, tex_offsets: u32) {
+        let reg = &mut self.bp[0x68];
+        setf(reg, 8, 8, point_size as u32);
+        setf(reg, 19, 3, tex_offsets);
+        self.bp(0x68);
+    }
+
+    pub fn enable_tex_offsets(&mut self, coord: u32, line_enable: bool, point_enable: bool) {
+        let reg = (0x30 + coord * 2) as u8;
+        let r = &mut self.bp[reg as usize];
+        setf(r, 18, 1, line_enable as u32);
+        setf(r, 19, 1, point_enable as u32);
+        self.bp(reg);
     }
 
     pub fn mmio(&mut self) -> &mut Mmio<GC> {
@@ -457,16 +494,34 @@ impl Gx {
         self.gp.drain_fifo::<GC>(&mut self.mmio, sink);
     }
 
+    fn out(&mut self) -> &mut Vec<u8> {
+        if self.capture.is_some() {
+            self.capture.as_mut().unwrap()
+        } else {
+            &mut self.fifo
+        }
+    }
+
+    pub fn begin_display_list(&mut self) {
+        self.capture = Some(Vec::new());
+    }
+
+    pub fn end_display_list(&mut self) -> Vec<u8> {
+        self.capture.take().unwrap_or_default()
+    }
+
     fn w8(&mut self, v: u8) {
-        self.fifo.push(v);
+        self.out().push(v);
     }
 
     fn w16(&mut self, v: u16) {
-        self.fifo.extend(v.to_be_bytes());
+        let b = v.to_be_bytes();
+        self.out().extend_from_slice(&b);
     }
 
     fn w32(&mut self, v: u32) {
-        self.fifo.extend(v.to_be_bytes());
+        let b = v.to_be_bytes();
+        self.out().extend_from_slice(&b);
     }
 
     fn wf(&mut self, v: f32) {
@@ -477,7 +532,8 @@ impl Gx {
         let val = self.bp[reg as usize];
         self.w8(0x61);
         self.w8(reg);
-        self.fifo.extend_from_slice(&val.to_be_bytes()[1..]);
+        let b = val.to_be_bytes();
+        self.out().extend_from_slice(&b[1..]);
     }
 
     fn bp_field(&mut self, reg: u8, shift: u32, bits: u32, val: u32) {
@@ -1035,7 +1091,8 @@ impl Gx {
         let reg = (value_with_idx >> 24) as u8;
         self.bp[reg as usize] = value_with_idx & 0x00FF_FFFF;
         self.w8(0x61);
-        self.fifo.extend_from_slice(&value_with_idx.to_be_bytes());
+        let b = value_with_idx.to_be_bytes();
+        self.out().extend_from_slice(&b);
     }
 
     pub fn set_fog_color(&mut self, color: [u8; 4]) {
@@ -1534,7 +1591,8 @@ impl Gx {
         self.bp[reg as usize] = val24 & 0x00FF_FFFF;
         self.w8(0x61);
         self.w8(reg);
-        self.fifo.extend_from_slice(&(val24 & 0xFF_FFFF).to_be_bytes()[1..]);
+        let b = (val24 & 0xFF_FFFF).to_be_bytes();
+        self.out().extend_from_slice(&b[1..]);
     }
 
     pub fn get_tex_obj_width(&self, obj: &TexObj) -> u16 {
@@ -1617,6 +1675,21 @@ impl Gx {
         }
     }
 
+    pub fn feed_bytes(&mut self, bytes: &[u8]) {
+        self.out().extend_from_slice(bytes);
+    }
+
+    pub fn tex_coord_2s8(&mut self, s: i8, t: i8) {
+        self.w8(s as u8);
+        self.w8(t as u8);
+    }
+
+    pub fn set_copy_clear(&mut self, color: [u8; 4], clear_z: u32) {
+        self.bp_write_reg(0x4F, color[0] as u32 | ((color[3] as u32) << 8));
+        self.bp_write_reg(0x50, color[2] as u32 | ((color[1] as u32) << 8));
+        self.bp_write_reg(0x51, clear_z & 0xFF_FFFF);
+    }
+
     pub fn set_tex_copy_src(&mut self, left: u16, top: u16, wd: u16, ht: u16) {
         self.copy_src = (left, top, wd, ht);
     }
@@ -1625,7 +1698,7 @@ impl Gx {
         self.copy_dst = (wd, ht, fmt);
     }
 
-    pub fn set_copy_clamp(&mut self, _clamp_left: u8, _clamp_top: u8, _clamp_right: u8, _clamp_bottom: u8) {}
+    pub fn set_copy_clamp(&mut self, _clamp: u32) {}
 
     pub fn copy_tex(&mut self, dest: u32, clear: bool) {
         let (left, top, wd, ht) = self.copy_src;
@@ -1782,20 +1855,26 @@ impl Gx {
     pub fn begin(&mut self, primitive: u32, fmt: u32, nverts: u16) {
         let cmd = (primitive as u8) | (fmt as u8);
         self.w8(cmd);
-        let count_offset = self.fifo.len();
+        let count_offset = self.out().len();
         self.w16(nverts);
-        if nverts == gx::AUTO {
-            self.begin_auto = Some((count_offset, fmt.min(7) as u8));
-        }
+        self.begin_auto = if nverts == gx::AUTO {
+            Some((count_offset, fmt.min(7) as u8))
+        } else {
+            None
+        };
     }
 
     pub fn end(&mut self) {
         if let Some((offset, fmt)) = self.begin_auto.take() {
             let stride = recko::flipper::gx::vertex_stride_from_cp(&self.gp.cp_regs, fmt as usize);
             let data_start = offset + 2;
-            let bytes = self.fifo.len() - data_start;
+            let bytes = self.out().len() - data_start;
             let count = if stride > 0 { (bytes / stride) as u16 } else { 0 };
-            self.fifo[offset..offset + 2].copy_from_slice(&count.to_be_bytes());
+            let b = count.to_be_bytes();
+            let out = self.out();
+            if offset + 2 <= out.len() {
+                out[offset..offset + 2].copy_from_slice(&b);
+            }
         }
     }
 
@@ -1936,6 +2015,16 @@ impl Gx {
         self.w16(s as u16);
     }
 
+    pub fn tex_coord_2u16(&mut self, s: u16, t: u16) {
+        self.w16(s);
+        self.w16(t);
+    }
+
+    pub fn tex_coord_2u8(&mut self, s: u8, t: u8) {
+        self.w8(s);
+        self.w8(t);
+    }
+
     pub fn tex_coord_1x16(&mut self, idx: u16) {
         self.w16(idx);
     }
@@ -1950,25 +2039,48 @@ impl Gx {
         self.w32(size);
     }
 
+    pub fn flush_fifo(&mut self) {
+        if self.capture.is_none() && !self.fifo.is_empty() {
+            self.gp.fifo.append(&mut self.fifo);
+        }
+    }
+
+    pub fn draw_done_reg(&mut self) {
+        self.bp_write_reg(0x45, 2);
+    }
+
     pub fn draw_done(&mut self, sink: &mut dyn RenderSink) {
+        self.draw_done_reg();
         self.flush(sink);
         if let Some(cb) = self.draw_done_cb {
             cb();
         }
     }
 
-    pub fn set_draw_done_callback(&mut self, cb: Option<fn()>) {
-        self.draw_done_cb = cb;
+    pub fn set_draw_done_callback(&mut self, cb: Option<fn()>) -> Option<fn()> {
+        std::mem::replace(&mut self.draw_done_cb, cb)
     }
 
-    pub fn set_draw_sync_callback(&mut self, cb: Option<fn()>) {
-        self.draw_sync_cb = cb;
+    pub fn set_draw_sync_callback(&mut self, cb: Option<fn(u16)>) -> Option<fn(u16)> {
+        std::mem::replace(&mut self.draw_sync_cb, cb)
     }
 
-    pub fn draw_sync(&mut self, _token: u32) {
+    pub fn set_draw_sync(&mut self, token: u16) {
+        self.bp_write_reg(0x47, token as u32);
+    }
+
+    pub fn draw_sync(&mut self, token: u16) {
         if let Some(cb) = self.draw_sync_cb {
-            cb();
+            cb(token);
         }
+    }
+
+    pub fn pix_mode_sync(&mut self) {
+        self.bp(0x44);
+    }
+
+    pub fn tex_mode_sync(&mut self) {
+        self.bp_write_reg(0x63, 0);
     }
 
     pub fn wait_draw_done(&mut self, sink: &mut dyn RenderSink) {
@@ -1987,8 +2099,8 @@ impl Gx {
         }
     }
 
-    pub fn get_num_xfb_lines(&self) -> u32 {
-        0
+    pub fn get_num_xfb_lines(&self, efb_height: u16, y_scale: f32) -> u16 {
+        (efb_height as f32 * y_scale) as u16
     }
 
     pub fn project(&self, x: f32, y: f32, z: f32, mtx: &[f32; 12], pm: &[f32; 7], vp: &[f32; 6]) -> (f32, f32, f32) {
@@ -2013,12 +2125,12 @@ impl Gx {
     }
 
     pub fn clear_vcache_metric(&mut self) {}
-    pub fn set_vcache_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32) {}
+    pub fn set_vcache_metric(&mut self, _a: u32) {}
     pub fn read_vcache_metric(&self) -> u32 {
         0
     }
     pub fn clear_gp_metric(&mut self) {}
-    pub fn set_gp_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) {}
+    pub fn set_gp_metric(&mut self, _a: u32, _b: u32) {}
     pub fn read_gp_metric(&self) -> u32 {
         0
     }
@@ -2038,11 +2150,10 @@ impl Gx {
     pub fn push_debug_group(&mut self) {}
     pub fn pop_debug_group(&mut self) {}
     pub fn abort_frame(&mut self) {
-        self.fifo.clear();
+        self.out().clear();
         self.begin_auto = None;
     }
     pub fn reset_write_gather_pipe(&mut self) {}
-    pub fn pix_mode_sync(&mut self) {}
     pub fn set_verify_level(&mut self, _level: u32) {}
     pub fn set_verify_callback(&mut self, _cb: Option<fn()>) {}
     pub fn invalidate_vtx_cache(&mut self) {
