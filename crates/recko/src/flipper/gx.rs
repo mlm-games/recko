@@ -16,6 +16,8 @@ mod tmem;
 mod vertex;
 mod xf;
 
+pub use fifo::vertex_stride_from_cp;
+
 use crate::flipper::gx::constants::{BP_REG_SIZE, CP_REG_SIZE, TLUT_MEM_ENTRIES, XF_MEM_SIZE};
 use crate::flipper::gx::draw::Matrix4;
 use crate::flipper::gx::regs::{

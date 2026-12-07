@@ -1,0 +1,9 @@
+[package]
+name = "recko-gxapi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Source-level GX API shim packing hardware FIFO for recko's GraphicsProcessor"
+
+[dependencies]
+recko = { path = "../recko", default-features = false }

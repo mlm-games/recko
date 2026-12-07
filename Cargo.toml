@@ -8,6 +8,7 @@ members = [
     "crates/tinyapp",
     "crates/app",
     "crates/backend-wgpu",
+    "crates/gxapi",
     "crates/scripting",
     "crates/dbglib",
     "crates/debugger",
