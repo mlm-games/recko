@@ -156,7 +156,7 @@ pub fn show_dsp(ctx: &Context, open: &mut bool, dsp: &Dsp) {
                             // PC indicator
                             if is_pc {
                                 ui.label(
-                                    RichText::new(egui_phosphor::regular::PLAY).color(Color32::from_rgb(120, 220, 120)),
+                                    RichText::new(egui_phosphor::variants::regular::PLAY).color(Color32::from_rgb(120, 220, 120)),
                                 );
                             } else {
                                 ui.label("");

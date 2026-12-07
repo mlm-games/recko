@@ -7,6 +7,6 @@ edition = "2024"
 recko = { path = "../recko", default-features = false }
 disasm = { path = "../disasm" }
 image = { path = "../image", default-features = false }
-egui = "0.34.2"
+egui = "0.38"
 glam = "0.33.7"
-egui-phosphor = "0.12.0"
+egui-phosphor = { version = "0.15.0", features = ["fill", "regular"] }

@@ -168,7 +168,7 @@ pub fn show_lua(
     clear_log: &mut bool,
 ) {
     egui::Window::new("Lua").open(open).show(ctx, |ui| {
-        use egui_phosphor::regular as icons;
+        use egui_phosphor::variants::regular as icons;
 
         ui.horizontal(|ui| {
             if ui.button(format!("{} Load", icons::PLAY)).clicked() {

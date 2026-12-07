@@ -1,5 +1,5 @@
 use egui::Context;
-use egui_phosphor::regular as icons;
+use egui_phosphor::variants::regular as icons;
 use recko::flipper::gx::recorder::{FifoRecorder, RecorderState};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
