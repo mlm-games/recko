@@ -423,6 +423,8 @@ pub struct Gx {
     draw_done_cb: Option<fn()>,
     draw_sync_cb: Option<fn(u16)>,
     capture: Option<Vec<u8>>,
+    capture_ptr: usize,
+    cp_shadow: [u32; 256],
 }
 
 impl Gx {
@@ -450,6 +452,8 @@ impl Gx {
             draw_done_cb: None,
             draw_sync_cb: None,
             capture: None,
+            capture_ptr: 0,
+            cp_shadow: [0; 256],
         }
     }
 
@@ -488,10 +492,25 @@ impl Gx {
     }
 
     pub fn flush(&mut self, sink: &mut dyn RenderSink) {
-        if !self.fifo.is_empty() {
+        if self.begin_auto.is_none() && !self.fifo.is_empty() {
             self.gp.fifo.append(&mut self.fifo);
         }
         self.gp.drain_fifo::<GC>(&mut self.mmio, sink);
+        static RESID_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if self.gp.fifo.len() > 4096 {
+            let n = RESID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 10 {
+                let head: Vec<String> = self.gp.fifo[..self.gp.fifo.len().min(16)]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                eprintln!(
+                    "recko-gx: WARN unconsumed fifo bytes {} head=[{}]",
+                    self.gp.fifo.len(),
+                    head.join(" ")
+                );
+            }
+        }
     }
 
     fn out(&mut self) -> &mut Vec<u8> {
@@ -503,11 +522,28 @@ impl Gx {
     }
 
     pub fn begin_display_list(&mut self) {
+        self.capture_ptr = 0;
+        self.capture = Some(Vec::new());
+    }
+
+    pub fn begin_display_list_to(&mut self, ptr: usize) {
+        self.capture_ptr = ptr;
         self.capture = Some(Vec::new());
     }
 
     pub fn end_display_list(&mut self) -> Vec<u8> {
-        self.capture.take().unwrap_or_default()
+        let bytes = self.capture.take().unwrap_or_default();
+        if self.capture_ptr != 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.capture_ptr as *mut u8,
+                    bytes.len(),
+                );
+            }
+            self.capture_ptr = 0;
+        }
+        bytes
     }
 
     fn w8(&mut self, v: u8) {
@@ -545,6 +581,7 @@ impl Gx {
     }
 
     fn cp(&mut self, reg: u8, val: u32) {
+        self.cp_shadow[reg as usize] = val;
         self.w8(0x08);
         self.w8(reg);
         self.w32(val);
@@ -1866,7 +1903,7 @@ impl Gx {
 
     pub fn end(&mut self) {
         if let Some((offset, fmt)) = self.begin_auto.take() {
-            let stride = recko::flipper::gx::vertex_stride_from_cp(&self.gp.cp_regs, fmt as usize);
+            let stride = recko::flipper::gx::vertex_stride_from_cp(&self.cp_shadow, fmt as usize);
             let data_start = offset + 2;
             let bytes = self.out().len() - data_start;
             let count = if stride > 0 { (bytes / stride) as u16 } else { 0 };
@@ -2040,6 +2077,9 @@ impl Gx {
     }
 
     pub fn flush_fifo(&mut self) {
+        if self.begin_auto.is_some() {
+            return;
+        }
         if self.capture.is_none() && !self.fifo.is_empty() {
             self.gp.fifo.append(&mut self.fifo);
         }
@@ -2207,6 +2247,20 @@ mod tests {
         fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex> {
             &mut self.scratch
         }
+    }
+
+    #[test]
+    fn display_list_capture_writes_back() {
+        let mut gx = Gx::new();
+        let mut buf = vec![0u8; 64];
+        gx.begin_display_list_to(buf.as_mut_ptr() as usize);
+        gx.begin(gx::TRIANGLES, 0, 3);
+        gx.position_3f32(0.0, 0.0, -1.0);
+        gx.end();
+        let len = gx.end_display_list().len();
+        assert!(len > 3 && len <= buf.len());
+        assert_eq!(buf[0], 0x90, "first byte should be the draw command");
+        assert_eq!(u16::from_be_bytes([buf[1], buf[2]]), 3);
     }
 
     #[test]
