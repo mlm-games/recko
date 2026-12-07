@@ -572,7 +572,21 @@ impl InlineSink {
         queue: wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> (Arc<Mutex<GxRenderer>>, Self) {
-        let gx = Arc::new(Mutex::new(GxRenderer::new(&device, &queue, surface_format, 1)));
+        Self::new_with_scale(device, queue, surface_format, 1)
+    }
+
+    pub fn new_with_scale(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+        efb_scale: u32,
+    ) -> (Arc<Mutex<GxRenderer>>, Self) {
+        let gx = Arc::new(Mutex::new(GxRenderer::new(
+            &device,
+            &queue,
+            surface_format,
+            efb_scale,
+        )));
         let sink = InlineSink {
             gx: gx.clone(),
             device,

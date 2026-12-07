@@ -1105,6 +1105,10 @@ impl GxRenderer {
         let _ = self.submit_pending(queue);
     }
 
+    pub fn efb_texture(&self) -> &wgpu::Texture {
+        &self.efb_texture
+    }
+
     pub fn efb_view(&self) -> &wgpu::TextureView {
         &self.efb_view
     }
