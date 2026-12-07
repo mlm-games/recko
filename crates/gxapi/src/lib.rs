@@ -1,0 +1,2167 @@
+//! Source-level GX API shim: packs hardware FIFO packets for recko's
+//! `GraphicsProcessor`, mirroring the packing the C++ reference layer
+//! emits (BP/XF/CP register writes, immediate-mode vertex streams).
+//!
+//! The shim owns the processor and a MEM1/MEM2-backed `Mmio`. Texture
+//! and vertex-array addresses are physical addresses into that memory.
+//! Callers drive frames with [`Gx::flush`], handing the packed FIFO to
+//! the processor and any `RenderSink`.
+
+use recko::flipper::gx::GraphicsProcessor;
+use recko::host::RenderSink;
+use recko::mmio::Mmio;
+use recko::system::GC;
+
+pub mod gx {
+    pub const PERSPECTIVE: u32 = 0;
+    pub const ORTHOGRAPHIC: u32 = 1;
+
+    pub const NEVER: u32 = 0;
+    pub const LESS: u32 = 1;
+    pub const EQUAL: u32 = 2;
+    pub const LEQUAL: u32 = 3;
+    pub const GREATER: u32 = 4;
+    pub const NEQUAL: u32 = 5;
+    pub const GEQUAL: u32 = 6;
+    pub const ALWAYS: u32 = 7;
+
+    pub const AOP_AND: u32 = 0;
+    pub const AOP_OR: u32 = 1;
+    pub const AOP_XOR: u32 = 2;
+    pub const AOP_XNOR: u32 = 3;
+
+    pub const ZC_LINEAR: u32 = 0;
+    pub const ZC_NEAR: u32 = 1;
+    pub const ZC_MID: u32 = 2;
+    pub const ZC_FAR: u32 = 3;
+
+    pub const PF_RGB8_Z24: u32 = 0;
+    pub const PF_RGBA6_Z24: u32 = 1;
+    pub const PF_RGB565_Z16: u32 = 2;
+    pub const PF_Z24: u32 = 3;
+    pub const PF_Y8: u32 = 4;
+    pub const PF_U8: u32 = 5;
+    pub const PF_V8: u32 = 6;
+    pub const PF_YUV420: u32 = 7;
+
+    pub const QUADS: u32 = 0x80;
+    pub const TRIANGLES: u32 = 0x90;
+    pub const TRIANGLE_STRIP: u32 = 0x98;
+    pub const TRIANGLE_FAN: u32 = 0xA0;
+    pub const LINES: u32 = 0xA8;
+    pub const LINE_STRIP: u32 = 0xB0;
+    pub const POINTS: u32 = 0xB8;
+
+    pub const VA_PNMTXIDX: u32 = 0;
+    pub const VA_TEX0MTXIDX: u32 = 1;
+    pub const VA_POS: u32 = 9;
+    pub const VA_NRM: u32 = 10;
+    pub const VA_CLR0: u32 = 11;
+    pub const VA_CLR1: u32 = 12;
+    pub const VA_TEX0: u32 = 13;
+    pub const VA_NBT: u32 = 25;
+    pub const VA_NULL: u32 = 0xFF;
+
+    pub const NONE: u32 = 0;
+    pub const DIRECT: u32 = 1;
+    pub const INDEX8: u32 = 2;
+    pub const INDEX16: u32 = 3;
+
+    pub const POS_XY: u32 = 0;
+    pub const POS_XYZ: u32 = 1;
+    pub const NRM_XYZ: u32 = 0;
+    pub const NRM_NBT: u32 = 1;
+    pub const NRM_NBT3: u32 = 2;
+    pub const CLR_RGB: u32 = 0;
+    pub const CLR_RGBA: u32 = 1;
+    pub const TEX_S: u32 = 0;
+    pub const TEX_ST: u32 = 1;
+
+    pub const U8: u32 = 0;
+    pub const S8: u32 = 1;
+    pub const U16: u32 = 2;
+    pub const S16: u32 = 3;
+    pub const F32: u32 = 4;
+    pub const RGB565: u32 = 0;
+    pub const RGB8: u32 = 1;
+    pub const RGBX8: u32 = 2;
+    pub const RGBA4: u32 = 3;
+    pub const RGBA6: u32 = 4;
+    pub const RGBA8: u32 = 5;
+
+    pub const TF_I4: u32 = 0x0;
+    pub const TF_I8: u32 = 0x1;
+    pub const TF_IA4: u32 = 0x2;
+    pub const TF_IA8: u32 = 0x3;
+    pub const TF_RGB565: u32 = 0x4;
+    pub const TF_RGB5A3: u32 = 0x5;
+    pub const TF_RGBA8: u32 = 0x6;
+    pub const TF_C4: u32 = 0x8;
+    pub const TF_C8: u32 = 0x9;
+    pub const TF_C14X2: u32 = 0xA;
+    pub const TF_CMPR: u32 = 0xE;
+
+    pub const CLAMP: u32 = 0;
+    pub const REPEAT: u32 = 1;
+    pub const MIRROR: u32 = 2;
+
+    pub const NEAR: u32 = 0;
+    pub const LINEAR: u32 = 1;
+    pub const NEAR_MIP_NEAR: u32 = 2;
+    pub const LIN_MIP_NEAR: u32 = 3;
+    pub const NEAR_MIP_LIN: u32 = 4;
+    pub const LIN_MIP_LIN: u32 = 5;
+
+    pub const ANISO_1: u32 = 0;
+    pub const ANISO_2: u32 = 1;
+    pub const ANISO_4: u32 = 2;
+
+    pub const TEXMAP_NULL: u32 = 0xFF;
+    pub const TEX_DISABLE: u32 = 0x100;
+    pub const TEXCOORD_NULL: u32 = 0xFF;
+
+    pub const MODULATE: u32 = 0;
+    pub const DECAL: u32 = 1;
+    pub const BLEND: u32 = 2;
+    pub const REPLACE: u32 = 3;
+    pub const PASSCLR: u32 = 4;
+
+    pub const MTX3X4: u32 = 0;
+    pub const MTX2X4: u32 = 1;
+
+    pub const TG_MTX3X4: u32 = 0;
+    pub const TG_MTX2X4: u32 = 1;
+    pub const TG_BUMP0: u32 = 2;
+    pub const TG_SRTG: u32 = 10;
+
+    pub const COLOR0: u32 = 0;
+    pub const COLOR1: u32 = 1;
+    pub const ALPHA0: u32 = 2;
+    pub const ALPHA1: u32 = 3;
+    pub const COLOR0A0: u32 = 4;
+    pub const COLOR1A1: u32 = 5;
+    pub const COLOR_ZERO: u32 = 6;
+    pub const COLOR_NULL: u32 = 0xFF;
+    pub const ALPHA_BUMP: u32 = 7;
+    pub const ALPHA_BUMPN: u32 = 8;
+
+    pub const TG_POS: u32 = 0;
+    pub const TG_NRM: u32 = 1;
+    pub const TG_BINRM: u32 = 2;
+    pub const TG_TANGENT: u32 = 3;
+    pub const TG_TEX0: u32 = 4;
+    pub const TG_COLOR0: u32 = 20;
+    pub const TG_COLOR1: u32 = 21;
+
+    pub const BM_NONE: u32 = 0;
+    pub const BM_BLEND: u32 = 1;
+    pub const BM_LOGIC: u32 = 2;
+    pub const BM_SUBTRACT: u32 = 3;
+
+    pub const BL_ZERO: u32 = 0;
+    pub const BL_ONE: u32 = 1;
+    pub const BL_SRCCLR: u32 = 2;
+    pub const BL_INVSRCCLR: u32 = 3;
+    pub const BL_SRCALPHA: u32 = 4;
+    pub const BL_INVSRCALPHA: u32 = 5;
+    pub const BL_DSTALPHA: u32 = 6;
+    pub const BL_INVDSTALPHA: u32 = 7;
+
+    pub const LO_CLEAR: u32 = 0;
+    pub const LO_AND: u32 = 1;
+    pub const LO_COPY: u32 = 3;
+    pub const LO_SET: u32 = 15;
+
+    pub const TEVPREV: u32 = 0;
+    pub const TEVREG0: u32 = 1;
+    pub const TEVREG1: u32 = 2;
+    pub const TEVREG2: u32 = 3;
+
+    pub const DF_NONE: u32 = 0;
+    pub const DF_SIGN: u32 = 1;
+    pub const DF_CLAMP: u32 = 2;
+
+    pub const SRC_REG: u32 = 0;
+    pub const SRC_VTX: u32 = 1;
+
+    pub const AF_SPEC: u32 = 0;
+    pub const AF_SPOT: u32 = 1;
+    pub const AF_NONE: u32 = 2;
+
+    pub const SP_OFF: u32 = 0;
+    pub const SP_FLAT: u32 = 1;
+    pub const SP_COS: u32 = 2;
+    pub const SP_COS2: u32 = 3;
+    pub const SP_SHARP: u32 = 4;
+    pub const SP_RING1: u32 = 5;
+    pub const SP_RING2: u32 = 6;
+
+    pub const DA_OFF: u32 = 0;
+    pub const DA_GENTLE: u32 = 1;
+    pub const DA_MEDIUM: u32 = 2;
+    pub const DA_STEEP: u32 = 3;
+
+    pub const CULL_NONE: u32 = 0;
+    pub const CULL_FRONT: u32 = 1;
+    pub const CULL_BACK: u32 = 2;
+    pub const CULL_ALL: u32 = 3;
+
+    pub const CH_RED: u32 = 0;
+    pub const CH_GREEN: u32 = 1;
+    pub const CH_BLUE: u32 = 2;
+    pub const CH_ALPHA: u32 = 3;
+
+    pub const FOG_NONE: u32 = 0;
+    pub const FOG_PERSP_LIN: u32 = 2;
+    pub const FOG_PERSP_EXP: u32 = 4;
+    pub const FOG_PERSP_EXP2: u32 = 5;
+    pub const FOG_PERSP_REVEXP: u32 = 6;
+    pub const FOG_PERSP_REVEXP2: u32 = 7;
+    pub const FOG_ORTHO_LIN: u32 = 10;
+    pub const FOG_ORTHO_EXP: u32 = 12;
+    pub const FOG_ORTHO_EXP2: u32 = 13;
+    pub const FOG_ORTHO_REVEXP: u32 = 14;
+    pub const FOG_ORTHO_REVEXP2: u32 = 15;
+
+    pub const CC_CPREV: u32 = 0;
+    pub const CC_APREV: u32 = 1;
+    pub const CC_C0: u32 = 2;
+    pub const CC_A0: u32 = 3;
+    pub const CC_C1: u32 = 4;
+    pub const CC_A1: u32 = 5;
+    pub const CC_C2: u32 = 6;
+    pub const CC_A2: u32 = 7;
+    pub const CC_TEXC: u32 = 8;
+    pub const CC_TEXA: u32 = 9;
+    pub const CC_RASC: u32 = 10;
+    pub const CC_RASA: u32 = 11;
+    pub const CC_ONE: u32 = 12;
+    pub const CC_HALF: u32 = 13;
+    pub const CC_KONST: u32 = 14;
+    pub const CC_ZERO: u32 = 15;
+
+    pub const CA_APREV: u32 = 0;
+    pub const CA_A0: u32 = 1;
+    pub const CA_A1: u32 = 2;
+    pub const CA_A2: u32 = 3;
+    pub const CA_TEXA: u32 = 4;
+    pub const CA_RASA: u32 = 5;
+    pub const CA_KONST: u32 = 6;
+    pub const CA_ZERO: u32 = 7;
+
+    pub const TEV_ADD: u32 = 0;
+    pub const TEV_SUB: u32 = 1;
+    pub const TEV_COMP_R8_GT: u32 = 8;
+    pub const TEV_COMP_R8_EQ: u32 = 9;
+    pub const TEV_COMP_GR16_GT: u32 = 10;
+    pub const TEV_COMP_GR16_EQ: u32 = 11;
+    pub const TEV_COMP_BGR24_GT: u32 = 12;
+    pub const TEV_COMP_BGR24_EQ: u32 = 13;
+    pub const TEV_COMP_RGB8_GT: u32 = 14;
+    pub const TEV_COMP_RGB8_EQ: u32 = 15;
+
+    pub const TB_ZERO: u32 = 0;
+    pub const TB_ADDHALF: u32 = 1;
+    pub const TB_SUBHALF: u32 = 2;
+
+    pub const CS_SCALE_1: u32 = 0;
+    pub const CS_SCALE_2: u32 = 1;
+    pub const CS_SCALE_4: u32 = 2;
+    pub const CS_DIVIDE_2: u32 = 3;
+
+    pub const KCSEL_8_8: u32 = 0x00;
+    pub const KCSEL_7_8: u32 = 0x01;
+    pub const KCSEL_6_8: u32 = 0x02;
+    pub const KCSEL_5_8: u32 = 0x03;
+    pub const KCSEL_4_8: u32 = 0x04;
+    pub const KCSEL_3_8: u32 = 0x05;
+    pub const KCSEL_2_8: u32 = 0x06;
+    pub const KCSEL_1_8: u32 = 0x07;
+    pub const KCSEL_K0: u32 = 0x0C;
+    pub const KCSEL_K1: u32 = 0x0D;
+    pub const KCSEL_K2: u32 = 0x0E;
+    pub const KCSEL_K3: u32 = 0x0F;
+    pub const KCSEL_K0_R: u32 = 0x10;
+    pub const KCSEL_K0_G: u32 = 0x14;
+    pub const KCSEL_K0_B: u32 = 0x18;
+    pub const KCSEL_K0_A: u32 = 0x1C;
+
+    pub const ITF_8: u32 = 0;
+    pub const ITF_5: u32 = 1;
+    pub const ITF_4: u32 = 2;
+    pub const ITF_3: u32 = 3;
+
+    pub const ITB_NONE: u32 = 0;
+    pub const ITB_S: u32 = 1;
+    pub const ITB_T: u32 = 2;
+    pub const ITB_ST: u32 = 3;
+    pub const ITB_U: u32 = 4;
+    pub const ITB_SU: u32 = 5;
+    pub const ITB_TU: u32 = 6;
+    pub const ITB_STU: u32 = 7;
+
+    pub const ITBA_OFF: u32 = 0;
+    pub const ITBA_S: u32 = 1;
+    pub const ITBA_T: u32 = 2;
+    pub const ITBA_U: u32 = 3;
+
+    pub const ITM_OFF: u32 = 0;
+    pub const ITM_0: u32 = 1;
+    pub const ITM_1: u32 = 2;
+    pub const ITM_2: u32 = 3;
+    pub const ITM_S0: u32 = 5;
+    pub const ITM_T0: u32 = 9;
+
+    pub const ITW_OFF: u32 = 0;
+    pub const ITW_256: u32 = 1;
+    pub const ITW_128: u32 = 2;
+    pub const ITW_64: u32 = 3;
+    pub const ITW_32: u32 = 4;
+    pub const ITW_16: u32 = 5;
+    pub const ITW_0: u32 = 6;
+
+    pub const AUTO: u16 = 0xFFFF;
+}
+
+fn setf(reg: &mut u32, shift: u32, bits: u32, val: u32) {
+    let mask = ((1u32 << bits) - 1) << shift;
+    *reg = (*reg & !mask) | ((val << shift) & mask);
+}
+
+const TEX_MODE0_IDS: [u8; 8] = [0x80, 0x81, 0x82, 0x83, 0xA0, 0xA1, 0xA2, 0xA3];
+const TEX_MODE1_IDS: [u8; 8] = [0x84, 0x85, 0x86, 0x87, 0xA4, 0xA5, 0xA6, 0xA7];
+const TEX_IMAGE0_IDS: [u8; 8] = [0x88, 0x89, 0x8A, 0x8B, 0xA8, 0xA9, 0xAA, 0xAB];
+const TEX_IMAGE1_IDS: [u8; 8] = [0x8C, 0x8D, 0x8E, 0x8F, 0xAC, 0xAD, 0xAE, 0xAF];
+const TEX_IMAGE2_IDS: [u8; 8] = [0x90, 0x91, 0x92, 0x93, 0xB0, 0xB1, 0xB2, 0xB3];
+const TEX_IMAGE3_IDS: [u8; 8] = [0x94, 0x95, 0x96, 0x97, 0xB4, 0xB5, 0xB6, 0xB7];
+const TEX_TLUT_IDS: [u8; 8] = [0x98, 0x99, 0x9A, 0x9B, 0xB8, 0xB9, 0xBA, 0xBB];
+const FILT_CONV: [u32; 6] = [0x00, 0x04, 0x01, 0x05, 0x02, 0x06];
+
+#[derive(Clone, Copy, Default)]
+pub struct TexObj {
+    mode0: u32,
+    mode1: u32,
+    image0: u32,
+    addr: u32,
+    width: u16,
+    height: u16,
+    format: u32,
+    tlut: u32,
+    flags: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TlutObj {
+    addr: u32,
+    #[allow(dead_code)]
+    format: u32,
+    num_entries: u16,
+}
+
+#[derive(Clone, Copy)]
+pub struct LightObj {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+    pub color: [u8; 4],
+    pub a0: f32,
+    pub a1: f32,
+    pub a2: f32,
+    pub k0: f32,
+    pub k1: f32,
+    pub k2: f32,
+}
+
+impl Default for LightObj {
+    fn default() -> Self {
+        Self {
+            px: 0.0,
+            py: 0.0,
+            pz: 0.0,
+            nx: 0.0,
+            ny: 0.0,
+            nz: 0.0,
+            color: [0, 0, 0, 255],
+            a0: 1.0,
+            a1: 0.0,
+            a2: 0.0,
+            k0: 1.0,
+            k1: 0.0,
+            k2: 0.0,
+        }
+    }
+}
+
+pub struct Gx {
+    gp: GraphicsProcessor,
+    mmio: Mmio<GC>,
+    fifo: Vec<u8>,
+    bp: [u32; 256],
+    proj_vec: [f32; 6],
+    proj_type: u32,
+    vp: [f32; 6],
+    scissor: (u32, u32, u32, u32),
+    mat_idx_a: u32,
+    mat_idx_b: u32,
+    vcd_lo: u32,
+    vcd_hi: u32,
+    has_nrms: bool,
+    has_bi_nrms: bool,
+    nrm_type: u32,
+    vat: [[u32; 3]; 8],
+    copy_src: (u16, u16, u16, u16),
+    copy_dst: (u16, u16, u32),
+    begin_auto: Option<(usize, u8)>,
+    draw_done_cb: Option<fn()>,
+    draw_sync_cb: Option<fn()>,
+}
+
+impl Gx {
+    pub fn new() -> Self {
+        Self {
+            gp: GraphicsProcessor::new(),
+            mmio: Mmio::new(),
+            fifo: Vec::new(),
+            bp: [0; 256],
+            proj_vec: [0.0; 6],
+            proj_type: 0,
+            vp: [0.0; 6],
+            scissor: (0, 0, 0, 0),
+            mat_idx_a: 0,
+            mat_idx_b: 0,
+            vcd_lo: 0,
+            vcd_hi: 0,
+            has_nrms: false,
+            has_bi_nrms: false,
+            nrm_type: 0,
+            vat: [[0; 3]; 8],
+            copy_src: (0, 0, 0, 0),
+            copy_dst: (0, 0, 0),
+            begin_auto: None,
+            draw_done_cb: None,
+            draw_sync_cb: None,
+        }
+    }
+
+    pub fn mmio(&mut self) -> &mut Mmio<GC> {
+        &mut self.mmio
+    }
+
+    pub fn flush(&mut self, sink: &mut dyn RenderSink) {
+        if !self.fifo.is_empty() {
+            self.gp.fifo.append(&mut self.fifo);
+        }
+        self.gp.drain_fifo::<GC>(&mut self.mmio, sink);
+    }
+
+    fn w8(&mut self, v: u8) {
+        self.fifo.push(v);
+    }
+
+    fn w16(&mut self, v: u16) {
+        self.fifo.extend(v.to_be_bytes());
+    }
+
+    fn w32(&mut self, v: u32) {
+        self.fifo.extend(v.to_be_bytes());
+    }
+
+    fn wf(&mut self, v: f32) {
+        self.w32(v.to_bits());
+    }
+
+    fn bp(&mut self, reg: u8) {
+        let val = self.bp[reg as usize];
+        self.w8(0x61);
+        self.w8(reg);
+        self.fifo.extend_from_slice(&val.to_be_bytes()[1..]);
+    }
+
+    fn bp_field(&mut self, reg: u8, shift: u32, bits: u32, val: u32) {
+        let cur = self.bp[reg as usize];
+        let mut next = cur;
+        setf(&mut next, shift, bits, val);
+        self.bp[reg as usize] = next;
+        self.bp(reg);
+    }
+
+    fn cp(&mut self, reg: u8, val: u32) {
+        self.w8(0x08);
+        self.w8(reg);
+        self.w32(val);
+    }
+
+    fn xf(&mut self, addr: u16, values: &[u32]) {
+        self.w8(0x10);
+        self.w16((values.len() - 1) as u16);
+        self.w16(addr);
+        for v in values {
+            self.w32(*v);
+        }
+    }
+
+    fn xf_f(&mut self, addr: u16, values: &[f32]) {
+        self.w8(0x10);
+        self.w16((values.len() - 1) as u16);
+        self.w16(addr);
+        for v in values {
+            self.wf(*v);
+        }
+    }
+
+    fn xf_reg(&mut self, addr: u16, val: u32) {
+        self.xf(addr, &[val]);
+    }
+
+    fn write_gen_mode(&mut self) {
+        self.bp(0x00);
+    }
+
+    fn write_mat_idx(&mut self) {
+        self.xf_reg(0x1018, self.mat_idx_a);
+        self.xf_reg(0x1019, self.mat_idx_b);
+    }
+
+    pub fn set_projection(&mut self, mtx: &[[f32; 4]; 4], proj_type: u32) {
+        let ortho = proj_type == gx::ORTHOGRAPHIC;
+        self.proj_vec = [
+            mtx[0][0],
+            if ortho { mtx[0][3] } else { mtx[0][2] },
+            mtx[1][1],
+            if ortho { mtx[1][3] } else { mtx[1][2] },
+            mtx[2][2],
+            mtx[2][3],
+        ];
+        self.proj_type = proj_type;
+        let mut vals: Vec<u32> = self.proj_vec.iter().map(|v| v.to_bits()).collect();
+        vals.push(proj_type);
+        self.xf(0x1020, &vals);
+    }
+
+    pub fn set_projectionv(&mut self, p: &[f32; 7]) {
+        self.proj_type = if p[0] == 0.0 { gx::PERSPECTIVE } else { gx::ORTHOGRAPHIC };
+        self.proj_vec = [p[1], p[2], p[3], p[4], p[5], p[6]];
+        let mut vals: Vec<u32> = self.proj_vec.iter().map(|v| v.to_bits()).collect();
+        vals.push(self.proj_type);
+        self.xf(0x1020, &vals);
+    }
+
+    pub fn get_projectionv(&self, p: &mut [f32; 7]) {
+        p[0] = if self.proj_type == gx::PERSPECTIVE { 0.0 } else { 1.0 };
+        p[1..7].copy_from_slice(&self.proj_vec);
+    }
+
+    pub fn load_pos_mtx_imm(&mut self, mtx: &[f32; 12], id: u32) {
+        self.xf_f((id * 4) as u16, mtx);
+    }
+
+    pub fn load_nrm_mtx_imm(&mut self, mtx: &[f32; 12], id: u32) {
+        let vals = [mtx[0], mtx[1], mtx[2], mtx[4], mtx[5], mtx[6], mtx[8], mtx[9], mtx[10]];
+        self.xf_f((0x400 + id * 3) as u16, &vals);
+    }
+
+    pub fn load_tex_mtx_imm(&mut self, mtx: &[f32; 12], id: u32, mtx_type: u32) {
+        let (addr, count): (u16, usize) = if id >= 64 {
+            (((id - 64) * 4 + 0x500) as u16, 12)
+        } else if mtx_type == gx::MTX2X4 {
+            ((id * 4) as u16, 8)
+        } else {
+            ((id * 4) as u16, 12)
+        };
+        self.xf_f(addr, &mtx[..count]);
+    }
+
+    pub fn set_current_mtx(&mut self, id: u32) {
+        setf(&mut self.mat_idx_a, 0, 6, id);
+        self.write_mat_idx();
+    }
+
+    pub fn set_viewport(&mut self, left: f32, top: f32, width: f32, height: f32, near: f32, far: f32) {
+        self.vp = [left, top, width, height, near, far];
+        let sx = width / 2.0;
+        let sy = -height / 2.0;
+        let sz = 1.6777215e7 * (far - near);
+        let ox = 342.0 + left + width / 2.0;
+        let oy = 342.0 + top + height / 2.0;
+        let oz = 1.6777215e7 * far;
+        self.xf_f(0x101A, &[sx, sy, sz, ox, oy, oz]);
+    }
+
+    pub fn set_viewport_jitter(
+        &mut self,
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+        near: f32,
+        far: f32,
+        field: u32,
+    ) {
+        let top = if field == 0 { top - 0.5 } else { top };
+        self.set_viewport(left, top, width, height, near, far);
+    }
+
+    pub fn get_viewportv(&self, vp: &mut [f32; 6]) {
+        vp.copy_from_slice(&self.vp);
+    }
+
+    pub fn set_scissor(&mut self, left: u32, top: u32, width: u32, height: u32) {
+        self.scissor = (left, top, width, height);
+        let tp = top + 342;
+        let lf = left + 342;
+        let bm = tp + height.saturating_sub(1);
+        let rt = lf + width.saturating_sub(1);
+        let mut r0 = 0u32;
+        setf(&mut r0, 0, 11, tp);
+        setf(&mut r0, 12, 11, lf);
+        self.bp[0x20] = r0;
+        let mut r1 = 0u32;
+        setf(&mut r1, 0, 11, bm);
+        setf(&mut r1, 12, 11, rt);
+        self.bp[0x21] = r1;
+        self.bp(0x20);
+        self.bp(0x21);
+    }
+
+    pub fn get_scissor(&self) -> (u32, u32, u32, u32) {
+        self.scissor
+    }
+
+    pub fn set_clip_mode(&mut self, mode: u32) {
+        self.xf_reg(0x1005, mode);
+    }
+
+    pub fn set_num_chans(&mut self, num: u8) {
+        setf(&mut self.bp[0x00], 4, 3, num as u32);
+        self.write_gen_mode();
+        self.xf_reg(0x1009, num as u32);
+    }
+
+    pub fn set_num_tex_gens(&mut self, num: u8) {
+        setf(&mut self.bp[0x00], 0, 4, num as u32);
+        self.write_gen_mode();
+        self.xf_reg(0x103F, num as u32);
+    }
+
+    pub fn set_num_tev_stages(&mut self, num: u8) {
+        setf(&mut self.bp[0x00], 10, 4, num.saturating_sub(1) as u32);
+        self.write_gen_mode();
+    }
+
+    pub fn set_num_ind_stages(&mut self, num: u8) {
+        setf(&mut self.bp[0x00], 16, 3, num as u32);
+        self.write_gen_mode();
+    }
+
+    pub fn set_cull_mode(&mut self, mode: u32) {
+        let hw = match mode {
+            gx::CULL_FRONT => gx::CULL_BACK,
+            gx::CULL_BACK => gx::CULL_FRONT,
+            other => other,
+        };
+        setf(&mut self.bp[0x00], 14, 2, hw);
+        self.write_gen_mode();
+    }
+
+    pub fn set_co_planar(&mut self, enable: bool) {
+        setf(&mut self.bp[0x00], 19, 1, enable as u32);
+        self.write_gen_mode();
+    }
+
+    pub fn set_chan_amb_color(&mut self, id: u32, color: [u8; 4]) {
+        let packed = pack_color(color);
+        if id == gx::COLOR0A0 || id == gx::COLOR1A1 {
+            let base = if id == gx::COLOR0A0 { 0x100A } else { 0x100B };
+            self.xf_reg(base, packed);
+            return;
+        }
+        let addr = if id == gx::COLOR0 || id == gx::ALPHA0 {
+            0x100A
+        } else {
+            0x100B
+        };
+        self.xf_reg(addr, packed);
+    }
+
+    pub fn set_chan_mat_color(&mut self, id: u32, color: [u8; 4]) {
+        let packed = pack_color(color);
+        if id == gx::COLOR0A0 || id == gx::COLOR1A1 {
+            let base = if id == gx::COLOR0A0 { 0x100C } else { 0x100D };
+            self.xf_reg(base, packed);
+            return;
+        }
+        let addr = if id == gx::COLOR0 || id == gx::ALPHA0 {
+            0x100C
+        } else {
+            0x100D
+        };
+        self.xf_reg(addr, packed);
+    }
+
+    pub fn set_chan_ctrl(
+        &mut self,
+        id: u32,
+        lighting: bool,
+        amb_src: u32,
+        mat_src: u32,
+        light_state: u32,
+        diff_fn: u32,
+        attn_fn: u32,
+    ) {
+        if id == gx::COLOR0A0 || id == gx::COLOR1A1 {
+            let (a, b) = if id == gx::COLOR0A0 {
+                (gx::COLOR0, gx::ALPHA0)
+            } else {
+                (gx::COLOR1, gx::ALPHA1)
+            };
+            self.set_chan_ctrl(a, lighting, amb_src, mat_src, light_state, diff_fn, attn_fn);
+            self.set_chan_ctrl(b, lighting, amb_src, mat_src, light_state, diff_fn, attn_fn);
+            return;
+        }
+        let mut reg = 0u32;
+        setf(&mut reg, 0, 1, mat_src);
+        setf(&mut reg, 1, 1, lighting as u32);
+        setf(&mut reg, 2, 4, light_state & 0xF);
+        setf(&mut reg, 6, 1, amb_src);
+        setf(
+            &mut reg,
+            7,
+            2,
+            if attn_fn == gx::AF_SPEC { gx::DF_NONE } else { diff_fn },
+        );
+        setf(&mut reg, 9, 1, (attn_fn != gx::AF_NONE) as u32);
+        setf(&mut reg, 10, 1, (attn_fn != gx::AF_SPEC) as u32);
+        setf(&mut reg, 11, 4, (light_state >> 4) & 0xF);
+        self.xf_reg((0x100E + id) as u16, reg);
+    }
+
+    pub fn init_light_attn(&self, light: &mut LightObj, a0: f32, a1: f32, a2: f32, k0: f32, k1: f32, k2: f32) {
+        light.a0 = a0;
+        light.a1 = a1;
+        light.a2 = a2;
+        light.k0 = k0;
+        light.k1 = k1;
+        light.k2 = k2;
+    }
+
+    pub fn init_light_attn_a(&self, light: &mut LightObj, a0: f32, a1: f32, a2: f32) {
+        light.a0 = a0;
+        light.a1 = a1;
+        light.a2 = a2;
+    }
+
+    pub fn init_light_attn_k(&self, light: &mut LightObj, k0: f32, k1: f32, k2: f32) {
+        light.k0 = k0;
+        light.k1 = k1;
+        light.k2 = k2;
+    }
+
+    pub fn init_light_spot(&self, light: &mut LightObj, cutoff: f32, spot_fn: u32) {
+        let spot_fn = if cutoff <= 0.0 || cutoff > 90.0 {
+            gx::SP_OFF
+        } else {
+            spot_fn
+        };
+        let cr = (cutoff * std::f32::consts::PI / 180.0).cos();
+        let (a0, a1, a2) = match spot_fn {
+            gx::SP_FLAT => (-1000.0 * cr, 1000.0, 0.0),
+            gx::SP_COS => {
+                let d = 1.0 - cr;
+                (-cr / d, 1.0 / d, 0.0)
+            }
+            gx::SP_COS2 => {
+                let d = 1.0 - cr;
+                (0.0, 1.0 / d, 1.0 / d)
+            }
+            gx::SP_SHARP => {
+                let d = (1.0 - cr) * (1.0 - cr);
+                (cr * (cr - 2.0), 2.0 / d, -1.0 / d)
+            }
+            gx::SP_RING1 => {
+                let d = (1.0 - cr) * (1.0 - cr);
+                (4.0 * cr / d, 4.0 * (1.0 + cr) / d, -4.0 / d)
+            }
+            gx::SP_RING2 => {
+                let d = (1.0 - cr) * (1.0 - cr);
+                (1.0 - 2.0 * cr * cr / d, 4.0 * (1.0 + cr) / d, -4.0 / d)
+            }
+            _ => (1.0, 0.0, 0.0),
+        };
+        light.a0 = a0;
+        light.a1 = a1;
+        light.a2 = a2;
+    }
+
+    pub fn init_light_dist_attn(&self, light: &mut LightObj, ref_dist: f32, ref_bright: f32, dist_fn: u32) {
+        let dist_fn = if ref_dist < 0.0 || ref_bright < 0.0 || ref_bright >= 1.0 {
+            gx::DA_OFF
+        } else {
+            dist_fn
+        };
+        let (k0, k1, k2) = match dist_fn {
+            gx::DA_GENTLE => (1.0, (1.0 - ref_bright) / (ref_bright * ref_dist), 0.0),
+            gx::DA_MEDIUM => {
+                let v = (1.0 - ref_bright) / (ref_bright * ref_dist);
+                (1.0, 0.5 * v, 0.5 * v / ref_dist)
+            }
+            gx::DA_STEEP => (1.0, 0.0, (1.0 - ref_bright) / (ref_bright * ref_dist * ref_dist)),
+            _ => (1.0, 0.0, 0.0),
+        };
+        light.k0 = k0;
+        light.k1 = k1;
+        light.k2 = k2;
+    }
+
+    pub fn init_light_pos(&self, light: &mut LightObj, x: f32, y: f32, z: f32) {
+        light.px = x;
+        light.py = y;
+        light.pz = z;
+    }
+
+    pub fn init_light_dir(&self, light: &mut LightObj, nx: f32, ny: f32, nz: f32) {
+        light.nx = -nx;
+        light.ny = -ny;
+        light.nz = -nz;
+    }
+
+    pub fn init_light_color(&self, light: &mut LightObj, color: [u8; 4]) {
+        light.color = color;
+    }
+
+    pub fn init_specular_dir(&self, light: &mut LightObj, nx: f32, ny: f32, nz: f32) {
+        const LARGE: f32 = 100000.0;
+        let (hx, hy, hz) = (-nx, -ny, -nz + 1.0);
+        let sq = hx * hx + hy * hy + hz * hz;
+        let mag = if sq != 0.0 { 1.0 / sq.sqrt() } else { 0.0 };
+        light.px = nx * LARGE;
+        light.py = ny * LARGE;
+        light.pz = nz * LARGE;
+        light.nx = hx * mag;
+        light.ny = hy * mag;
+        light.nz = hz * mag;
+    }
+
+    pub fn init_specular_dir_ha(&self, light: &mut LightObj, nx: f32, ny: f32, nz: f32, hx: f32, hy: f32, hz: f32) {
+        const LARGE: f32 = 100000.0;
+        light.px = nx * LARGE;
+        light.py = ny * LARGE;
+        light.pz = nz * LARGE;
+        light.nx = hx;
+        light.ny = hy;
+        light.nz = hz;
+    }
+
+    pub fn load_light_obj_imm(&mut self, light: &LightObj, id: u32) {
+        let idx = id.trailing_zeros();
+        let addr = (0x600 + idx * 0x10) as u16;
+        self.xf(
+            addr,
+            &[
+                0,
+                0,
+                0,
+                pack_color(light.color),
+                light.a0.to_bits(),
+                light.a1.to_bits(),
+                light.a2.to_bits(),
+                light.k0.to_bits(),
+                light.k1.to_bits(),
+                light.k2.to_bits(),
+                light.px.to_bits(),
+                light.py.to_bits(),
+                light.pz.to_bits(),
+                light.nx.to_bits(),
+                light.ny.to_bits(),
+                light.nz.to_bits(),
+            ],
+        );
+    }
+
+    pub fn set_blend_mode(&mut self, mode: u32, src: u32, dst: u32, op: u32) {
+        let reg = &mut self.bp[0x41];
+        setf(reg, 0, 1, (mode == gx::BM_BLEND || mode == gx::BM_SUBTRACT) as u32);
+        setf(reg, 11, 1, (mode == gx::BM_SUBTRACT) as u32);
+        setf(reg, 1, 1, (mode == gx::BM_LOGIC) as u32);
+        setf(reg, 12, 4, op);
+        setf(reg, 8, 3, src);
+        setf(reg, 5, 3, dst);
+        self.bp(0x41);
+    }
+
+    pub fn set_color_update(&mut self, enabled: bool) {
+        self.bp_field(0x41, 3, 1, enabled as u32);
+    }
+
+    pub fn set_alpha_update(&mut self, enabled: bool) {
+        self.bp_field(0x41, 4, 1, enabled as u32);
+    }
+
+    pub fn set_dither(&mut self, enabled: bool) {
+        self.bp_field(0x41, 2, 1, enabled as u32);
+    }
+
+    pub fn set_z_mode(&mut self, compare_enable: bool, func: u32, update_enable: bool) {
+        let reg = &mut self.bp[0x40];
+        setf(reg, 0, 1, compare_enable as u32);
+        setf(reg, 1, 3, func);
+        setf(reg, 4, 1, update_enable as u32);
+        self.bp(0x40);
+    }
+
+    pub fn set_z_comp_loc(&mut self, before_tex: bool) {
+        self.bp_field(0x44, 6, 1, before_tex as u32);
+    }
+
+    pub fn set_pixel_fmt(&mut self, pix_fmt: u32, z_fmt: u32) {
+        let hw = match pix_fmt {
+            gx::PF_RGB8_Z24 => 0,
+            gx::PF_RGBA6_Z24 => 1,
+            gx::PF_RGB565_Z16 => 2,
+            gx::PF_Z24 => 3,
+            gx::PF_Y8 | gx::PF_U8 | gx::PF_V8 => 4,
+            _ => 5,
+        };
+        let reg = &mut self.bp[0x44];
+        setf(reg, 0, 3, hw);
+        setf(reg, 3, 3, z_fmt);
+        self.bp(0x44);
+        setf(&mut self.bp[0x00], 9, 1, (pix_fmt == gx::PF_RGB565_Z16) as u32);
+        self.write_gen_mode();
+        if hw == 4 {
+            self.bp_field(0x42, 9, 2, (pix_fmt.wrapping_sub(gx::PF_Y8)) & 0x3);
+        }
+    }
+
+    pub fn set_dst_alpha(&mut self, enabled: bool, value: u8) {
+        let reg = &mut self.bp[0x42];
+        setf(reg, 0, 8, value as u32);
+        setf(reg, 8, 1, enabled as u32);
+        self.bp(0x42);
+    }
+
+    pub fn set_field_mask(&mut self, odd_mask: bool, even_mask: bool) {
+        let mut reg = 0u32;
+        setf(&mut reg, 0, 1, even_mask as u32);
+        setf(&mut reg, 1, 1, odd_mask as u32);
+        self.bp[0x44] = reg;
+        self.bp(0x44);
+    }
+
+    pub fn set_field_mode(&mut self, field_mode: bool, half_aspect: bool) {
+        setf(&mut self.bp[0x00], 22, 1, half_aspect as u32);
+        self.write_gen_mode();
+        self.bp[0x68] = field_mode as u32;
+        self.bp(0x68);
+    }
+
+    pub fn set_alpha_compare(&mut self, comp0: u32, ref0: u8, op: u32, comp1: u32, ref1: u8) {
+        let mut reg = 0u32;
+        setf(&mut reg, 0, 8, ref0 as u32);
+        setf(&mut reg, 8, 8, ref1 as u32);
+        setf(&mut reg, 16, 3, comp0);
+        setf(&mut reg, 19, 3, comp1);
+        setf(&mut reg, 22, 2, op);
+        self.bp[0xF3] = reg;
+        self.bp(0xF3);
+    }
+
+    pub fn set_fog(&mut self, fog_type: u32, start_z: f32, end_z: f32, near_z: f32, far_z: f32, color: [u8; 4]) {
+        let ortho = fog_type & 0x08 != 0;
+        let (a, b_raw, b_scale, c) = if ortho {
+            if far_z == near_z || end_z == start_z {
+                (0.0, 0, 0, 0.0)
+            } else {
+                let s = 1.0 / (end_z - start_z);
+                (s * (far_z - near_z), 0, 0, s * (start_z - near_z))
+            }
+        } else {
+            let (a_coeff, b_coeff, c_coeff) = if far_z == near_z || end_z == start_z {
+                (0.0, 0.5, 0.0)
+            } else {
+                (
+                    (far_z * near_z) / ((far_z - near_z) * (end_z - start_z)),
+                    far_z / (far_z - near_z),
+                    start_z / (end_z - start_z),
+                )
+            };
+            let mut mantissa = b_coeff;
+            let mut exp: i32 = 0;
+            while mantissa > 1.0 {
+                mantissa *= 0.5;
+                exp += 1;
+            }
+            while mantissa > 0.0 && mantissa < 0.5 {
+                mantissa *= 2.0;
+                exp -= 1;
+            }
+            (
+                a_coeff / ((1u32 << (exp + 1)) as f32),
+                (8.388638e6 * mantissa) as u32,
+                (exp + 1) as u32,
+                c_coeff,
+            )
+        };
+        let a_hex = a.to_bits();
+        let c_hex = c.to_bits();
+        let mut fog0 = 0u32;
+        setf(&mut fog0, 0, 11, (a_hex >> 12) & 0x7FF);
+        setf(&mut fog0, 11, 8, (a_hex >> 23) & 0xFF);
+        setf(&mut fog0, 19, 1, a_hex >> 31);
+        setf(&mut fog0, 24, 8, 0xEE);
+        let mut fog1 = 0u32;
+        setf(&mut fog1, 0, 24, b_raw);
+        setf(&mut fog1, 24, 8, 0xEF);
+        let mut fog2 = 0u32;
+        setf(&mut fog2, 0, 5, b_scale);
+        setf(&mut fog2, 24, 8, 0xF0);
+        let mut fog3 = 0u32;
+        setf(&mut fog3, 0, 11, (c_hex >> 12) & 0x7FF);
+        setf(&mut fog3, 11, 8, (c_hex >> 23) & 0xFF);
+        setf(&mut fog3, 19, 1, c_hex >> 31);
+        setf(&mut fog3, 20, 1, ortho as u32);
+        setf(&mut fog3, 21, 3, fog_type & 0x07);
+        setf(&mut fog3, 24, 8, 0xF1);
+        self.bp_write_raw(fog0);
+        self.bp_write_raw(fog1);
+        self.bp_write_raw(fog2);
+        self.bp_write_raw(fog3);
+        self.bp_write_raw(0xF2_00_0000 | ((color[0] as u32) << 16) | ((color[1] as u32) << 8) | color[2] as u32);
+    }
+
+    fn bp_write_raw(&mut self, value_with_idx: u32) {
+        let reg = (value_with_idx >> 24) as u8;
+        self.bp[reg as usize] = value_with_idx & 0x00FF_FFFF;
+        self.w8(0x61);
+        self.fifo.extend_from_slice(&value_with_idx.to_be_bytes());
+    }
+
+    pub fn set_fog_color(&mut self, color: [u8; 4]) {
+        self.bp_write_raw(0xF2_00_0000 | ((color[0] as u32) << 16) | ((color[1] as u32) << 8) | color[2] as u32);
+    }
+
+    pub fn set_fog_range_adj(&mut self, enable: bool, center: u16, table: &[u16; 10]) {
+        if enable {
+            for i in (0..10).step_by(2) {
+                let mut reg = 0u32;
+                setf(&mut reg, 0, 12, table[i] as u32);
+                setf(&mut reg, 12, 12, table[i + 1] as u32);
+                setf(&mut reg, 24, 8, ((i >> 1) as u32) + 0xE9);
+                self.bp_write_raw(reg);
+            }
+        }
+        let mut reg = 0u32;
+        setf(&mut reg, 0, 10, (center as u32) + 342);
+        setf(&mut reg, 10, 1, enable as u32);
+        setf(&mut reg, 24, 8, 0xE8);
+        self.bp_write_raw(reg);
+    }
+
+    pub fn set_tev_color_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
+        let reg = 0xC0 + stage * 2;
+        let r = &mut self.bp[reg as usize];
+        setf(r, 12, 4, a);
+        setf(r, 8, 4, b);
+        setf(r, 4, 4, c);
+        setf(r, 0, 4, d);
+        self.bp(reg as u8);
+    }
+
+    pub fn set_tev_alpha_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
+        let reg = 0xC1 + stage * 2;
+        let r = &mut self.bp[reg as usize];
+        setf(r, 13, 3, a);
+        setf(r, 10, 3, b);
+        setf(r, 7, 3, c);
+        setf(r, 4, 3, d);
+        self.bp(reg as u8);
+    }
+
+    fn tev_op(&mut self, stage: u32, alpha: bool, op: u32, bias: u32, scale: u32, clamp: bool, out: u32) {
+        let reg = if alpha { 0xC1 + stage * 2 } else { 0xC0 + stage * 2 };
+        let r = &mut self.bp[reg as usize];
+        setf(r, 18, 1, op & 1);
+        if op <= 1 {
+            setf(r, 20, 2, scale);
+            setf(r, 16, 2, bias);
+        } else {
+            setf(r, 20, 2, (op >> 1) & 3);
+            setf(r, 16, 2, 3);
+        }
+        setf(r, 19, 1, clamp as u32);
+        setf(r, 22, 2, out);
+        self.bp(reg as u8);
+    }
+
+    pub fn set_tev_color_op(&mut self, stage: u32, op: u32, bias: u32, scale: u32, clamp: bool, out: u32) {
+        self.tev_op(stage, false, op, bias, scale, clamp, out);
+    }
+
+    pub fn set_tev_alpha_op(&mut self, stage: u32, op: u32, bias: u32, scale: u32, clamp: bool, out: u32) {
+        self.tev_op(stage, true, op, bias, scale, clamp, out);
+    }
+
+    pub fn set_tev_op(&mut self, stage: u32, mode: u32) {
+        let (ic, ia) = if stage == 0 {
+            (gx::CC_RASC, gx::CA_RASA)
+        } else {
+            (gx::CC_CPREV, gx::CA_APREV)
+        };
+        match mode {
+            gx::MODULATE => {
+                self.set_tev_color_in(stage, gx::CC_ZERO, gx::CC_TEXC, ic, gx::CC_ZERO);
+                self.set_tev_alpha_in(stage, gx::CA_ZERO, gx::CA_TEXA, ia, gx::CA_ZERO);
+            }
+            gx::DECAL => {
+                self.set_tev_color_in(stage, ic, gx::CC_TEXC, gx::CC_TEXA, gx::CC_ZERO);
+                self.set_tev_alpha_in(stage, gx::CA_ZERO, gx::CA_ZERO, gx::CA_ZERO, ia);
+            }
+            gx::BLEND => {
+                self.set_tev_color_in(stage, ic, gx::CC_ONE, gx::CC_TEXC, gx::CC_ZERO);
+                self.set_tev_alpha_in(stage, gx::CA_ZERO, gx::CA_TEXA, ia, gx::CA_ZERO);
+            }
+            gx::REPLACE => {
+                self.set_tev_color_in(stage, gx::CC_ZERO, gx::CC_ZERO, gx::CC_ZERO, gx::CC_TEXC);
+                self.set_tev_alpha_in(stage, gx::CA_ZERO, gx::CA_ZERO, gx::CA_ZERO, gx::CA_TEXA);
+            }
+            _ => {
+                self.set_tev_color_in(stage, gx::CC_ZERO, gx::CC_ZERO, gx::CC_ZERO, ic);
+                self.set_tev_alpha_in(stage, gx::CA_ZERO, gx::CA_ZERO, gx::CA_ZERO, ia);
+            }
+        }
+        self.set_tev_color_op(stage, gx::TEV_ADD, gx::TB_ZERO, gx::CS_SCALE_1, true, gx::TEVPREV);
+        self.set_tev_alpha_op(stage, gx::TEV_ADD, gx::TB_ZERO, gx::CS_SCALE_1, true, gx::TEVPREV);
+    }
+
+    pub fn set_tev_color(&mut self, id: u32, color: [u16; 4]) {
+        let mut ra = 0u32;
+        setf(&mut ra, 0, 11, color[0] as u32);
+        setf(&mut ra, 12, 11, color[3] as u32);
+        self.bp[0xE0 + id as usize * 2] = ra;
+        self.bp((0xE0 + id * 2) as u8);
+        let mut bg = 0u32;
+        setf(&mut bg, 0, 11, color[2] as u32);
+        setf(&mut bg, 12, 11, color[1] as u32);
+        self.bp[0xE1 + id as usize * 2] = bg;
+        self.bp((0xE1 + id * 2) as u8);
+    }
+
+    pub fn set_tev_color_s10(&mut self, id: u32, color: [i16; 4]) {
+        self.set_tev_color(
+            id,
+            [
+                (color[0] & 0x7FF) as u16,
+                (color[1] & 0x7FF) as u16,
+                (color[2] & 0x7FF) as u16,
+                (color[3] & 0x7FF) as u16,
+            ],
+        );
+    }
+
+    pub fn set_tev_k_color(&mut self, id: u32, color: [u8; 4]) {
+        let mut ra = 0u32;
+        setf(&mut ra, 0, 8, color[0] as u32);
+        setf(&mut ra, 12, 8, color[3] as u32);
+        setf(&mut ra, 20, 4, 8);
+        self.bp[0xE0 + id as usize * 2] = ra;
+        self.bp((0xE0 + id * 2) as u8);
+        let mut bg = 0u32;
+        setf(&mut bg, 0, 8, color[2] as u32);
+        setf(&mut bg, 12, 8, color[1] as u32);
+        setf(&mut bg, 20, 4, 8);
+        self.bp[0xE1 + id as usize * 2] = bg;
+        self.bp((0xE1 + id * 2) as u8);
+    }
+
+    pub fn set_tev_k_color_sel(&mut self, stage: u32, sel: u32) {
+        let reg = 0xF6 + (stage / 2);
+        if stage & 1 == 1 {
+            self.bp_field(reg as u8, 14, 5, sel);
+        } else {
+            self.bp_field(reg as u8, 4, 5, sel);
+        }
+    }
+
+    pub fn set_tev_k_alpha_sel(&mut self, stage: u32, sel: u32) {
+        let reg = 0xF6 + (stage / 2);
+        if stage & 1 == 1 {
+            self.bp_field(reg as u8, 19, 5, sel);
+        } else {
+            self.bp_field(reg as u8, 9, 5, sel);
+        }
+    }
+
+    pub fn set_tev_swap_mode(&mut self, stage: u32, ras_sel: u32, tex_sel: u32) {
+        let reg = 0xC1 + stage * 2;
+        let r = &mut self.bp[reg as usize];
+        setf(r, 0, 2, ras_sel);
+        setf(r, 2, 2, tex_sel);
+        self.bp(reg as u8);
+    }
+
+    pub fn set_tev_swap_mode_table(&mut self, id: u32, red: u32, green: u32, blue: u32, alpha: u32) {
+        let r0 = (0xF6 + id * 2) as u8;
+        let reg = &mut self.bp[r0 as usize];
+        setf(reg, 0, 2, red);
+        setf(reg, 2, 2, green);
+        self.bp(r0);
+        let r1 = r0 + 1;
+        let reg = &mut self.bp[r1 as usize];
+        setf(reg, 0, 2, blue);
+        setf(reg, 2, 2, alpha);
+        self.bp(r1);
+    }
+
+    pub fn set_tev_order(&mut self, stage: u32, coord: u32, map: u32, chan: u32) {
+        const C2R: [u32; 9] = [0, 1, 0, 1, 0, 1, 7, 5, 6];
+        let tmap = if map & !0x100 >= 8 { 0 } else { map & !0x100 };
+        let tcoord = if coord >= 8 { 0 } else { coord };
+        let chan_hw = if chan == gx::COLOR_NULL { 7 } else { C2R[chan as usize] };
+        let reg = (0x28 + stage / 2) as u8;
+        let tenable = (map != gx::TEXMAP_NULL && (map & 0x100) == 0) as u32;
+        let r = &mut self.bp[reg as usize];
+        if stage & 1 == 1 {
+            setf(r, 12, 3, tmap);
+            setf(r, 15, 3, tcoord);
+            setf(r, 19, 3, chan_hw);
+            setf(r, 18, 1, tenable);
+        } else {
+            setf(r, 0, 3, tmap);
+            setf(r, 3, 3, tcoord);
+            setf(r, 7, 3, chan_hw);
+            setf(r, 6, 1, tenable);
+        }
+        self.bp(reg);
+    }
+
+    pub fn set_tev_indirect(
+        &mut self,
+        tev_stage: u32,
+        ind_stage: u32,
+        fmt: u32,
+        bias_sel: u32,
+        alpha_sel: u32,
+        matrix_sel: u32,
+        wrap_s: u32,
+        wrap_t: u32,
+        ind_lod: bool,
+        add_prev: bool,
+    ) {
+        let reg = (0x10 + tev_stage) as u8;
+        let r = &mut self.bp[reg as usize];
+        setf(r, 0, 2, ind_stage);
+        setf(r, 2, 2, fmt);
+        setf(r, 4, 3, bias_sel);
+        setf(r, 7, 3, alpha_sel);
+        setf(r, 9, 4, matrix_sel);
+        setf(r, 13, 3, wrap_s);
+        setf(r, 16, 3, wrap_t);
+        setf(r, 19, 1, ind_lod as u32);
+        setf(r, 20, 1, add_prev as u32);
+        self.bp(reg);
+    }
+
+    pub fn set_tev_direct(&mut self, stage: u32) {
+        self.set_tev_indirect(
+            stage,
+            0,
+            gx::ITF_8,
+            gx::ITB_NONE,
+            gx::ITBA_OFF,
+            gx::ITM_OFF,
+            gx::ITW_OFF,
+            gx::ITW_OFF,
+            false,
+            false,
+        );
+    }
+
+    pub fn set_ind_tex_order(&mut self, ind_stage: u32, coord: u32, map: u32) {
+        let reg = 0x27u8;
+        let base = ind_stage * 6;
+        let r = &mut self.bp[reg as usize];
+        setf(r, base, 3, map);
+        setf(r, base + 3, 3, coord);
+        self.bp(reg);
+    }
+
+    pub fn set_ind_tex_coord_scale(&mut self, ind_stage: u32, scale_s: u32, scale_t: u32) {
+        let reg = if ind_stage < 2 { 0x25u8 } else { 0x26u8 };
+        let base = (ind_stage % 2) * 8;
+        let r = &mut self.bp[reg as usize];
+        setf(r, base, 4, scale_s);
+        setf(r, base + 4, 4, scale_t);
+        self.bp(reg);
+    }
+
+    pub fn set_ind_tex_mtx(&mut self, id: u32, mtx: &[f32; 6], scale_exp: i32) {
+        let adj = scale_exp + 17;
+        let idx = id.saturating_sub(1);
+        let cols: [(usize, usize, u32); 3] = [
+            (0, 3, (adj & 3) as u32),
+            (1, 4, ((adj >> 2) & 3) as u32),
+            (2, 5, ((adj >> 4) & 3) as u32),
+        ];
+        for (i, (a, b, sh)) in cols.iter().enumerate() {
+            let reg = (0x06 + idx * 3 + i as u32) as u8;
+            let mut r = 0u32;
+            setf(&mut r, 0, 11, ((mtx[*a] * 1024.0) as i32 & 0x7FF) as u32);
+            setf(&mut r, 11, 11, ((mtx[*b] * 1024.0) as i32 & 0x7FF) as u32);
+            setf(&mut r, 22, 2, *sh);
+            self.bp[reg as usize] = r;
+            self.bp(reg);
+        }
+    }
+
+    pub fn set_z_texture(&mut self, _op: u32, _fmt: u32, _bias: u32) {}
+
+    pub fn set_tex_coord_gen(&mut self, dst: u32, func: u32, src: u32, mtx: u32) {
+        self.set_tex_coord_gen2(dst, func, src, mtx, false, 125);
+    }
+
+    pub fn set_tex_coord_gen2(&mut self, dst: u32, func: u32, src: u32, mtx: u32, normalize: bool, post_mtx: u32) {
+        let (row, form) = match src {
+            gx::TG_POS => (0, 1),
+            gx::TG_NRM => (1, 1),
+            gx::TG_BINRM => (3, 1),
+            gx::TG_TANGENT => (4, 1),
+            gx::TG_COLOR0 | gx::TG_COLOR1 => (2, 0),
+            s if (4..=11).contains(&s) => (5 + (s - 4), 0),
+            _ => (5, 0),
+        };
+        let mut reg = 0u32;
+        match func {
+            gx::TG_MTX2X4 => {
+                setf(&mut reg, 2, 1, form);
+                setf(&mut reg, 7, 5, row);
+            }
+            gx::TG_MTX3X4 => {
+                setf(&mut reg, 1, 1, 1);
+                setf(&mut reg, 2, 1, form);
+                setf(&mut reg, 7, 5, row);
+            }
+            gx::TG_SRTG => {
+                setf(&mut reg, 2, 1, form);
+                setf(&mut reg, 4, 3, if src == gx::TG_COLOR0 { 2 } else { 3 });
+                setf(&mut reg, 7, 5, 2);
+            }
+            2..=9 => {
+                setf(&mut reg, 2, 1, form);
+                setf(&mut reg, 4, 3, 1);
+                setf(&mut reg, 7, 5, row);
+                setf(&mut reg, 12, 3, src.saturating_sub(12));
+                setf(&mut reg, 15, 3, func - 2);
+            }
+            _ => {}
+        }
+        self.xf_reg((0x1040 + dst) as u16, reg);
+        let mut post = 0u32;
+        setf(&mut post, 0, 6, post_mtx.saturating_sub(64));
+        setf(&mut post, 8, 1, normalize as u32);
+        self.xf_reg((0x1050 + dst) as u16, post);
+        match dst {
+            0 => setf(&mut self.mat_idx_a, 6, 6, mtx),
+            1 => setf(&mut self.mat_idx_a, 12, 6, mtx),
+            2 => setf(&mut self.mat_idx_a, 18, 6, mtx),
+            3 => setf(&mut self.mat_idx_a, 24, 6, mtx),
+            4 => setf(&mut self.mat_idx_b, 0, 6, mtx),
+            5 => setf(&mut self.mat_idx_b, 6, 6, mtx),
+            6 => setf(&mut self.mat_idx_b, 12, 6, mtx),
+            _ => setf(&mut self.mat_idx_b, 18, 6, mtx),
+        }
+        self.write_mat_idx();
+    }
+
+    fn texobj_common(
+        &mut self,
+        obj: &mut TexObj,
+        addr: u32,
+        width: u16,
+        height: u16,
+        format: u32,
+        wrap_s: u32,
+        wrap_t: u32,
+        mipmap: bool,
+    ) {
+        *obj = TexObj::default();
+        obj.addr = addr;
+        obj.width = width;
+        obj.height = height;
+        obj.format = format;
+        obj.tlut = 0;
+        obj.flags = 2;
+        setf(&mut obj.mode0, 0, 2, wrap_s);
+        setf(&mut obj.mode0, 2, 2, wrap_t);
+        setf(&mut obj.mode0, 4, 1, 1);
+        if mipmap {
+            obj.flags |= 1;
+            obj.mode0 = (obj.mode0 & !0xE0) | 0xC0;
+            let max_dim = width.max(height) as u32;
+            let lmax = 16 * (31 - max_dim.leading_zeros());
+            setf(&mut obj.mode1, 8, 8, lmax);
+        } else {
+            obj.mode0 = (obj.mode0 & !0xE0) | 0x80;
+        }
+        setf(&mut obj.image0, 0, 10, (width - 1) as u32);
+        setf(&mut obj.image0, 10, 10, (height - 1) as u32);
+        setf(&mut obj.image0, 20, 4, format & 0xF);
+    }
+
+    pub fn init_tex_obj(
+        &mut self,
+        obj: &mut TexObj,
+        addr: u32,
+        width: u16,
+        height: u16,
+        format: u32,
+        wrap_s: u32,
+        wrap_t: u32,
+        mipmap: bool,
+    ) {
+        self.texobj_common(obj, addr, width, height, format, wrap_s, wrap_t, mipmap);
+    }
+
+    pub fn init_tex_obj_ci(
+        &mut self,
+        obj: &mut TexObj,
+        addr: u32,
+        width: u16,
+        height: u16,
+        format: u32,
+        wrap_s: u32,
+        wrap_t: u32,
+        mipmap: bool,
+        tlut: u32,
+    ) {
+        self.texobj_common(obj, addr, width, height, format, wrap_s, wrap_t, mipmap);
+        obj.tlut = tlut;
+        obj.flags &= !2;
+    }
+
+    pub fn init_tex_obj_lod(
+        &mut self,
+        obj: &mut TexObj,
+        min_filt: u32,
+        mag_filt: u32,
+        min_lod: f32,
+        max_lod: f32,
+        lod_bias: f32,
+        bias_clamp: bool,
+        edge_lod: bool,
+        max_aniso: u32,
+    ) {
+        let bias = (lod_bias.clamp(-4.0, 3.99) * 32.0) as u8;
+        setf(&mut obj.mode0, 9, 8, bias as u32);
+        setf(&mut obj.mode0, 4, 1, (mag_filt == gx::LINEAR) as u32);
+        setf(&mut obj.mode0, 5, 3, FILT_CONV[(min_filt.min(5)) as usize]);
+        setf(&mut obj.mode0, 8, 1, (!edge_lod) as u32);
+        obj.mode0 &= !0x0002_0000;
+        obj.mode0 &= !0x0004_0000;
+        setf(&mut obj.mode0, 19, 2, max_aniso);
+        setf(&mut obj.mode0, 21, 1, bias_clamp as u32);
+        setf(&mut obj.mode1, 0, 8, (min_lod.clamp(0.0, 10.0) * 16.0) as u32);
+        setf(&mut obj.mode1, 8, 8, (max_lod.clamp(0.0, 10.0) * 16.0) as u32);
+    }
+
+    pub fn init_tex_obj_data(&mut self, obj: &mut TexObj, addr: u32) {
+        obj.addr = addr;
+    }
+
+    pub fn init_tex_obj_wrap_mode(&mut self, obj: &mut TexObj, wrap_s: u32, wrap_t: u32) {
+        setf(&mut obj.mode0, 0, 2, wrap_s);
+        setf(&mut obj.mode0, 2, 2, wrap_t);
+    }
+
+    pub fn init_tex_obj_tlut(&mut self, obj: &mut TexObj, tlut: u32) {
+        obj.tlut = tlut;
+    }
+
+    pub fn init_tex_obj_filter(&mut self, obj: &mut TexObj, min_filt: u32, mag_filt: u32) {
+        setf(&mut obj.mode0, 5, 3, FILT_CONV[(min_filt.min(5)) as usize]);
+        setf(&mut obj.mode0, 4, 1, (mag_filt == gx::LINEAR) as u32);
+    }
+
+    pub fn init_tex_obj_max_lod(&mut self, obj: &mut TexObj, max_lod: f32) {
+        setf(&mut obj.mode1, 8, 8, (max_lod.clamp(0.0, 10.0) * 16.0) as u32);
+    }
+
+    pub fn init_tex_obj_min_lod(&mut self, obj: &mut TexObj, min_lod: f32) {
+        setf(&mut obj.mode1, 0, 8, (min_lod.clamp(0.0, 10.0) * 16.0) as u32);
+    }
+
+    pub fn init_tex_obj_lod_bias(&mut self, obj: &mut TexObj, lod_bias: f32) {
+        setf(&mut obj.mode0, 9, 8, ((lod_bias.clamp(-4.0, 3.99) * 32.0) as u8) as u32);
+    }
+
+    pub fn init_tex_obj_bias_clamp(&mut self, obj: &mut TexObj, bias_clamp: bool) {
+        setf(&mut obj.mode0, 21, 1, bias_clamp as u32);
+    }
+
+    pub fn init_tex_obj_edge_lod(&mut self, obj: &mut TexObj, edge_lod: bool) {
+        setf(&mut obj.mode0, 8, 1, (!edge_lod) as u32);
+    }
+
+    pub fn init_tex_obj_max_aniso(&mut self, obj: &mut TexObj, max_aniso: u32) {
+        setf(&mut obj.mode0, 19, 2, max_aniso);
+    }
+
+    pub fn load_tex_obj(&mut self, obj: &TexObj, map: u32) {
+        let map = (map.min(7)) as usize;
+        let mut mode0 = obj.mode0;
+        setf(&mut mode0, 24, 8, TEX_MODE0_IDS[map] as u32);
+        let mut mode1 = obj.mode1;
+        setf(&mut mode1, 24, 8, TEX_MODE1_IDS[map] as u32);
+        let mut image0 = obj.image0;
+        setf(&mut image0, 24, 8, TEX_IMAGE0_IDS[map] as u32);
+        let mut image3 = (obj.addr >> 5) & 0xFF_FFFF;
+        setf(&mut image3, 24, 8, TEX_IMAGE3_IDS[map] as u32);
+        self.bp_write_reg(TEX_MODE0_IDS[map], mode0 & 0xFF_FFFF);
+        self.bp_write_reg(TEX_MODE1_IDS[map], mode1 & 0xFF_FFFF);
+        self.bp_write_reg(TEX_IMAGE0_IDS[map], image0 & 0xFF_FFFF);
+        self.bp_write_reg(TEX_IMAGE1_IDS[map], 0);
+        self.bp_write_reg(TEX_IMAGE2_IDS[map], 0);
+        self.bp_write_reg(TEX_IMAGE3_IDS[map], image3 & 0xFF_FFFF);
+        if obj.flags & 2 == 0 {
+            let mut tlut = 0u32;
+            setf(&mut tlut, 0, 10, obj.tlut);
+            self.bp_write_reg(TEX_TLUT_IDS[map], tlut);
+        }
+    }
+
+    fn bp_write_reg(&mut self, reg: u8, val24: u32) {
+        self.bp[reg as usize] = val24 & 0x00FF_FFFF;
+        self.w8(0x61);
+        self.w8(reg);
+        self.fifo.extend_from_slice(&(val24 & 0xFF_FFFF).to_be_bytes()[1..]);
+    }
+
+    pub fn get_tex_obj_width(&self, obj: &TexObj) -> u16 {
+        obj.width
+    }
+
+    pub fn get_tex_obj_height(&self, obj: &TexObj) -> u16 {
+        obj.height
+    }
+
+    pub fn get_tex_obj_wrap_s(&self, obj: &TexObj) -> u32 {
+        obj.mode0 & 3
+    }
+
+    pub fn get_tex_obj_wrap_t(&self, obj: &TexObj) -> u32 {
+        (obj.mode0 >> 2) & 3
+    }
+
+    pub fn get_tex_obj_tlut(&self, obj: &TexObj) -> u32 {
+        obj.tlut
+    }
+
+    pub fn destroy_tex_obj(&mut self, _obj: &mut TexObj) {}
+
+    pub fn get_tex_buffer_size(width_in: u16, height_in: u16, fmt: u32, mips: bool, max_lod_in: u8) -> u32 {
+        let (shift_x, shift_y): (i32, i32) = match fmt {
+            0x00 | 0x08 | 0x0E | 0x20 | 0x30 => (3, 3),
+            0x01 | 0x02 | 0x09 | 0x11 | 0x22 | 0x27 | 0x28 | 0x29 | 0x2A | 0x39 | 0x3A => (3, 2),
+            _ => (2, 2),
+        };
+        let bit_size: u32 = if fmt == gx::TF_RGBA8 || fmt == 0x16 { 64 } else { 32 };
+        let mut width = width_in as u32;
+        let mut height = height_in as u32;
+        let mut max_lod = max_lod_in as u32;
+        let mut buf_len = 0u32;
+        loop {
+            let tile_x = (width + (1 << shift_x) - 1) >> shift_x;
+            let tile_y = (height + (1 << shift_y) - 1) >> shift_y;
+            buf_len += bit_size * tile_x * tile_y;
+            if !mips || max_lod == 0 || (width == 1 && height == 1) {
+                break;
+            }
+            width = (width / 2).max(1);
+            height = (height / 2).max(1);
+            max_lod -= 1;
+        }
+        buf_len
+    }
+
+    pub fn init_tlut_obj(&mut self, obj: &mut TlutObj, addr: u32, format: u32, entries: u16) {
+        *obj = TlutObj {
+            addr,
+            format,
+            num_entries: entries,
+        };
+    }
+
+    pub fn init_tlut_obj_data(&mut self, obj: &mut TlutObj, addr: u32) {
+        obj.addr = addr;
+    }
+
+    pub fn load_tlut(&mut self, obj: &TlutObj, idx: u32) {
+        self.bp_write_reg(0x64, (obj.addr >> 5) & 0xFF_FFFF);
+        let mut reg = 0u32;
+        setf(&mut reg, 0, 10, idx);
+        setf(&mut reg, 10, 10, obj.num_entries.saturating_sub(1) as u32);
+        self.bp_write_reg(0x65, reg);
+    }
+
+    pub fn destroy_tlut_obj(&mut self, _obj: &mut TlutObj) {}
+
+    pub fn invalidate_tex_all(&mut self) {}
+
+    pub fn set_tex_coord_scale_manually(&mut self, coord: u32, enable: bool, ss: u16, ts: u16) {
+        if enable {
+            let r0 = (0x30 + coord * 2) as u8;
+            let r1 = r0 + 1;
+            self.bp_write_reg(r0, ss.saturating_sub(1) as u32);
+            self.bp_write_reg(r1, ts.saturating_sub(1) as u32);
+        }
+    }
+
+    pub fn set_tex_copy_src(&mut self, left: u16, top: u16, wd: u16, ht: u16) {
+        self.copy_src = (left, top, wd, ht);
+    }
+
+    pub fn set_tex_copy_dst(&mut self, wd: u16, ht: u16, fmt: u32, _mipmap: bool) {
+        self.copy_dst = (wd, ht, fmt);
+    }
+
+    pub fn set_copy_clamp(&mut self, _clamp_left: u8, _clamp_top: u8, _clamp_right: u8, _clamp_bottom: u8) {}
+
+    pub fn copy_tex(&mut self, dest: u32, clear: bool) {
+        let (left, top, wd, ht) = self.copy_src;
+        let (dwd, dht, fmt) = self.copy_dst;
+        let stride = Self::get_tex_buffer_size(dwd.max(wd), 1, fmt, false, 0) / 1;
+        self.bp_write_reg(0x49, left as u32 | ((top as u32) << 10));
+        self.bp_write_reg(
+            0x4A,
+            (wd.saturating_sub(1)) as u32 | ((ht.saturating_sub(1) as u32) << 10),
+        );
+        self.bp_write_reg(0x4B, (dest >> 5) & 0xFF_FFFF);
+        self.bp_write_reg(0x4D, (stride >> 5) & 0x3FF);
+        self.bp_write_reg(0x4E, 0x100);
+        let mut cmd = 0u32;
+        setf(&mut cmd, 4, 3, fmt & 7);
+        setf(&mut cmd, 3, 1, (fmt >> 3) & 1);
+        setf(&mut cmd, 11, 1, clear as u32);
+        let _ = dht;
+        self.bp_write_reg(0x52, cmd);
+    }
+
+    pub fn copy_disp(&mut self, _dest: u32, _clear: bool) {}
+
+    pub fn set_vtx_desc(&mut self, attr: u32, attr_type: u32) {
+        self.vcd_set(attr, attr_type);
+        let nrm = if self.has_nrms || self.has_bi_nrms {
+            self.nrm_type
+        } else {
+            0
+        };
+        setf(&mut self.vcd_lo, 11, 2, nrm);
+        self.cp(0x50, self.vcd_lo);
+        self.cp(0x60, self.vcd_hi);
+    }
+
+    fn vcd_set(&mut self, attr: u32, attr_type: u32) {
+        match attr {
+            0..=8 => setf(&mut self.vcd_lo, attr, 1, attr_type),
+            gx::VA_POS => setf(&mut self.vcd_lo, 9, 2, attr_type),
+            gx::VA_NRM => {
+                self.has_nrms = attr_type != 0;
+                if attr_type != gx::NONE {
+                    self.nrm_type = attr_type;
+                }
+            }
+            gx::VA_NBT => {
+                self.has_bi_nrms = attr_type != 0;
+                if attr_type != gx::NONE {
+                    self.nrm_type = attr_type;
+                }
+            }
+            gx::VA_CLR0 => setf(&mut self.vcd_lo, 13, 2, attr_type),
+            gx::VA_CLR1 => setf(&mut self.vcd_lo, 15, 2, attr_type),
+            13..=20 => {
+                let i = attr - gx::VA_TEX0;
+                setf(&mut self.vcd_hi, i * 2, 2, attr_type);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn clear_vtx_desc(&mut self) {
+        self.vcd_lo = 0;
+        self.vcd_hi = 0;
+        self.has_nrms = false;
+        self.has_bi_nrms = false;
+        self.cp(0x50, 0);
+        self.cp(0x60, 0);
+    }
+
+    pub fn set_vtx_attr_fmt(&mut self, fmt: u32, attr: u32, cnt: u32, comp_type: u32, frac: u8) {
+        let f = fmt.min(7) as usize;
+        let mut a = self.vat[f][0];
+        let mut b = self.vat[f][1];
+        let mut c = self.vat[f][2];
+        match attr {
+            gx::VA_POS => {
+                setf(&mut a, 0, 1, cnt);
+                setf(&mut a, 1, 3, comp_type);
+                setf(&mut a, 4, 5, frac as u32);
+            }
+            gx::VA_NRM | gx::VA_NBT => {
+                setf(&mut a, 10, 3, comp_type);
+                if cnt == gx::NRM_NBT3 {
+                    setf(&mut a, 9, 1, 1);
+                    setf(&mut a, 31, 1, 1);
+                } else {
+                    setf(&mut a, 9, 1, cnt);
+                    setf(&mut a, 31, 1, 0);
+                }
+            }
+            gx::VA_CLR0 => {
+                setf(&mut a, 13, 1, cnt);
+                setf(&mut a, 14, 3, comp_type);
+            }
+            gx::VA_CLR1 => {
+                setf(&mut a, 17, 1, cnt);
+                setf(&mut a, 18, 3, comp_type);
+            }
+            gx::VA_TEX0 => {
+                setf(&mut a, 21, 1, cnt);
+                setf(&mut a, 22, 3, comp_type);
+                setf(&mut a, 25, 5, frac as u32);
+            }
+            14 => {
+                setf(&mut b, 0, 1, cnt);
+                setf(&mut b, 1, 3, comp_type);
+                setf(&mut b, 4, 5, frac as u32);
+            }
+            15 => {
+                setf(&mut b, 9, 1, cnt);
+                setf(&mut b, 10, 3, comp_type);
+                setf(&mut b, 13, 5, frac as u32);
+            }
+            16 => {
+                setf(&mut b, 18, 1, cnt);
+                setf(&mut b, 19, 3, comp_type);
+                setf(&mut b, 22, 5, frac as u32);
+            }
+            17 => {
+                setf(&mut b, 27, 1, cnt);
+                setf(&mut b, 28, 3, comp_type);
+                setf(&mut c, 0, 5, frac as u32);
+            }
+            18 => {
+                setf(&mut c, 5, 1, cnt);
+                setf(&mut c, 6, 3, comp_type);
+                setf(&mut c, 9, 5, frac as u32);
+            }
+            19 => {
+                setf(&mut c, 14, 1, cnt);
+                setf(&mut c, 15, 3, comp_type);
+                setf(&mut c, 18, 5, frac as u32);
+            }
+            20 => {
+                setf(&mut c, 23, 1, cnt);
+                setf(&mut c, 24, 3, comp_type);
+                setf(&mut c, 27, 5, frac as u32);
+            }
+            _ => {}
+        }
+        self.vat[f] = [a, b, c];
+        self.cp((0x70 + f) as u8, a);
+        self.cp((0x80 + f) as u8, b);
+        self.cp((0x90 + f) as u8, c);
+    }
+
+    pub fn set_array(&mut self, attr: u32, addr: u32, stride: u32) {
+        let cp_idx = (attr.saturating_sub(gx::VA_POS)) as u8;
+        self.cp((0xA0 + cp_idx) as u8, addr);
+        self.cp((0xB0 + cp_idx) as u8, stride);
+    }
+
+    pub fn begin(&mut self, primitive: u32, fmt: u32, nverts: u16) {
+        let cmd = (primitive as u8) | (fmt as u8);
+        self.w8(cmd);
+        let count_offset = self.fifo.len();
+        self.w16(nverts);
+        if nverts == gx::AUTO {
+            self.begin_auto = Some((count_offset, fmt.min(7) as u8));
+        }
+    }
+
+    pub fn end(&mut self) {
+        if let Some((offset, fmt)) = self.begin_auto.take() {
+            let stride = recko::flipper::gx::vertex_stride_from_cp(&self.gp.cp_regs, fmt as usize);
+            let data_start = offset + 2;
+            let bytes = self.fifo.len() - data_start;
+            let count = if stride > 0 { (bytes / stride) as u16 } else { 0 };
+            self.fifo[offset..offset + 2].copy_from_slice(&count.to_be_bytes());
+        }
+    }
+
+    pub fn position_3f32(&mut self, x: f32, y: f32, z: f32) {
+        self.wf(x);
+        self.wf(y);
+        self.wf(z);
+    }
+
+    pub fn position_2f32(&mut self, x: f32, y: f32) {
+        self.wf(x);
+        self.wf(y);
+    }
+
+    pub fn position_3s16(&mut self, x: i16, y: i16, z: i16) {
+        self.w16(x as u16);
+        self.w16(y as u16);
+        self.w16(z as u16);
+    }
+
+    pub fn position_2s16(&mut self, x: i16, y: i16) {
+        self.w16(x as u16);
+        self.w16(y as u16);
+    }
+
+    pub fn position_3u16(&mut self, x: u16, y: u16, z: u16) {
+        self.w16(x);
+        self.w16(y);
+        self.w16(z);
+    }
+
+    pub fn position_2u16(&mut self, x: u16, y: u16) {
+        self.w16(x);
+        self.w16(y);
+    }
+
+    pub fn position_3s8(&mut self, x: i8, y: i8, z: i8) {
+        self.w8(x as u8);
+        self.w8(y as u8);
+        self.w8(z as u8);
+    }
+
+    pub fn position_2s8(&mut self, x: i8, y: i8) {
+        self.w8(x as u8);
+        self.w8(y as u8);
+    }
+
+    pub fn position_3u8(&mut self, x: u8, y: u8, z: u8) {
+        self.w8(x);
+        self.w8(y);
+        self.w8(z);
+    }
+
+    pub fn position_2u8(&mut self, x: u8, y: u8) {
+        self.w8(x);
+        self.w8(y);
+    }
+
+    pub fn position_1x16(&mut self, idx: u16) {
+        self.w16(idx);
+    }
+
+    pub fn position_1x8(&mut self, idx: u8) {
+        self.w8(idx);
+    }
+
+    pub fn normal_3f32(&mut self, x: f32, y: f32, z: f32) {
+        self.wf(x);
+        self.wf(y);
+        self.wf(z);
+    }
+
+    pub fn normal_3s16(&mut self, x: i16, y: i16, z: i16) {
+        self.w16(x as u16);
+        self.w16(y as u16);
+        self.w16(z as u16);
+    }
+
+    pub fn normal_3s8(&mut self, x: i8, y: i8, z: i8) {
+        self.w8(x as u8);
+        self.w8(y as u8);
+        self.w8(z as u8);
+    }
+
+    pub fn normal_1x16(&mut self, idx: u16) {
+        self.w16(idx);
+    }
+
+    pub fn normal_1x8(&mut self, idx: u8) {
+        self.w8(idx);
+    }
+
+    pub fn color_4u8(&mut self, r: u8, g: u8, b: u8, a: u8) {
+        self.w8(r);
+        self.w8(g);
+        self.w8(b);
+        self.w8(a);
+    }
+
+    pub fn color_3u8(&mut self, r: u8, g: u8, b: u8) {
+        self.w8(r);
+        self.w8(g);
+        self.w8(b);
+    }
+
+    pub fn color_4f32(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.color_4u8(
+            (r * 255.0) as u8,
+            (g * 255.0) as u8,
+            (b * 255.0) as u8,
+            (a * 255.0) as u8,
+        );
+    }
+
+    pub fn color_1u32(&mut self, clr: u32) {
+        self.w32(clr);
+    }
+
+    pub fn color_1u16(&mut self, clr: u16) {
+        self.w16(clr);
+    }
+
+    pub fn tex_coord_2f32(&mut self, s: f32, t: f32) {
+        self.wf(s);
+        self.wf(t);
+    }
+
+    pub fn tex_coord_1f32(&mut self, s: f32) {
+        self.wf(s);
+    }
+
+    pub fn tex_coord_2s16(&mut self, s: i16, t: i16) {
+        self.w16(s as u16);
+        self.w16(t as u16);
+    }
+
+    pub fn tex_coord_1s16(&mut self, s: i16) {
+        self.w16(s as u16);
+    }
+
+    pub fn tex_coord_1x16(&mut self, idx: u16) {
+        self.w16(idx);
+    }
+
+    pub fn tex_coord_1x8(&mut self, idx: u8) {
+        self.w8(idx);
+    }
+
+    pub fn call_display_list(&mut self, addr: u32, size: u32) {
+        self.w8(0x40);
+        self.w32(addr);
+        self.w32(size);
+    }
+
+    pub fn draw_done(&mut self, sink: &mut dyn RenderSink) {
+        self.flush(sink);
+        if let Some(cb) = self.draw_done_cb {
+            cb();
+        }
+    }
+
+    pub fn set_draw_done_callback(&mut self, cb: Option<fn()>) {
+        self.draw_done_cb = cb;
+    }
+
+    pub fn set_draw_sync_callback(&mut self, cb: Option<fn()>) {
+        self.draw_sync_cb = cb;
+    }
+
+    pub fn draw_sync(&mut self, _token: u32) {
+        if let Some(cb) = self.draw_sync_cb {
+            cb();
+        }
+    }
+
+    pub fn wait_draw_done(&mut self, sink: &mut dyn RenderSink) {
+        self.draw_done(sink);
+    }
+
+    pub fn flush_prim(&mut self, sink: &mut dyn RenderSink) {
+        self.flush(sink);
+    }
+
+    pub fn get_y_scale_factor(&self, efb_height: u16, xfb_height: u16) -> f32 {
+        if xfb_height == 0 {
+            1.0
+        } else {
+            efb_height as f32 / xfb_height as f32
+        }
+    }
+
+    pub fn get_num_xfb_lines(&self) -> u32 {
+        0
+    }
+
+    pub fn project(&self, x: f32, y: f32, z: f32, mtx: &[f32; 12], pm: &[f32; 7], vp: &[f32; 6]) -> (f32, f32, f32) {
+        let ex = mtx[3] + mtx[2] * z + mtx[0] * x + mtx[1] * y;
+        let ey = mtx[7] + mtx[6] * z + mtx[4] * x + mtx[5] * y;
+        let ez = mtx[11] + mtx[10] * z + mtx[8] * x + mtx[9] * y;
+        let (xc, yc, zc, wc) = if pm[0] == 0.0 {
+            (
+                ex * pm[1] + ez * pm[2],
+                ey * pm[3] + ez * pm[4],
+                pm[6] + ez * pm[5],
+                1.0 / -ez,
+            )
+        } else {
+            (pm[2] + ex * pm[1], pm[4] + ey * pm[3], pm[6] + ez * pm[5], 1.0)
+        };
+        (
+            vp[2] / 2.0 + vp[0] + wc * (xc * vp[2] / 2.0),
+            vp[3] / 2.0 + vp[1] + wc * (-yc * vp[3] / 2.0),
+            vp[5] + wc * (zc * (vp[5] - vp[4])),
+        )
+    }
+
+    pub fn clear_vcache_metric(&mut self) {}
+    pub fn set_vcache_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32) {}
+    pub fn read_vcache_metric(&self) -> u32 {
+        0
+    }
+    pub fn clear_gp_metric(&mut self) {}
+    pub fn set_gp_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) {}
+    pub fn read_gp_metric(&self) -> u32 {
+        0
+    }
+    pub fn clear_mem_metric(&mut self) {}
+    pub fn set_mem_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) {}
+    pub fn read_mem_metric(&self) -> u32 {
+        0
+    }
+    pub fn clear_pix_metric(&mut self) {}
+    pub fn set_pix_metric(&mut self, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) {}
+    pub fn read_pix_metric(&self) -> u32 {
+        0
+    }
+    pub fn read_xf_ras_metric(&self) -> u32 {
+        0
+    }
+    pub fn push_debug_group(&mut self) {}
+    pub fn pop_debug_group(&mut self) {}
+    pub fn abort_frame(&mut self) {
+        self.fifo.clear();
+        self.begin_auto = None;
+    }
+    pub fn reset_write_gather_pipe(&mut self) {}
+    pub fn pix_mode_sync(&mut self) {}
+    pub fn set_verify_level(&mut self, _level: u32) {}
+    pub fn set_verify_callback(&mut self, _cb: Option<fn()>) {}
+    pub fn invalidate_vtx_cache(&mut self) {
+        self.w8(0x48);
+    }
+    pub fn invalidate_tex_region(&mut self, _addr: u32, _size: u32) {}
+
+    pub fn draw_sphere(&mut self, _num_major: u8, _num_minor: u8) {}
+    pub fn draw_cylinder(&mut self, _num_segments: u8) {}
+    pub fn create_frame_buffer(&mut self) {}
+    pub fn destroy_copy_tex(&mut self, _dest: u32) {}
+}
+
+impl Default for Gx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn pack_color(c: [u8; 4]) -> u32 {
+    ((c[0] as u32) << 24) | ((c[1] as u32) << 16) | ((c[2] as u32) << 8) | c[3] as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recko::host::{DrawVertex, GxAction};
+
+    #[derive(Default)]
+    struct CountingSink {
+        draws: usize,
+        verts: usize,
+        textures: usize,
+        scratch: Vec<DrawVertex>,
+    }
+
+    impl RenderSink for CountingSink {
+        fn exec(&mut self, action: GxAction) {
+            match action {
+                GxAction::Draw(draw) => {
+                    self.draws += 1;
+                    for seg in &draw.segments {
+                        self.verts += seg.vertex_count as usize;
+                    }
+                }
+                GxAction::LoadTexture { .. } => self.textures += 1,
+                _ => {}
+            }
+        }
+
+        fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex> {
+            &mut self.scratch
+        }
+    }
+
+    #[test]
+    fn textured_triangle_reaches_sink() {
+        let mut gx = Gx::new();
+        let mut sink = CountingSink::default();
+
+        gx.set_projection(
+            &[
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, -2.0],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+            gx::PERSPECTIVE,
+        );
+        gx.set_viewport(0.0, 0.0, 640.0, 480.0, 0.0, 1.0);
+        let ident = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        gx.load_pos_mtx_imm(&ident, 0);
+        gx.set_current_mtx(0);
+        gx.set_num_chans(1);
+        gx.set_num_tex_gens(1);
+        gx.set_tex_coord_gen(0, gx::TG_MTX3X4, gx::TG_TEX0, 30);
+        gx.set_num_tev_stages(1);
+        gx.set_tev_order(0, 0, 0, gx::COLOR0);
+        gx.set_tev_op(0, gx::MODULATE);
+        gx.set_blend_mode(gx::BM_NONE, gx::BL_ONE, gx::BL_ZERO, gx::LO_COPY);
+        gx.set_z_mode(true, gx::LESS, true);
+        gx.set_cull_mode(gx::CULL_NONE);
+
+        gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+        gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+
+        let mut tex = TexObj::default();
+        gx.init_tex_obj(&mut tex, 0x1000, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
+        gx.load_tex_obj(&tex, 0);
+
+        gx.begin(gx::TRIANGLES, 0, 3);
+        for &(x, y, s, t) in &[
+            (-0.5f32, -0.5f32, 0.0f32, 0.0f32),
+            (0.5, -0.5, 1.0, 0.0),
+            (0.0, 0.5, 0.5, 1.0),
+        ] {
+            gx.position_3f32(x, y, -1.0);
+            gx.normal_3f32(0.0, 0.0, 1.0);
+            gx.color_1u32(0xFFFF_FFFF);
+            gx.tex_coord_2f32(s, t);
+        }
+        gx.end();
+        gx.flush(&mut sink);
+
+        assert_eq!(
+            sink.draws, 1,
+            "expected one draw action, fifo staging may be incomplete"
+        );
+        assert_eq!(sink.verts, 3);
+        assert!(
+            sink.textures >= 1,
+            "expected the texobj to upload, got {} texture actions",
+            sink.textures
+        );
+    }
+}
