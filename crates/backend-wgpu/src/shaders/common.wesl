@@ -47,7 +47,9 @@ struct FrameUniforms {
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
     fog_type: u32,
-    _fog_pad: vec3<u32>,
+    _fog_pad0: u32,
+    _fog_pad1: u32,
+    _fog_pad2: u32,
     fog_range: vec4<f32>,
     fog_range_k: array<vec4<f32>, 3>,
 };

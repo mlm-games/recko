@@ -170,6 +170,8 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
         let renderer = renderer.lock().unwrap();
         renderer.efb_texture().clone()
     };
+    static PRESENT_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static PRESENT_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     static ASYNC_CAPTURE: std::sync::Mutex<backend_wgpu::capture::AsyncCapture> =
         std::sync::Mutex::new(backend_wgpu::capture::AsyncCapture::new());
     let mut ac = ASYNC_CAPTURE.lock().unwrap();
@@ -186,9 +188,18 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
                 std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), dst, need);
             }
             ac.begin(&device, &queue, &texture);
+            let n = PRESENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n > 0 && n % 300 == 0 {
+                let elapsed = PRESENT_T0.get().map(|t| t.elapsed()).unwrap_or_default();
+                eprintln!(
+                    "recko-gx: presents={n} fps={:.1}",
+                    n as f64 / elapsed.as_secs_f64().max(0.001)
+                );
+            }
             return 1;
         }
     }
+    let _ = PRESENT_T0.set(std::time::Instant::now());
     ac.begin(&device, &queue, &texture);
     0
 }
