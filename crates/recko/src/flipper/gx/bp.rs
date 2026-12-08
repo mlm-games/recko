@@ -165,15 +165,6 @@ impl GraphicsProcessor {
                 self.decode_fog_a();
                 self.fog_c = decode_fog_float(val);
                 self.frame_state_dirty = true;
-                static FOG_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = FOG_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 16 {
-                    eprintln!(
-                        "recko-gx: fog type={} a={} b={} c={} color={:?} fog0raw={:#x} fog1raw={:#x} fog2raw={:#x}",
-                        self.fog_type, self.fog_a, self.fog_b, self.fog_c, self.fog_color, self.fog0_raw, self.fog1_raw,
-                        self.fog2_raw
-                    );
-                }
             }
             BP_FOGCLR => {
                 self.fog_color = [
@@ -429,22 +420,6 @@ impl GraphicsProcessor {
                     false
                 }
             };
-
-        {
-            use std::collections::HashSet;
-            use std::sync::Mutex;
-            static SEEN: Mutex<Option<HashSet<(u32, u32, u32, u32, bool, bool, bool)>>> = Mutex::new(None);
-            let key = (ram_addr as u32, width, height, format as u32, preloaded, gpu_copy, changed);
-            let mut seen = SEEN.lock().unwrap();
-            if seen.get_or_insert_with(HashSet::new).insert(key) {
-                eprintln!(
-                    "recko-gx: snap slot={slot} addr={:#010x} {}x{} fmt={format:?} pre={preloaded} gpu_copy={gpu_copy} changed={changed} mips={mip_levels}",
-                    ram_addr,
-                    width,
-                    height
-                );
-            }
-        }
 
         if gpu_copy && format == draw::TextureFormat::CI8 {
             renderer.exec(GxAction::LoadEfbPalette {
