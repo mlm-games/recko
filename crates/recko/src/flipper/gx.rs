@@ -135,6 +135,11 @@ pub struct GraphicsProcessor {
         feature = "jit",
         any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
     ))]
+    pub jit_vtx_arrays_regs: [u32; 24],
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays_ok: bool,
     #[cfg(feature = "vtx-jit-validate")]
     pub jit_vtx_validator: jit::validate::VertexJitValidator,
@@ -311,6 +316,11 @@ impl GraphicsProcessor {
                 any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
             ))]
             jit_vtx_arrays_key: None,
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
+            jit_vtx_arrays_regs: [0; 24],
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
