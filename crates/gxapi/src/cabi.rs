@@ -139,6 +139,9 @@ fn ensure_backend(efb_scale: u32) {
     .expect("recko-gx: no adapter");
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("recko-gx: no device");
+    device.on_uncaptured_error(std::sync::Arc::new(|err: wgpu::Error| {
+        eprintln!("recko-gx: wgpu validation error (continuing): {err}");
+    }));
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale.max(1).min(4));
     renderer.lock().unwrap().set_efb_writeback_enabled(false);

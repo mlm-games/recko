@@ -42,7 +42,7 @@ pub struct GraphicsProcessor {
     pub bp_mask: u32,
     pub cp_regs: Vec<u32>,
     pub array_le_mask: u32,
-    pub efb_copy_hashes: rustc_hash::FxHashMap<u32, u64>,
+    pub efb_copy_hashes: rustc_hash::FxHashMap<(u32, u32), u64>,
     pub fog0_raw: u32,
     pub fog1_raw: u32,
     pub fog2_raw: u32,

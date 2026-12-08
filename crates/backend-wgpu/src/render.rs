@@ -477,9 +477,11 @@ impl GxRenderer {
         height: u32,
         copy_format: CopyFormat,
     ) -> (wgpu::Texture, wgpu::TextureView) {
-        if let Some(entry) = self.efb_copy_cache.remove(&dest_addr) {
-            self.return_to_pool(entry.texture, entry.view);
-        }
+        // Do not return the replaced texture to the pool: texture_cache
+        // and live bind groups may still reference it. Dropping our cache
+        // reference is enough; clones held elsewhere keep it alive until
+        // they are replaced through the normal LoadTexture path.
+        self.efb_copy_cache.remove(&dest_addr);
         self.bind_group_cache
             .retain(|key, _| !key.tex_keys.iter().any(|k| k.map(|t| t.ram_addr) == Some(dest_addr)));
 
@@ -1141,9 +1143,64 @@ impl GxRenderer {
             return 0x00FF_FFFF;
         }
 
-        self.read_efb_depth(device, queue, [x, y, 1, 1])
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0x00FF_FFFF)
+        self.poll_depth_snapshot(device);
+
+        let value = self
+            .depth_snap_data
+            .as_ref()
+            .and_then(|data| data.get(y as usize * crate::EFB_WIDTH as usize + x as usize).copied())
+            .unwrap_or(0x00FF_FFFF);
+
+        if self.depth_snap_staging.is_none() {
+            self.kick_depth_snapshot(device, queue);
+        }
+        value
+    }
+
+    fn poll_depth_snapshot(&mut self, device: &wgpu::Device) {
+        let Some((buffer, capacity, ready)) = &self.depth_snap_staging else {
+            return;
+        };
+        if !ready.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = device.poll(wgpu::PollType::Poll);
+            if !ready.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+        }
+        let (buffer, capacity, _) = self.depth_snap_staging.take().unwrap();
+        let stride = align_up(crate::EFB_WIDTH as u64 * 4, 256);
+        let size = stride * crate::EFB_HEIGHT as u64;
+        let data = (|| {
+            let mapped = buffer.slice(..size).get_mapped_range().ok()?;
+            let out: Vec<u32> = mapped
+                .chunks_exact(stride as usize)
+                .flat_map(|row| {
+                    row[..crate::EFB_WIDTH as usize * 4]
+                        .chunks_exact(4)
+                        .map(|p| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32)
+                })
+                .collect();
+            Some(out)
+        })();
+        buffer.unmap();
+        self.return_readback_staging(buffer, capacity);
+        if let Some(data) = data {
+            self.depth_snap_data = Some(data);
+        }
+    }
+
+    fn kick_depth_snapshot(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.flush_pending_draws(device, queue);
+        let rect = [0, 0, crate::EFB_WIDTH, crate::EFB_HEIGHT];
+        let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, [crate::EFB_WIDTH, crate::EFB_HEIGHT]);
+        let size = stride * crate::EFB_HEIGHT as u64;
+        let _ = self.submit_pending(queue);
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready_cb = ready.clone();
+        staging.slice(..size).map_async(wgpu::MapMode::Read, move |_| {
+            ready_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        self.depth_snap_staging = Some((staging, capacity, ready));
     }
 
     pub(crate) fn capture_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u32>> {
@@ -1152,6 +1209,9 @@ impl GxRenderer {
 
     fn read_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rect: [u32; 4]) -> Option<Vec<u32>> {
         let [_, _, width, height] = rect;
+        if width == 0 || height == 0 {
+            return None;
+        }
 
         self.flush_pending_draws(device, queue);
 

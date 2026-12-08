@@ -297,16 +297,41 @@ impl GxRenderer {
                     depth_or_array_layers: 1,
                 };
 
-                let keep_cached = self
-                    .efb_copy_cache
-                    .get(&tid.ram_addr)
-                    .is_some_and(|e| *mip_levels == 1 && e.matches(*fmt, *width, *height));
                 let reference_only = data.is_none();
+                let keep_cached = reference_only
+                    && self
+                        .efb_copy_cache
+                        .get(&tid.ram_addr)
+                        .is_some_and(|e| *mip_levels == 1 && e.matches(*fmt, *width, *height));
 
                 assert!(
                     !reference_only || keep_cached,
                     "pending EFB texture missing from renderer cache"
                 );
+
+                if reference_only {
+                    let entry = self.efb_copy_cache.get(&tid.ram_addr).unwrap();
+                    let (tex, view) = (entry.texture.clone(), entry.view.clone());
+                    if self.texture_cache.get(&tid).is_some_and(|cached| cached.texture == tex) {
+                        return;
+                    }
+                    self.bind_group_cache
+                        .retain(|key, _| !key.tex_keys.contains(&Some(tid)));
+                    let prior = self.texture_cache.insert(
+                        tid,
+                        CachedTexture {
+                            fmt: *fmt,
+                            native_w: *width,
+                            native_h: *height,
+                            texture: tex,
+                            view,
+                        },
+                    );
+                    if let Some(prior) = prior {
+                        self.return_load_texture_to_pool(prior.texture);
+                    }
+                    return;
+                }
 
                 if !reference_only
                     && self
@@ -931,6 +956,26 @@ impl GxRenderer {
                                 .map(|e| &e.view)
                         });
 
+                        {
+                            use std::collections::HashSet;
+                            use std::sync::Mutex;
+                            static SEEN: Mutex<Option<HashSet<(u32, u32, u8)>>> = Mutex::new(None);
+                            let outcome = if efb_match.is_some() {
+                                1u8
+                            } else if tex_entry.is_some() {
+                                0u8
+                            } else {
+                                2u8
+                            };
+                            let key = (tid.ram_addr, tid.variant, outcome);
+                            let mut seen = SEEN.lock().unwrap();
+                            if seen.get_or_insert_with(HashSet::new).insert(key) {
+                                eprintln!(
+                                    "recko-gx: bind slot={slot} addr={:#010x} variant={:#x} outcome={}",
+                                    tid.ram_addr, tid.variant, outcome
+                                );
+                            }
+                        }
                         if let Some(view) = efb_match.or_else(|| tex_entry.map(|cached| &cached.view)) {
                             tex_views[slot] = view;
                         } else {

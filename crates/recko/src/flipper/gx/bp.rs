@@ -165,6 +165,15 @@ impl GraphicsProcessor {
                 self.decode_fog_a();
                 self.fog_c = decode_fog_float(val);
                 self.frame_state_dirty = true;
+                static FOG_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = FOG_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 16 {
+                    eprintln!(
+                        "recko-gx: fog type={} a={} b={} c={} color={:?} fog0raw={:#x} fog1raw={:#x} fog2raw={:#x}",
+                        self.fog_type, self.fog_a, self.fog_b, self.fog_c, self.fog_color, self.fog0_raw, self.fog1_raw,
+                        self.fog2_raw
+                    );
+                }
             }
             BP_FOGCLR => {
                 self.fog_color = [
@@ -421,6 +430,22 @@ impl GraphicsProcessor {
                 }
             };
 
+        {
+            use std::collections::HashSet;
+            use std::sync::Mutex;
+            static SEEN: Mutex<Option<HashSet<(u32, u32, u32, u32, bool, bool, bool)>>> = Mutex::new(None);
+            let key = (ram_addr as u32, width, height, format as u32, preloaded, gpu_copy, changed);
+            let mut seen = SEEN.lock().unwrap();
+            if seen.get_or_insert_with(HashSet::new).insert(key) {
+                eprintln!(
+                    "recko-gx: snap slot={slot} addr={:#010x} {}x{} fmt={format:?} pre={preloaded} gpu_copy={gpu_copy} changed={changed} mips={mip_levels}",
+                    ram_addr,
+                    width,
+                    height
+                );
+            }
+        }
+
         if gpu_copy && format == draw::TextureFormat::CI8 {
             renderer.exec(GxAction::LoadEfbPalette {
                 id: cache_id,
@@ -509,10 +534,10 @@ impl GraphicsProcessor {
         // still holds exactly the bytes that were there at copy time. A
         // later texture reusing this address changes the content hash and
         // must fall back to a RAM decode.
-        let Some(&stored) = self.efb_copy_hashes.get(&addr) else {
+        let raw_size = texture::mip_data_size(width, height, format, mip_levels);
+        let Some(&stored) = self.efb_copy_hashes.get(&(addr, raw_size as u32)) else {
             return false;
         };
-        let raw_size = texture::mip_data_size(width, height, format, mip_levels);
         match ram.slice(addr as usize, raw_size) {
             Some(slice) => twox_hash::xxhash3_64::Hasher::oneshot(slice) == stored,
             None => false,
@@ -794,7 +819,7 @@ impl GraphicsProcessor {
                     let len = (row_count - 1) * dest_stride as usize + row_bytes;
                     if let Some(dest_slice) = ram.slice(dest_addr as usize, len) {
                         let h = twox_hash::xxhash3_64::Hasher::oneshot(dest_slice);
-                        self.efb_copy_hashes.insert(dest_addr, h);
+                        self.efb_copy_hashes.insert((dest_addr, len as u32), h);
                     }
                     self.pending_efb_writeback_ranges.push((dest_addr, len));
 
