@@ -218,8 +218,13 @@ fn drain_buf<const SYSTEM: SystemId>(
                             break;
                         }
                         let m: [f32; 16] = std::array::from_fn(|i| bef(pos + 3 + i * 4));
-                        let ty: u32 = if m[15] == 0.0 { 0 } else { 1 };
-                        let pm = [m[0], m[2], m[5], m[6], m[10], m[11]];
+                        let perspective = m[14] == -1.0;
+                        let ty: u32 = if perspective { 0 } else { 1 };
+                        let pm = if perspective {
+                            [m[0], m[2], m[5], m[6], m[10], m[11]]
+                        } else {
+                            [m[0], m[3], m[5], m[7], m[10], m[11]]
+                        };
                         for (i, f) in pm.iter().enumerate() {
                             gp.xf_mem[XF_PROJECTION_BASE + i] = f.to_bits();
                         }
@@ -248,6 +253,11 @@ fn drain_buf<const SYSTEM: SystemId>(
                         ]);
                         let phys = addr.wrapping_sub(ram_base) as u32;
                         gp.cp_regs[ARRAY_BASE_REG + idx] = phys & 0x3FFF_FFFF;
+                        if fifo[pos + 15] != 0 {
+                            gp.array_le_mask |= 1 << idx;
+                        } else {
+                            gp.array_le_mask &= !(1 << idx);
+                        }
                         pos += 16;
                     }
                     0x0020 | 0x0022 => {
@@ -292,6 +302,13 @@ fn drain_buf<const SYSTEM: SystemId>(
                             break;
                         }
                         let (left, top, wd, ht) = (be32(pos + 3), be32(pos + 7), be32(pos + 11), be32(pos + 15));
+                        {
+                            static SRC_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            let n = SRC_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if n < 12 {
+                                eprintln!("recko-gx: aurora COPY_SRC ({left},{top}) {wd}x{ht}");
+                            }
+                        }
                         gp.bp_regs[BP_PE_COPY_SRC] = left | (top << 10);
                         gp.bp_regs[BP_PE_COPY_DIMS] =
                             wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);
@@ -330,6 +347,13 @@ fn drain_buf<const SYSTEM: SystemId>(
                             fifo[pos + 10],
                         ]);
                         let phys = addr.wrapping_sub(ram_base) as u32;
+                        {
+                            static DEST_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            let n = DEST_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if n < 12 {
+                                eprintln!("recko-gx: aurora COPY_DEST addr={addr:#x} ram_base={ram_base:#x} phys={phys:#010x}");
+                            }
+                        }
                         gp.bp_regs[BP_PE_COPY_DST] = (phys >> 5) & 0xFF_FFFF;
                         pos += 11;
                     }

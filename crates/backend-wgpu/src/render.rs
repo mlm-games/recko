@@ -752,18 +752,29 @@ impl GxRenderer {
         let readback_height = if mipmap { (height / 2).max(1) } else { height };
 
         if depth_copy {
-            self.execute_depth_writeback(
-                device,
-                queue,
-                dest_addr,
-                src_x,
-                src_y,
-                width,
-                height,
-                mipmap,
-                stride,
-                copy_format_enum,
-            );
+            if self.efb_writeback_enabled {
+                self.execute_depth_writeback(
+                    device,
+                    queue,
+                    dest_addr,
+                    src_x,
+                    src_y,
+                    width,
+                    height,
+                    mipmap,
+                    stride,
+                    copy_format_enum,
+                );
+            } else {
+                Self::ensure_writeback_target(
+                    device,
+                    &mut self.efb_depth_writeback_target,
+                    readback_width,
+                    readback_height,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    "efb_depth_writeback_target",
+                );
+            }
 
             let mut encoder = self.take_or_create_encoder(device);
             let palette_source = self.snapshot_palette_source(
@@ -794,7 +805,9 @@ impl GxRenderer {
             return;
         }
 
-        self.discard_superseded_writebacks(dest_addr, readback_width, readback_height, copy_format_enum, stride);
+        if self.efb_writeback_enabled {
+            self.discard_superseded_writebacks(dest_addr, readback_width, readback_height, copy_format_enum, stride);
+        }
 
         let bytes_per_row = align_up(readback_width as u64 * 4, 256);
         let staging_size = bytes_per_row * readback_height as u64;
@@ -804,7 +817,7 @@ impl GxRenderer {
             "CopyEfbToTexture addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) fmt={copy_format_enum:?} mip={mipmap} stride={stride} depth={depth_copy}"
         );
 
-        if self.efb_scale > 1 || mipmap {
+        if self.efb_writeback_enabled && (self.efb_scale > 1 || mipmap) {
             if self.efb_color_readback_uniform_write_pending {
                 let _ = self.submit_pending(queue);
             }
@@ -836,7 +849,7 @@ impl GxRenderer {
         let mut encoder = self.take_or_create_encoder(device);
         encoder.push_debug_group(&group_label);
 
-        let (src_texture, src_origin) = if self.efb_scale == 1 && !mipmap {
+        let (src_texture, src_origin) = if !self.efb_writeback_enabled || (self.efb_scale == 1 && !mipmap) {
             (
                 &self.efb_texture,
                 wgpu::Origin3d {
@@ -892,10 +905,11 @@ impl GxRenderer {
             self.surface_format.remove_srgb_suffix(),
         );
 
-        encoder.copy_texture_to_buffer(
-            src,
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
+        if self.efb_writeback_enabled {
+            encoder.copy_texture_to_buffer(
+                src,
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row as u32),
@@ -906,12 +920,13 @@ impl GxRenderer {
                 width: readback_width,
                 height: readback_height,
                 depth_or_array_layers: 1,
-            },
-        );
+                },
+            );
+        }
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
-        if self.efb_scale > 1 || mipmap {
+        if self.efb_writeback_enabled && (self.efb_scale > 1 || mipmap) {
             self.efb_color_readback_uniform_write_pending = true;
         }
 
@@ -919,7 +934,8 @@ impl GxRenderer {
             self.surface_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
-        self.pending_writebacks.push(PendingWriteback {
+        if self.efb_writeback_enabled {
+            self.pending_writebacks.push(PendingWriteback {
             dest_addr,
             staging,
             staging_capacity,
@@ -931,7 +947,8 @@ impl GxRenderer {
             stride,
             swap_bgra,
             force_opaque: !alpha_supported,
-        });
+            });
+        }
 
         self.cache_efb_copy(
             device,
@@ -1263,6 +1280,10 @@ impl GxRenderer {
         }
     }
 
+    pub fn set_efb_writeback_enabled(&mut self, enabled: bool) {
+        self.efb_writeback_enabled = enabled;
+    }
+
     pub(crate) fn drain_pending_writebacks(
         &mut self,
         device: &wgpu::Device,
@@ -1270,6 +1291,10 @@ impl GxRenderer {
         ram: &mut recko::mmio::RamViewMut<'_>,
     ) {
         if self.pending_writebacks.is_empty() {
+            return;
+        }
+        if !self.efb_writeback_enabled {
+            self.pending_writebacks.clear();
             return;
         }
 

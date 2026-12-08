@@ -602,7 +602,6 @@ impl GraphicsProcessor {
 
         let dest_addr = EfbCopyDst::from_raw(self.bp_regs[BP_PE_COPY_DST]).addr();
         let dest_stride = EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
-
         let cmd = PeCopyCmd::from_raw(trigger);
         let copy_to_xfb = cmd.copy_to_xfb();
         let clear = cmd.clear();

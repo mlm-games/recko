@@ -100,6 +100,11 @@ struct VertexFormat {
     clr1_base: usize,
     clr1_stride: usize,
     clr1_data_size: usize,
+    pos_le: bool,
+    nrm_le: bool,
+    clr0_le: bool,
+    clr1_le: bool,
+    tex_le: [bool; 8],
 }
 
 impl GraphicsProcessor {
@@ -473,6 +478,11 @@ impl GraphicsProcessor {
             clr1_base: self.cp_regs[ARRAY_BASE_REG + ARRAY_CLR1] as usize,
             clr1_stride: self.cp_regs[ARRAY_STRIDE_REG + ARRAY_CLR1] as usize,
             clr1_data_size,
+            pos_le: self.array_le_mask & (1 << ARRAY_POS) != 0,
+            nrm_le: self.array_le_mask & (1 << ARRAY_NRM) != 0,
+            clr0_le: self.array_le_mask & (1 << ARRAY_CLR0) != 0,
+            clr1_le: self.array_le_mask & (1 << ARRAY_CLR1) != 0,
+            tex_le: std::array::from_fn(|i| self.array_le_mask & (1 << (ARRAY_TEX0 + i)) != 0),
         }
     }
 
@@ -481,9 +491,24 @@ impl GraphicsProcessor {
         // texcoords) to a slice in whichever bank holds it. If the address
         // falls outside both MEM1 and MEM2, fall back to a zero-filled
         // buffer.
-        fn fetch<'a>(view: &'a RamView<'_>, addr: usize, len: usize, scratch: &'a mut [u8]) -> &'a [u8] {
+        fn fetch<'a>(
+            view: &'a RamView<'_>,
+            addr: usize,
+            len: usize,
+            scratch: &'a mut [u8],
+            le: bool,
+            chunk: usize,
+        ) -> &'a [u8] {
             if let Some(s) = view.slice(addr, len) {
-                s
+                if le && chunk > 1 && len <= scratch.len() {
+                    scratch[..len].copy_from_slice(s);
+                    for c in scratch[..len].chunks_mut(chunk) {
+                        c.reverse();
+                    }
+                    &scratch[..len]
+                } else {
+                    s
+                }
             } else {
                 tracing::warn!(
                     addr = format!("{addr:#010X}"),
@@ -530,7 +555,10 @@ impl GraphicsProcessor {
         } else {
             let pos_index = read_index(cur, vf.pos_attr);
             let pos_addr = vf.pos_base + pos_index * vf.pos_stride;
-            decode_position(fetch(ram, pos_addr, vf.pos_data_size, &mut scratch), &vf.vat_a)
+            decode_position(
+                fetch(ram, pos_addr, vf.pos_data_size, &mut scratch, vf.pos_le, vf.vat_a.pos_fmt().size()),
+                &vf.vat_a,
+            )
         };
 
         // Read normal
@@ -545,7 +573,10 @@ impl GraphicsProcessor {
                 cur.set_position(cur.position() + (2 * idx_size) as u64);
             }
             let nrm_addr = vf.nrm_base_addr + nrm_index * vf.nrm_stride;
-            decode_normal(fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch), &vf.vat_a)
+            decode_normal(
+                fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
+                &vf.vat_a,
+            )
         } else {
             [0.0, 0.0, 1.0]
         };
@@ -561,7 +592,14 @@ impl GraphicsProcessor {
             let clr0_index = read_index(cur, vf.clr0_attr);
             let clr0_addr = vf.clr0_base + clr0_index * vf.clr0_stride;
             decode_color(
-                fetch(ram, clr0_addr, vf.clr0_data_size, &mut scratch),
+                fetch(
+                    ram,
+                    clr0_addr,
+                    vf.clr0_data_size,
+                    &mut scratch,
+                    vf.clr0_le,
+                    color_chunk_size(vf.vat_a.clr0_fmt()),
+                ),
                 vf.vat_a.clr0_fmt(),
             )
         };
@@ -577,7 +615,14 @@ impl GraphicsProcessor {
             let clr1_index = read_index(cur, vf.clr1_attr);
             let clr1_addr = vf.clr1_base + clr1_index * vf.clr1_stride;
             decode_color(
-                fetch(ram, clr1_addr, vf.clr1_data_size, &mut scratch),
+                fetch(
+                    ram,
+                    clr1_addr,
+                    vf.clr1_data_size,
+                    &mut scratch,
+                    vf.clr1_le,
+                    color_chunk_size(vf.vat_a.clr1_fmt()),
+                ),
                 vf.vat_a.clr1_fmt(),
             )
         };
@@ -603,7 +648,14 @@ impl GraphicsProcessor {
                 let tc_index = read_index(cur, tc_attr);
                 let tc_addr = vf.tex_bases[tc] + tc_index * vf.tex_strides[tc];
                 decode_texcoord(
-                    fetch(ram, tc_addr, tc_data_size, &mut scratch),
+                    fetch(
+                        ram,
+                        tc_addr,
+                        tc_data_size,
+                        &mut scratch,
+                        vf.tex_le[tc],
+                        vf.tex_fmts[tc].size(),
+                    ),
                     vf.tex_fmts[tc],
                     vf.tex_shifts[tc],
                     vf.tex_cnts[tc],
@@ -884,6 +936,14 @@ fn decode_components<const N: usize>(data: &[u8], num: usize, fmt: ComponentForm
     }
 
     result
+}
+
+fn color_chunk_size(fmt: regs::ColorFormat) -> usize {
+    match fmt {
+        regs::ColorFormat::Rgb565 | regs::ColorFormat::Rgba4 => 2,
+        regs::ColorFormat::Rgba6 => 3,
+        _ => 1,
+    }
 }
 
 fn decode_color(data: &[u8], fmt: regs::ColorFormat) -> [f32; 4] {

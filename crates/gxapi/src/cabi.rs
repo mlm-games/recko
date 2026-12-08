@@ -141,6 +141,7 @@ fn ensure_backend(efb_scale: u32) {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("recko-gx: no device");
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale.max(1).min(4));
+    renderer.lock().unwrap().set_efb_writeback_enabled(false);
     let _ = BACKEND.set(Mutex::new(Backend {
         device,
         queue,
@@ -157,7 +158,7 @@ fn ensure_backend(efb_scale: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *mut u32, out_h: *mut u32) -> i32 {
-    ensure_backend(2);
+    ensure_backend(1);
     let Some(backend) = BACKEND.get() else {
         return 0;
     };
@@ -178,11 +179,14 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
             );
         }
     }
-    let b = backend.lock().unwrap();
     let frame = {
-        let mut renderer = b.renderer.lock().unwrap();
-        renderer.debug_flush(&b.device, &b.queue);
-        backend_wgpu::capture::capture_texture(&b.device, &b.queue, renderer.efb_texture())
+        let (device, queue, renderer) = {
+            let b = backend.lock().unwrap();
+            (b.device.clone(), b.queue.clone(), b.renderer.clone())
+        };
+        let mut renderer = renderer.lock().unwrap();
+        renderer.debug_flush(&device, &queue);
+        backend_wgpu::capture::capture_texture(&device, &queue, renderer.efb_texture())
     };
     let Some(frame) = frame else {
         return 0;
@@ -212,7 +216,7 @@ fn with_sink<F: FnOnce(&mut Backend)>(f: F) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInit(_base: *mut c_void, size: u32) -> *mut c_void {
-    ensure_backend(2);
+    ensure_backend(1);
     FIFO_SIZE.store(size as usize, Ordering::Relaxed);
     static mut DUMMY: u8 = 0;
     std::ptr::addr_of_mut!(DUMMY) as *mut c_void
@@ -1084,8 +1088,8 @@ pub extern "C" fn GXEnd() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXBeginDisplayList(list: *mut c_void, _size: u32) {
-    gx().begin_display_list_to(list as usize);
+pub extern "C" fn GXBeginDisplayList(list: *mut c_void, size: u32) {
+    gx().begin_display_list_to(list as usize, size as usize);
 }
 
 #[unsafe(no_mangle)]
