@@ -194,6 +194,10 @@ fn drain_buf<const SYSTEM: SystemId>(
                             gp.cp_regs[super::constants::VATC_REG + vertex_format_index],
                             pos,
                         );
+                        let lo = pos.saturating_sub(24);
+                        let hi = (pos + 16).min(fifo.len());
+                        let ctx: Vec<String> = fifo[lo..hi].iter().map(|b| format!("{b:02x}")).collect();
+                        eprintln!("recko-gx: absurd context bytes[{lo}..{hi}] = {}", ctx.join(" "));
                     }
                 }
                 let total = 3 + vertex_data_len;
