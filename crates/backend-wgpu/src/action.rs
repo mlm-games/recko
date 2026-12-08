@@ -107,6 +107,10 @@ fn build_frame_uniform(
             Vec4::new(p.dx / efb_scale as f32, p.dy / efb_scale as f32, p.c, 1.0)
         }),
         texcoord_scales: pack_u32_slice_to_uvec4x4(&draw.texcoord_scales),
+        fog_color: Vec4::from(draw.fog_color),
+        fog_params: Vec4::new(draw.fog_a, draw.fog_b, draw.fog_c, 0.0),
+        fog_type: draw.fog_type,
+        _fog_pad: [0; 3],
     }
 }
 
