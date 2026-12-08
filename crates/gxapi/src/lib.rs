@@ -14,6 +14,8 @@ use recko::system::GC;
 
 pub mod cabi;
 
+pub use cabi::{recko_gx_copy_efb_to_texture, recko_gx_efb_texture, recko_gx_set_external_device};
+
 pub mod gx {
     pub const PERSPECTIVE: u32 = 0;
     pub const ORTHOGRAPHIC: u32 = 1;

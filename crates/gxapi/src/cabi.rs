@@ -110,6 +110,69 @@ pub extern "C" fn recko_gx_set_mem1_provider(provider: Mem1Provider) {
     let _ = MEM1_PROVIDER.set(provider);
 }
 
+static EXTERNAL_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
+
+/// Hand recko a device/queue created by the host process instead of
+/// creating its own. When the host shares its device, the EFB texture
+/// returned by [`recko_gx_efb_texture`] can be sampled or copied
+/// GPU-side with no CPU readback. Must be called before first draw.
+pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
+    let _ = EXTERNAL_DEVICE.set((device, queue));
+}
+
+/// The renderer's EFB color texture, for hosts sharing the device via
+/// [`recko_gx_set_external_device`]. Dimensions are the scaled EFB size.
+pub fn recko_gx_efb_texture() -> Option<(wgpu::Texture, u32, u32)> {
+    let backend = BACKEND.get()?;
+    let b = backend.lock().unwrap();
+    let renderer = b.renderer.lock().unwrap();
+    let texture = renderer.efb_texture().clone();
+    let size = texture.size();
+    Some((texture, size.width, size.height))
+}
+
+/// GPU-side copy of the EFB color texture into `dst` (same device).
+/// Copies the overlapping region at the origin; no CPU readback.
+pub fn recko_gx_copy_efb_to_texture(dst: &wgpu::Texture) {
+    let Some(backend) = BACKEND.get() else {
+        return;
+    };
+    let (device, queue, src) = {
+        let b = backend.lock().unwrap();
+        let renderer = b.renderer.lock().unwrap();
+        (b.device.clone(), b.queue.clone(), renderer.efb_texture().clone())
+    };
+    let src_size = src.size();
+    let dst_size = dst.size();
+    let extent = wgpu::Extent3d {
+        width: src_size.width.min(dst_size.width),
+        height: src_size.height.min(dst_size.height),
+        depth_or_array_layers: 1,
+    };
+    if extent.width == 0 || extent.height == 0 {
+        return;
+    }
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("recko-gx present copy"),
+    });
+    encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &src,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: dst,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        extent,
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+}
+
 fn ensure_backend(efb_scale: u32) {
     if BACKEND_READY.load(Ordering::Relaxed) {
         return;
@@ -129,16 +192,21 @@ fn ensure_backend(efb_scale: u32) {
         BACKEND_READY.store(true, Ordering::Relaxed);
         return;
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .expect("recko-gx: no adapter");
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("recko-gx: no device");
+    let (device, queue) = match EXTERNAL_DEVICE.get() {
+        Some((device, queue)) => (device.clone(), queue.clone()),
+        None => {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+            .expect("recko-gx: no adapter");
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("recko-gx: no device")
+        }
+    };
     device.on_uncaptured_error(std::sync::Arc::new(|err: wgpu::Error| {
         eprintln!("recko-gx: wgpu validation error (continuing): {err}");
     }));
