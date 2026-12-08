@@ -172,6 +172,243 @@ fn drain_buf<const SYSTEM: SystemId>(
                 let _ = self::drain_buf::<SYSTEM>(gp, mmio, renderer, &dl_buf, false);
                 gp.dl_scratch = dl_buf;
             }
+            GX_AURORA_CMD => {
+                if remaining < 3 {
+                    break;
+                }
+                let sub = u16::from_be_bytes([fifo[pos + 1], fifo[pos + 2]]);
+                let be32 = |o: usize| u32::from_be_bytes([fifo[o], fifo[o + 1], fifo[o + 2], fifo[o + 3]]);
+                let bef = |o: usize| f32::from_bits(be32(o));
+                let ram_base = mmio.ram_view().mem1.as_ptr() as u64;
+                match sub {
+                    0x0001 => {
+                        if remaining < 27 {
+                            break;
+                        }
+                        let v: [f32; 6] = std::array::from_fn(|i| bef(pos + 3 + i * 4));
+                        let xf = [
+                            v[2] / 2.0,
+                            -v[3] / 2.0,
+                            (v[5] - v[4]) * 1.6777215e7,
+                            342.0 + v[0] + v[2] / 2.0,
+                            342.0 + v[1] + v[3] / 2.0,
+                            v[5] * 1.6777215e7,
+                        ];
+                        for (i, f) in xf.iter().enumerate() {
+                            gp.xf_mem[XF_VIEWPORT_BASE + i] = f.to_bits();
+                        }
+                        gp.rebuild_viewport();
+                        renderer.exec(crate::host::GxAction::SetViewport(gp.cur_viewport));
+                        pos += 27;
+                    }
+                    0x0002 => {
+                        if remaining < 19 {
+                            break;
+                        }
+                        let (left, top, wd, ht) = (be32(pos + 3), be32(pos + 7), be32(pos + 11), be32(pos + 15));
+                        gp.bp_regs[BP_SU_SCIS_TL] = (top + 342) | ((left + 342) << 12);
+                        gp.bp_regs[BP_SU_SCIS_BR] =
+                            (top + ht.saturating_sub(1) + 342) | ((left + wd.saturating_sub(1) + 342) << 12);
+                        gp.recompute_scissor();
+                        renderer.exec(crate::host::GxAction::SetScissor(gp.cur_scissor));
+                        pos += 19;
+                    }
+                    0x0003 => {
+                        if remaining < 67 {
+                            break;
+                        }
+                        let m: [f32; 16] = std::array::from_fn(|i| bef(pos + 3 + i * 4));
+                        let ty: u32 = if m[15] == 0.0 { 0 } else { 1 };
+                        let pm = [m[0], m[2], m[5], m[6], m[10], m[11]];
+                        for (i, f) in pm.iter().enumerate() {
+                            gp.xf_mem[XF_PROJECTION_BASE + i] = f.to_bits();
+                        }
+                        gp.xf_mem[XF_PROJECTION_END] = ty;
+                        gp.rebuild_projection();
+                        renderer.exec(crate::host::GxAction::SetProjection {
+                            matrix: gp.projection.0,
+                            is_perspective: ty == 0,
+                        });
+                        pos += 67;
+                    }
+                    0x0010..=0x001F => {
+                        if remaining < 16 {
+                            break;
+                        }
+                        let idx = (sub & 0xF) as usize;
+                        let addr = u64::from_be_bytes([
+                            fifo[pos + 3],
+                            fifo[pos + 4],
+                            fifo[pos + 5],
+                            fifo[pos + 6],
+                            fifo[pos + 7],
+                            fifo[pos + 8],
+                            fifo[pos + 9],
+                            fifo[pos + 10],
+                        ]);
+                        let phys = addr.wrapping_sub(ram_base) as u32;
+                        gp.cp_regs[ARRAY_BASE_REG + idx] = phys & 0x3FFF_FFFF;
+                        pos += 16;
+                    }
+                    0x0020 | 0x0022 => {
+                        if remaining < 5 {
+                            break;
+                        }
+                        let len = u16::from_be_bytes([fifo[pos + 3], fifo[pos + 4]]) as usize;
+                        if remaining < 5 + len {
+                            break;
+                        }
+                        pos += 5 + len;
+                    }
+                    0x0021 => {
+                        pos += 3;
+                    }
+                    0x0030 => {
+                        if remaining < 37 {
+                            break;
+                        }
+                        pos += 37;
+                    }
+                    0x0031 => {
+                        if remaining < 26 {
+                            break;
+                        }
+                        pos += 26;
+                    }
+                    0x0032 | 0x0033 => {
+                        if remaining < 7 {
+                            break;
+                        }
+                        pos += 7;
+                    }
+                    0x0034 => {
+                        if remaining < 11 {
+                            break;
+                        }
+                        pos += 11;
+                    }
+                    0x0035 => {
+                        if remaining < 19 {
+                            break;
+                        }
+                        let (left, top, wd, ht) = (be32(pos + 3), be32(pos + 7), be32(pos + 11), be32(pos + 15));
+                        gp.bp_regs[BP_PE_COPY_SRC] = left | (top << 10);
+                        gp.bp_regs[BP_PE_COPY_DIMS] =
+                            wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);
+                        pos += 19;
+                    }
+                    0x0036 => {
+                        if remaining < 16 {
+                            break;
+                        }
+                        let (wd, ht, fmt) = (be32(pos + 3), be32(pos + 7), be32(pos + 11));
+                        gp.bp_regs[BP_PE_COPY_DIMS] =
+                            wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);
+                        let row = match fmt & 0xF {
+                            6 => wd * 4,
+                            4 | 5 => wd * 2,
+                            0 | 8 => (wd + 1) / 2,
+                            0xE => ((wd + 3) / 4) * 8,
+                            _ => wd,
+                        };
+                        let stride = row.div_ceil(32) * 32;
+                        gp.bp_regs[BP_PE_COPY_DST_STRIDE] = stride >> 5;
+                        pos += 16;
+                    }
+                    0x0037 => {
+                        if remaining < 11 {
+                            break;
+                        }
+                        let addr = u64::from_be_bytes([
+                            fifo[pos + 3],
+                            fifo[pos + 4],
+                            fifo[pos + 5],
+                            fifo[pos + 6],
+                            fifo[pos + 7],
+                            fifo[pos + 8],
+                            fifo[pos + 9],
+                            fifo[pos + 10],
+                        ]);
+                        let phys = addr.wrapping_sub(ram_base) as u32;
+                        gp.bp_regs[BP_PE_COPY_DST] = (phys >> 5) & 0xFF_FFFF;
+                        pos += 11;
+                    }
+                    0x0038 => {
+                        pos += 3;
+                    }
+                    0x0039 => {
+                        if remaining < 11 {
+                            break;
+                        }
+                        pos += 11;
+                    }
+                    0x003A => {
+                        pos += 3;
+                    }
+                    0x0040 => {
+                        if remaining < 8 {
+                            break;
+                        }
+                        let draw_cmd = fifo[pos + 3];
+                        let byte_len = be32(pos + 4) as usize;
+                        if remaining < 8 + byte_len {
+                            break;
+                        }
+                        let fmt = (draw_cmd & 0b111) as usize;
+                        let stride = gp.vertex_stride(fmt);
+                        if stride > 0 && byte_len % stride == 0 {
+                            let entry = [super::vertex::DrawBatchEntry {
+                                cmd: draw_cmd,
+                                vertex_count: byte_len / stride,
+                            }];
+                            let data = &fifo[pos + 8..pos + 8 + byte_len];
+                            gp.create_draw_batch(mmio, renderer, data, &entry);
+                        }
+                        pos += 8 + byte_len;
+                    }
+                    0x0041 => {
+                        if remaining < 10 {
+                            break;
+                        }
+                        let draw_cmd = fifo[pos + 3];
+                        let vtx_count = u16::from_be_bytes([fifo[pos + 4], fifo[pos + 5]]) as usize;
+                        let index_count = be32(pos + 6) as usize;
+                        let fmt = (draw_cmd & 0b111) as usize;
+                        let stride = gp.vertex_stride(fmt);
+                        let total = 10 + index_count * 2 + vtx_count * stride;
+                        if remaining < total {
+                            break;
+                        }
+                        if stride > 0 {
+                            let verts = &fifo[pos + 10 + index_count * 2..pos + total];
+                            let idx_base = pos + 10;
+                            let mut expanded = Vec::with_capacity(index_count * stride);
+                            for i in 0..index_count {
+                                let vi = u16::from_le_bytes([fifo[idx_base + i * 2], fifo[idx_base + i * 2 + 1]]) as usize;
+                                if vi < vtx_count {
+                                    expanded.extend_from_slice(&verts[vi * stride..(vi + 1) * stride]);
+                                } else {
+                                    expanded.extend_from_slice(&verts[..stride]);
+                                }
+                            }
+                            let entry = [super::vertex::DrawBatchEntry {
+                                cmd: draw_cmd,
+                                vertex_count: index_count,
+                            }];
+                            gp.create_draw_batch(mmio, renderer, &expanded, &entry);
+                        }
+                        pos += total;
+                    }
+                    _ => {
+                        static AURORA_UNKNOWN_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                        let n = AURORA_UNKNOWN_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n < 8 {
+                            eprintln!("recko-gx: unknown GX_AURORA subcommand {sub:#06x} at fifo pos {pos}");
+                        }
+                        return pos;
+                    }
+                }
+            }
             DRAW_COMMANDS_START..=DRAW_COMMANDS_END => {
                 if remaining < 3 {
                     break;
@@ -268,8 +505,12 @@ fn drain_buf<const SYSTEM: SystemId>(
                 }
             }
             _ => {
-                tracing::error!(cmd = cmd, "unknown FIFO command");
-                pos += 1;
+                static UNKNOWN_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = UNKNOWN_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 8 {
+                    eprintln!("recko-gx: unknown FIFO command {cmd:#04x} at fifo pos {pos}");
+                }
+                break;
             }
         }
 

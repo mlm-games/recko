@@ -762,7 +762,7 @@ impl GraphicsProcessor {
         }
     }
 
-    fn recompute_scissor(&mut self) {
+    pub(crate) fn recompute_scissor(&mut self) {
         let tl = SuScisRect::from_raw(self.bp_regs[BP_SU_SCIS_TL]);
         let br = SuScisRect::from_raw(self.bp_regs[BP_SU_SCIS_BR]);
 
