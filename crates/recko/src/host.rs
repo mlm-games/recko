@@ -239,6 +239,11 @@ pub struct DrawState {
     pub ztex_bias: u32,
     pub ztex_type: u8,
     pub ztex_op: u8,
+    pub fog_color: [f32; 4],
+    pub fog_a: f32,
+    pub fog_b: f32,
+    pub fog_c: f32,
+    pub fog_type: u32,
 }
 
 /// Per-vertex data after decode, ready for the renderer. Field order

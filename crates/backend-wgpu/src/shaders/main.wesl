@@ -311,10 +311,29 @@ fn run_tev(in: VsOut) -> TevResult {
     @if(TEV_STAGE_15_ENABLED) { run_stage(14u, shader_state(gx_tev_order_14, dynamic_tev_order(14u)), shader_state(gx_tev_color_env_14, dynamic_tev_color_env(14u)), shader_state(gx_tev_alpha_env_14, dynamic_tev_alpha_env(14u)), shader_state(gx_tev_indirect_14, dynamic_tev_indirect(14u)), in, color0, presampled, &state); }
     @if(TEV_STAGE_16_ENABLED) { run_stage(15u, shader_state(gx_tev_order_15, dynamic_tev_order(15u)), shader_state(gx_tev_color_env_15, dynamic_tev_color_env(15u)), shader_state(gx_tev_alpha_env_15, dynamic_tev_alpha_env(15u)), shader_state(gx_tev_indirect_15, dynamic_tev_indirect(15u)), in, color0, presampled, &state); }
 
-    let color = vec4<f32>(
+    var color = vec4<f32>(
         tev_wrap_rgb(state.regs[state.last_color_dest].rgb),
         tev_wrap_alpha(state.regs[state.last_alpha_dest].a),
     );
+
+    if (frame.fog_type != 0u) {
+        let fog_depth = 1.0 - in.clip_pos.z;
+        let fog_base = select(
+            frame.fog_params.x / (frame.fog_params.y - fog_depth),
+            frame.fog_params.x * fog_depth,
+            (frame.fog_type & 8u) != 0u,
+        );
+        let fog_f = clamp(fog_base - frame.fog_params.z, 0.0, 1.0);
+        var fog_z = fog_f;
+        switch (frame.fog_type & 7u) {
+            case 4u: { fog_z = 1.0 - exp2(-8.0 * fog_f); }
+            case 5u: { fog_z = 1.0 - exp2(-8.0 * fog_f * fog_f); }
+            case 6u: { fog_z = exp2(-8.0 * (1.0 - fog_f)); }
+            case 7u: { let ff = 1.0 - fog_f; fog_z = exp2(-8.0 * ff * ff); }
+            default: { fog_z = fog_f; }
+        }
+        color = vec4<f32>(mix(color.rgb, frame.fog_color.rgb, clamp(fog_z, 0.0, 1.0)), color.a);
+    }
 
     @if(ALPHA_TEST_ENABLED) {
         let c0 = alpha_compare(color.a, frame.alpha_ref0, shader_state(gx_alpha_comp_0, frame.alpha_comp0));

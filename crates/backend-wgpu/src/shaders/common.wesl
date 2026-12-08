@@ -44,6 +44,10 @@ struct FrameUniforms {
     dst_alpha: u32,
     zfreeze_plane: vec4<f32>,
     texcoord_scales: array<vec4<u32>, 4>,
+    fog_color: vec4<f32>,
+    fog_params: vec4<f32>,
+    fog_type: u32,
+    _fog_pad: vec3<u32>,
 };
 
 struct DrawUniforms {

@@ -6,6 +6,23 @@ use crate::host::{GxAction, RenderSink, TextureKey, TextureLod};
 use crate::mmio::{Mmio, RamView, RamViewMut};
 
 impl GraphicsProcessor {
+    fn decode_fog_a(&mut self) {
+        let encoded = decode_fog_float(self.fog0_raw);
+        if self.fog_type & 0x08 != 0 {
+            self.fog_a = encoded;
+        } else {
+            let b_s = (self.fog2_raw & 0x1F) as i32;
+            self.fog_a = encoded * (2.0f32).powi(b_s);
+        }
+    }
+
+    fn decode_fog_b(&mut self) {
+        let b_s = (self.fog2_raw & 0x1F) as i32;
+        let b_mant = (self.fog1_raw & 0xFF_FFFF) as f32 / 8388638.0;
+        self.fog_b = b_mant * (2.0f32).powi(b_s - 1);
+    }
+
+
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub fn load_bp(&mut self, renderer: &mut dyn RenderSink, ram: &mut RamViewMut<'_>, data: &[u8]) {
         let idx = data[0] as usize;
@@ -114,6 +131,37 @@ impl GraphicsProcessor {
             BP_PE_ZCOMPARE => {
                 self.cur_pe_control = PeControl::from_raw(val);
                 // early_ztest feeds DrawData::ztex_op
+                self.frame_state_dirty = true;
+            }
+            BP_FOG0 => {
+                self.fog0_raw = val;
+                self.decode_fog_a();
+                self.frame_state_dirty = true;
+            }
+            BP_FOG1 => {
+                self.fog1_raw = val;
+                self.decode_fog_b();
+                self.frame_state_dirty = true;
+            }
+            BP_FOG2 => {
+                self.fog2_raw = val;
+                self.decode_fog_a();
+                self.decode_fog_b();
+                self.frame_state_dirty = true;
+            }
+            BP_FOG3 => {
+                self.fog_type = (val >> 21) & 0x7 | ((val >> 20) & 0x1) << 3;
+                self.decode_fog_a();
+                self.fog_c = decode_fog_float(val);
+                self.frame_state_dirty = true;
+            }
+            BP_FOGCLR => {
+                self.fog_color = [
+                    ((val >> 16) & 0xFF) as f32 / 255.0,
+                    ((val >> 8) & 0xFF) as f32 / 255.0,
+                    (val & 0xFF) as f32 / 255.0,
+                    1.0,
+                ];
                 self.frame_state_dirty = true;
             }
             BP_PE_ALPHA_COMPARE => {
@@ -869,6 +917,10 @@ fn texture_cache_id(
 /// the texture (caller has already mapped MEM1/MEM2). The hash is keyed by
 /// `cache_id` so paletted textures bound with multiple TLUTs are tracked
 /// independently.
+fn decode_fog_float(value: u32) -> f32 {
+    f32::from_bits(((value >> 19) & 0x1) << 31 | ((value >> 11) & 0xFF) << 23 | (value & 0x7FF) << 12)
+}
+
 fn texture_data_changed(
     hashes: &mut rustc_hash::FxHashMap<TextureKey, texture::TextureHash>,
     tex: &[u8],

@@ -1022,7 +1022,7 @@ impl Gx {
     }
 
     pub fn set_z_comp_loc(&mut self, before_tex: bool) {
-        self.bp_field(0x44, 6, 1, before_tex as u32);
+        self.bp_field(0x43, 6, 1, before_tex as u32);
     }
 
     pub fn set_pixel_fmt(&mut self, pix_fmt: u32, z_fmt: u32) {
@@ -1034,10 +1034,10 @@ impl Gx {
             gx::PF_Y8 | gx::PF_U8 | gx::PF_V8 => 4,
             _ => 5,
         };
-        let reg = &mut self.bp[0x44];
+        let reg = &mut self.bp[0x43];
         setf(reg, 0, 3, hw);
         setf(reg, 3, 3, z_fmt);
-        self.bp(0x44);
+        self.bp(0x43);
         setf(&mut self.bp[0x00], 9, 1, (pix_fmt == gx::PF_RGB565_Z16) as u32);
         self.write_gen_mode();
         if hw == 4 {
@@ -1563,7 +1563,7 @@ impl Gx {
         edge_lod: bool,
         max_aniso: u32,
     ) {
-        let bias = (lod_bias.clamp(-4.0, 3.99) * 32.0) as u8;
+        let bias = ((lod_bias.clamp(-4.0, 3.99) * 32.0) as i32) as u8;
         setf(&mut obj.mode0, 9, 8, bias as u32);
         setf(&mut obj.mode0, 4, 1, (mag_filt == gx::LINEAR) as u32);
         setf(&mut obj.mode0, 5, 3, FILT_CONV[(min_filt.min(5)) as usize]);
@@ -1603,7 +1603,7 @@ impl Gx {
     }
 
     pub fn init_tex_obj_lod_bias(&mut self, obj: &mut TexObj, lod_bias: f32) {
-        setf(&mut obj.mode0, 9, 8, ((lod_bias.clamp(-4.0, 3.99) * 32.0) as u8) as u32);
+        setf(&mut obj.mode0, 9, 8, (((lod_bias.clamp(-4.0, 3.99) * 32.0) as i32) as u8) as u32);
     }
 
     pub fn init_tex_obj_bias_clamp(&mut self, obj: &mut TexObj, bias_clamp: bool) {
