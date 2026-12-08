@@ -407,6 +407,7 @@ pub struct GxRenderer {
     pub(crate) upload_belt: wgpu::util::StagingBelt,
     pub(crate) efb_readback_staging_pool: FxHashMap<u64, Vec<wgpu::Buffer>>,
     pub(crate) pending_writebacks: Vec<PendingWriteback>,
+    pub(crate) efb_writeback_enabled: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1064,6 +1065,7 @@ impl GxRenderer {
 
             efb_readback_staging_pool: FxHashMap::default(),
             pending_writebacks: Vec::new(),
+            efb_writeback_enabled: true,
 
             efb_depth_writeback_target: None,
             efb_color_readback_target: None,

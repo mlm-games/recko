@@ -365,12 +365,6 @@ pub struct TlutObj {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct LightObj {
-    pub px: f32,
-    pub py: f32,
-    pub pz: f32,
-    pub nx: f32,
-    pub ny: f32,
-    pub nz: f32,
     pub color: [u8; 4],
     pub a0: f32,
     pub a1: f32,
@@ -378,6 +372,12 @@ pub struct LightObj {
     pub k0: f32,
     pub k1: f32,
     pub k2: f32,
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
 }
 
 impl Default for LightObj {
@@ -418,12 +418,13 @@ pub struct Gx {
     nrm_type: u32,
     vat: [[u32; 3]; 8],
     copy_src: (u16, u16, u16, u16),
-    copy_dst: (u16, u16, u32),
+    copy_dst: (u16, u16, u32, bool),
     begin_auto: Option<(usize, u8)>,
     draw_done_cb: Option<fn()>,
     draw_sync_cb: Option<fn(u16)>,
     capture: Option<Vec<u8>>,
     capture_ptr: usize,
+    capture_capacity: usize,
     cp_shadow: [u32; 256],
 }
 
@@ -447,12 +448,13 @@ impl Gx {
             nrm_type: 0,
             vat: [[0; 3]; 8],
             copy_src: (0, 0, 0, 0),
-            copy_dst: (0, 0, 0),
+            copy_dst: (0, 0, 0, false),
             begin_auto: None,
             draw_done_cb: None,
             draw_sync_cb: None,
             capture: None,
             capture_ptr: 0,
+            capture_capacity: 0,
             cp_shadow: [0; 256],
         }
     }
@@ -523,25 +525,40 @@ impl Gx {
 
     pub fn begin_display_list(&mut self) {
         self.capture_ptr = 0;
+        self.capture_capacity = 0;
         self.capture = Some(Vec::new());
     }
 
-    pub fn begin_display_list_to(&mut self, ptr: usize) {
+    pub fn begin_display_list_to(&mut self, ptr: usize, capacity: usize) {
         self.capture_ptr = ptr;
+        self.capture_capacity = capacity;
         self.capture = Some(Vec::new());
     }
 
     pub fn end_display_list(&mut self) -> Vec<u8> {
         let bytes = self.capture.take().unwrap_or_default();
         if self.capture_ptr != 0 {
+            let mut n = bytes.len();
+            if self.capture_capacity > 0 && n > self.capture_capacity {
+                static DL_OVERFLOW_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let k = DL_OVERFLOW_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k < 12 {
+                    eprintln!(
+                        "recko-gx: DL OVERFLOW captured={} capacity={} ptr={:#x}",
+                        n, self.capture_capacity, self.capture_ptr
+                    );
+                }
+                n = self.capture_capacity;
+            }
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
                     self.capture_ptr as *mut u8,
-                    bytes.len(),
+                    n,
                 );
             }
             self.capture_ptr = 0;
+            self.capture_capacity = 0;
         }
         bytes
     }
@@ -1731,16 +1748,17 @@ impl Gx {
         self.copy_src = (left, top, wd, ht);
     }
 
-    pub fn set_tex_copy_dst(&mut self, wd: u16, ht: u16, fmt: u32, _mipmap: bool) {
-        self.copy_dst = (wd, ht, fmt);
+    pub fn set_tex_copy_dst(&mut self, wd: u16, ht: u16, fmt: u32, mipmap: bool) {
+        self.copy_dst = (wd, ht, fmt, mipmap);
     }
 
     pub fn set_copy_clamp(&mut self, _clamp: u32) {}
 
     pub fn copy_tex(&mut self, dest: u32, clear: bool) {
         let (left, top, wd, ht) = self.copy_src;
-        let (dwd, dht, fmt) = self.copy_dst;
-        let stride = Self::get_tex_buffer_size(dwd.max(wd), 1, fmt, false, 0) / 1;
+        let (dwd, _dht, fmt, mipmap) = self.copy_dst;
+        let pitch_w = if mipmap { dwd.min(wd / 2) } else { dwd.max(wd) };
+        let stride = Self::get_tex_buffer_size(pitch_w, 1, fmt, false, 0);
         self.bp_write_reg(0x49, left as u32 | ((top as u32) << 10));
         self.bp_write_reg(
             0x4A,
@@ -1752,8 +1770,8 @@ impl Gx {
         let mut cmd = 0u32;
         setf(&mut cmd, 4, 3, fmt & 7);
         setf(&mut cmd, 3, 1, (fmt >> 3) & 1);
+        setf(&mut cmd, 9, 1, mipmap as u32);
         setf(&mut cmd, 11, 1, clear as u32);
-        let _ = dht;
         self.bp_write_reg(0x52, cmd);
     }
 
@@ -2253,7 +2271,7 @@ mod tests {
     fn display_list_capture_writes_back() {
         let mut gx = Gx::new();
         let mut buf = vec![0u8; 64];
-        gx.begin_display_list_to(buf.as_mut_ptr() as usize);
+        gx.begin_display_list_to(buf.as_mut_ptr() as usize, buf.len());
         gx.begin(gx::TRIANGLES, 0, 3);
         gx.position_3f32(0.0, 0.0, -1.0);
         gx.end();
