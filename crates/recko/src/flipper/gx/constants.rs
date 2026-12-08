@@ -2,6 +2,7 @@ pub const NOP_CMD: u8 = 0x00;
 pub const CP_CMD: u8 = 0x08;
 pub const XF_CMD: u8 = 0x10;
 pub const CALL_DL_CMD: u8 = 0x40;
+pub const GX_AURORA_CMD: u8 = 0x50;
 pub const INV_VTX_CACHE_CMD: u8 = 0x48;
 pub const LOAD_INDX_A_CMD: u8 = 0x20;
 pub const LOAD_INDX_B_CMD: u8 = 0x28;
