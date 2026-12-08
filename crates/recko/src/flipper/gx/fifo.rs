@@ -415,6 +415,8 @@ fn drain_buf<const SYSTEM: SystemId>(
                                     expanded.extend_from_slice(&verts[..stride]);
                                 }
                             }
+                            #[cfg(feature = "jit")]
+                            expanded.reserve(crate::flipper::gx::jit::VEC_OVERREAD_BYTES);
                             let entry = [super::vertex::DrawBatchEntry {
                                 cmd: draw_cmd,
                                 vertex_count: index_count,

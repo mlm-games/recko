@@ -119,6 +119,7 @@ pub struct GraphicsProcessor {
     pub jit_vtx_arrays: jit::ResolvedArrays,
     #[cfg(feature = "jit")]
     pub jit_vtx_arrays_key: Option<jit::VtxKey>,
+    pub jit_vtx_arrays_regs: [u32; 24],
     #[cfg(feature = "jit")]
     pub jit_vtx_arrays_ok: bool,
     #[cfg(feature = "vtx-jit-validate")]
@@ -266,6 +267,7 @@ impl GraphicsProcessor {
             jit_vtx_arrays: jit::ResolvedArrays::default(),
             #[cfg(feature = "jit")]
             jit_vtx_arrays_key: None,
+            jit_vtx_arrays_regs: [0; 24],
             #[cfg(feature = "jit")]
             jit_vtx_arrays_ok: false,
             #[cfg(feature = "vtx-jit-validate")]

@@ -162,23 +162,6 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
     let Some(backend) = BACKEND.get() else {
         return 0;
     };
-    {
-        let mut g = gx();
-        let mut b = backend.lock().unwrap();
-        let (d0, v0) = (b.sink.draws, b.sink.verts);
-        g.flush(&mut b.sink);
-        static READBACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = READBACKS.fetch_add(1, Ordering::Relaxed);
-        if n < 5 || n % 600 == 0 || std::env::var_os("RECKO_GX_DEBUG").is_some() {
-            eprintln!(
-                "recko-gx: readback flush draws +{} verts +{} (total {} draws, {} verts)",
-                b.sink.draws - d0,
-                b.sink.verts - v0,
-                b.sink.draws,
-                b.sink.verts
-            );
-        }
-    }
     let frame = {
         let (device, queue, renderer) = {
             let b = backend.lock().unwrap();

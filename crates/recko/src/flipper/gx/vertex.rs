@@ -1006,12 +1006,16 @@ fn dispatch_decode<const SYSTEM: SystemId>(
     if gp.execution_mode == ExecutionMode::Jit {
         let vat_index = (cmd & 0b111) as usize;
         let key = jit::VtxKey::from_cp_regs(&gp.cp_regs, vat_index, gp.array_le_mask & 0xFFF);
-        let arrays_ok = if gp.jit_vtx_arrays_key == Some(key) {
+        let mut arrays_regs = [0u32; 24];
+        arrays_regs[..12].copy_from_slice(&gp.cp_regs[ARRAY_BASE_REG..ARRAY_BASE_REG + 12]);
+        arrays_regs[12..].copy_from_slice(&gp.cp_regs[ARRAY_STRIDE_REG..ARRAY_STRIDE_REG + 12]);
+        let arrays_ok = if gp.jit_vtx_arrays_key == Some(key) && gp.jit_vtx_arrays_regs == arrays_regs {
             gp.jit_vtx_arrays_ok
         } else {
             let view = mmio.ram_view();
             let ok = jit::resolve_arrays_for_draw(&gp.cp_regs, &key, view.mem1, view.mem2, &mut gp.jit_vtx_arrays);
             gp.jit_vtx_arrays_key = Some(key);
+            gp.jit_vtx_arrays_regs = arrays_regs;
             gp.jit_vtx_arrays_ok = ok;
             ok
         };
