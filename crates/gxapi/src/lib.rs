@@ -497,7 +497,7 @@ impl Gx {
         }
         self.gp.drain_fifo::<GC>(&mut self.mmio, sink);
         static RESID_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if self.gp.fifo.len() > 4096 {
+        if !self.gp.fifo.is_empty() {
             let n = RESID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if n < 10 {
                 let head: Vec<String> = self.gp.fifo[..self.gp.fifo.len().min(16)]
