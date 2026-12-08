@@ -26,16 +26,18 @@ pub struct VtxKey {
     pub vat_a: u32,
     pub vat_b: u32,
     pub vat_c: u32,
+    pub le_mask: u32,
 }
 
 impl VtxKey {
-    pub fn from_cp_regs(cp_regs: &[u32], vat_index: usize) -> Self {
+    pub fn from_cp_regs(cp_regs: &[u32], vat_index: usize, le_mask: u32) -> Self {
         Self {
             vcd_lo: cp_regs[VCD_LO_REG],
             vcd_hi: cp_regs[VCD_HI_REG],
             vat_a: cp_regs[VATA_REG + vat_index],
             vat_b: cp_regs[VATB_REG + vat_index],
             vat_c: cp_regs[VATC_REG + vat_index],
+            le_mask,
         }
     }
 
@@ -230,6 +232,7 @@ impl JitVertexEngine {
                 vat_a: k.vat_a,
                 vat_b: k.vat_b,
                 vat_c: k.vat_c,
+                le_mask: 0,
             };
             if self.cache.contains_key(&key) {
                 continue;

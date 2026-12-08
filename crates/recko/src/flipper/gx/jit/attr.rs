@@ -233,16 +233,17 @@ fn decode_component_at(
     byte_off: i32,
     fmt: ComponentFormat,
     recip: f32,
+    le: bool,
 ) -> ir::Value {
     match fmt {
         ComponentFormat::F32 => {
             let raw = ctx.bd.ins().load(ir::types::I32, MEMFLAGS_RO, ptr, byte_off);
-            let raw = ctx.bd.ins().bswap(raw);
+            let raw = if le { raw } else { ctx.bd.ins().bswap(raw) };
             ctx.bd.ins().bitcast(ir::types::F32, ir::MemFlagsData::new(), raw)
         }
         ComponentFormat::U16 | ComponentFormat::S16 => {
             let raw = ctx.bd.ins().load(ir::types::I16, MEMFLAGS_RO, ptr, byte_off);
-            let raw = ctx.bd.ins().bswap(raw);
+            let raw = if le { raw } else { ctx.bd.ins().bswap(raw) };
             let signed = matches!(fmt, ComponentFormat::S16);
             let ext = if signed {
                 ctx.bd.ins().sextend(ir::types::I32, raw)
@@ -319,6 +320,31 @@ const SWZ_F32_VEC3: [u8; 16] = [
     3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
 ];
 
+const SWZ_F32LE_VEC2: [u8; 16] = [
+    0, 1, 2, 3, 4, 5, 6, 7, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
+];
+const SWZ_F32LE_VEC3: [u8; 16] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
+];
+const SWZ_U16LE_VEC2: [u8; 16] = [
+    0, 1, ZERO_LANE, ZERO_LANE, 2, 3, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
+    ZERO_LANE, ZERO_LANE, ZERO_LANE,
+];
+const SWZ_U16LE_VEC3: [u8; 16] = [
+    0, 1, ZERO_LANE, ZERO_LANE, 2, 3, ZERO_LANE, ZERO_LANE, 4, 5, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
+    ZERO_LANE, ZERO_LANE,
+];
+const SWZ_COLOR_U16_LE: [u8; 16] = [
+    0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE,
+];
+const SWZ_COLOR_U24_LE: [u8; 16] = [
+    0, 1, 2, ZERO_LANE, 0, 1, 2, ZERO_LANE, 0, 1, 2, ZERO_LANE, 0, 1, 2, ZERO_LANE,
+];
+
+fn attr_le(ctx: &AttrCtx, attr: AttributeType, slot: usize) -> bool {
+    !matches!(attr, AttributeType::Direct | AttributeType::None) && (ctx.key.le_mask >> slot) & 1 != 0
+}
+
 fn swizzle_const(ctx: &mut AttrCtx, mask: &[u8; 16]) -> ir::Value {
     let handle = ctx.bd.func.dfg.constants.insert(ir::ConstantData::from(&mask[..]));
     ctx.bd.ins().vconst(ir::types::I8X16, handle)
@@ -332,10 +358,14 @@ fn extract3(ctx: &mut AttrCtx, v: ir::Value) -> [ir::Value; 3] {
     [x, y, z]
 }
 
-fn decode_vec_simd(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ComponentFormat, triplet: bool, recip: f32) -> ir::Value {
+fn decode_vec_simd(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ComponentFormat, triplet: bool, recip: f32, le: bool) -> ir::Value {
     if matches!(fmt, ComponentFormat::F32) {
-        // swappedy swap swap swap
-        let mask = if triplet { &SWZ_F32_VEC3 } else { &SWZ_F32_VEC2 };
+        let mask = match (le, triplet) {
+            (true, true) => &SWZ_F32LE_VEC3,
+            (true, false) => &SWZ_F32LE_VEC2,
+            (false, true) => &SWZ_F32_VEC3,
+            (false, false) => &SWZ_F32_VEC2,
+        };
         let lanes = self::shuffle_to_i32x4(ctx, ptr, mask);
 
         return ctx.bd.ins().bitcast(ir::types::F32X4, LITTLE, lanes);
@@ -344,15 +374,17 @@ fn decode_vec_simd(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ComponentFormat, trip
     let signed = matches!(fmt, ComponentFormat::S8 | ComponentFormat::S16);
     let wide16 = matches!(fmt, ComponentFormat::U16 | ComponentFormat::S16);
 
-    let mask = match (wide16, signed, triplet) {
-        (true, true, true) => &SWZ_S16_VEC3,
-        (true, true, false) => &SWZ_S16_VEC2,
-        (true, false, true) => &SWZ_U16_VEC3,
-        (true, false, false) => &SWZ_U16_VEC2,
-        (false, true, true) => &SWZ_S8_VEC3,
-        (false, true, false) => &SWZ_S8_VEC2,
-        (false, false, true) => &SWZ_U8_VEC3,
-        (false, false, false) => &SWZ_U8_VEC2,
+    let mask = match (wide16, signed, triplet, le) {
+        (true, _, true, true) => &SWZ_U16LE_VEC3,
+        (true, _, false, true) => &SWZ_U16LE_VEC2,
+        (true, true, true, false) => &SWZ_S16_VEC3,
+        (true, true, false, false) => &SWZ_S16_VEC2,
+        (true, false, true, false) => &SWZ_U16_VEC3,
+        (true, false, false, false) => &SWZ_U16_VEC2,
+        (false, true, true, _) => &SWZ_S8_VEC3,
+        (false, true, false, _) => &SWZ_S8_VEC2,
+        (false, false, true, _) => &SWZ_U8_VEC3,
+        (false, false, false, _) => &SWZ_U8_VEC2,
     };
 
     let lanes = self::shuffle_to_i32x4(ctx, ptr, mask);
@@ -381,8 +413,9 @@ fn decode_position(ctx: &mut AttrCtx, attr: AttributeType, vat_a: crate::flipper
     let recip = 1.0f32 / ((1u32 << vat_a.pos_shift()) as f32);
 
     let ptr = attr_ptr_and_advance(ctx, attr, ARRAY_POS, direct, 0);
+    let le = attr_le(ctx, attr, ARRAY_POS);
 
-    let vector = self::decode_vec_simd(ctx, ptr, fmt, triplet, recip);
+    let vector = self::decode_vec_simd(ctx, ptr, fmt, triplet, recip, le);
 
     self::extract3(ctx, vector)
 }
@@ -408,8 +441,9 @@ fn decode_normal(ctx: &mut AttrCtx, attr: AttributeType, vat_a: crate::flipper::
         0
     };
     let ptr = attr_ptr_and_advance(ctx, attr, ARRAY_NRM, direct, extra_index_slots);
+    let le = attr_le(ctx, attr, ARRAY_NRM);
 
-    let vector = self::decode_vec_simd(ctx, ptr, fmt, true, recip);
+    let vector = self::decode_vec_simd(ctx, ptr, fmt, true, recip, le);
 
     self::extract3(ctx, vector)
 }
@@ -470,25 +504,26 @@ fn decode_color(ctx: &mut AttrCtx, attr: AttributeType, fmt: ColorFormat, array_
 
     let direct = fmt.data_size();
     let ptr = attr_ptr_and_advance(ctx, attr, array_idx, direct, 0);
+    let le = attr_le(ctx, attr, array_idx);
 
-    self::decode_color_bytes(ctx, ptr, fmt)
+    self::decode_color_bytes(ctx, ptr, fmt, le)
 }
 
-fn decode_color_bytes(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ColorFormat) -> ir::Value {
+fn decode_color_bytes(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ColorFormat, le: bool) -> ir::Value {
     let (lanes, div, force_alpha_one) = match fmt {
         ColorFormat::Rgb565 => {
-            let l = self::shuffle_to_i32x4(ctx, ptr, &SWZ_COLOR_U16);
+            let l = self::shuffle_to_i32x4(ctx, ptr, if le { &SWZ_COLOR_U16_LE } else { &SWZ_COLOR_U16 });
             let l = self::unpack_fields(ctx, l, [1, 64, 2048, 0], 11, [0x1F, 0x3F, 0x1F, 0]);
             let d = self::vconst_f32x4(ctx, [31.0, 63.0, 31.0, 1.0]);
             (l, d, true)
         }
         ColorFormat::Rgba4 => {
-            let l = self::shuffle_to_i32x4(ctx, ptr, &SWZ_COLOR_U16);
+            let l = self::shuffle_to_i32x4(ctx, ptr, if le { &SWZ_COLOR_U16_LE } else { &SWZ_COLOR_U16 });
             let l = self::unpack_fields(ctx, l, [1, 16, 256, 4096], 12, [0xF, 0xF, 0xF, 0xF]);
             (l, self::splat_f32x4(ctx, 15.0), false)
         }
         ColorFormat::Rgba6 => {
-            let l = self::shuffle_to_i32x4(ctx, ptr, &SWZ_COLOR_U24);
+            let l = self::shuffle_to_i32x4(ctx, ptr, if le { &SWZ_COLOR_U24_LE } else { &SWZ_COLOR_U24 });
             let l = self::unpack_fields(ctx, l, [1, 64, 4096, 262144], 18, [0x3F, 0x3F, 0x3F, 0x3F]);
             (l, self::splat_f32x4(ctx, 63.0), false)
         }
@@ -526,14 +561,15 @@ fn decode_texcoord(
     let recip = 1.0f32 / ((1u32 << shift) as f32);
     let ptr = attr_ptr_and_advance(ctx, attr, array_idx, direct, 0);
 
+    let le = attr_le(ctx, attr, array_idx);
     if count == 2 {
-        let vector = self::decode_vec_simd(ctx, ptr, fmt, false, recip);
+        let vector = self::decode_vec_simd(ctx, ptr, fmt, false, recip, le);
         let s = ctx.bd.ins().extractlane(vector, 0);
         let t = ctx.bd.ins().extractlane(vector, 1);
         return [s, t];
     }
 
-    let s = decode_component_at(ctx, ptr, 0, fmt, recip);
+    let s = decode_component_at(ctx, ptr, 0, fmt, recip, le);
     let t = ctx.bd.ins().f32const(0.0);
 
     [s, t]

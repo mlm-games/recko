@@ -1005,7 +1005,7 @@ fn dispatch_decode<const SYSTEM: SystemId>(
     #[cfg(feature = "jit")]
     if gp.execution_mode == ExecutionMode::Jit {
         let vat_index = (cmd & 0b111) as usize;
-        let key = jit::VtxKey::from_cp_regs(&gp.cp_regs, vat_index);
+        let key = jit::VtxKey::from_cp_regs(&gp.cp_regs, vat_index, gp.array_le_mask & 0xFFF);
         let arrays_ok = if gp.jit_vtx_arrays_key == Some(key) {
             gp.jit_vtx_arrays_ok
         } else {

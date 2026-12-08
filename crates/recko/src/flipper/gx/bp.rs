@@ -339,7 +339,7 @@ impl GraphicsProcessor {
         }
 
         let gpu_copy =
-            !preloaded && self.is_pending_gpu_copy(renderer, ram_addr as u32, width, height, format, mip_levels);
+            !preloaded && self.is_pending_gpu_copy(renderer, ram, ram_addr as u32, width, height, format, mip_levels);
         let changed = !gpu_copy
             && match tex_slice {
                 Some(tex) => self::texture_data_changed(
@@ -436,13 +436,28 @@ impl GraphicsProcessor {
     fn is_pending_gpu_copy(
         &self,
         renderer: &dyn RenderSink,
+        ram: &RamView<'_>,
         addr: u32,
         width: u32,
         height: u32,
         format: draw::TextureFormat,
         mip_levels: u32,
     ) -> bool {
-        mip_levels == 1 && self.recorder.is_none() && renderer.has_pending_efb_texture(addr, width, height, format)
+        if mip_levels != 1 || self.recorder.is_some() || !renderer.has_pending_efb_texture(addr, width, height, format) {
+            return false;
+        }
+        // The pending GPU snapshot is only valid while the destination RAM
+        // still holds exactly the bytes that were there at copy time. A
+        // later texture reusing this address changes the content hash and
+        // must fall back to a RAM decode.
+        let Some(&stored) = self.efb_copy_hashes.get(&addr) else {
+            return false;
+        };
+        let raw_size = texture::mip_data_size(width, height, format, mip_levels);
+        match ram.slice(addr as usize, raw_size) {
+            Some(slice) => twox_hash::xxhash3_64::Hasher::oneshot(slice) == stored,
+            None => false,
+        }
     }
 
     pub(crate) fn texture_mip_levels(&self, slot: usize) -> u32 {
@@ -508,6 +523,7 @@ impl GraphicsProcessor {
 
             if self.is_pending_gpu_copy(
                 renderer,
+                &mmio.ram_view(),
                 image3.ram_addr() as u32,
                 width,
                 height,
@@ -717,6 +733,10 @@ impl GraphicsProcessor {
 
                 if row_count > 0 {
                     let len = (row_count - 1) * dest_stride as usize + row_bytes;
+                    if let Some(dest_slice) = ram.slice(dest_addr as usize, len) {
+                        let h = twox_hash::xxhash3_64::Hasher::oneshot(dest_slice);
+                        self.efb_copy_hashes.insert(dest_addr, h);
+                    }
                     self.pending_efb_writeback_ranges.push((dest_addr, len));
 
                     if let Some(rec) = self.recorder.as_deref_mut()
@@ -859,13 +879,6 @@ fn texture_data_changed(
     layout: (u32, u32, draw::TextureFormat, u32),
 ) -> bool {
     let format = layout.2;
-    if hashes
-        .get(&cache_id)
-        .is_some_and(|prev| prev.generation == memory_generation && prev.layout == layout)
-    {
-        return false;
-    }
-
     let mut hash = twox_hash::xxhash3_64::Hasher::oneshot(tex);
     if format.is_paletted() {
         let palette_bytes: &[u8] = bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
