@@ -192,6 +192,15 @@ fn ensure_backend(efb_scale: u32) {
         BACKEND_READY.store(true, Ordering::Relaxed);
         return;
     }
+    if EXTERNAL_DEVICE.get().is_none()
+        && let Ok(ms) = std::env::var("RECKO_GX_WAIT_EXTERNAL_MS")
+        && let Ok(ms) = ms.parse::<u64>()
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while EXTERNAL_DEVICE.get().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     let (device, queue) = match EXTERNAL_DEVICE.get() {
         Some((device, queue)) => (device.clone(), queue.clone()),
         None => {
