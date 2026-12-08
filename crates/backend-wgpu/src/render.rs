@@ -1143,64 +1143,22 @@ impl GxRenderer {
             return 0x00FF_FFFF;
         }
 
-        self.poll_depth_snapshot(device);
-
-        let value = self
-            .depth_snap_data
-            .as_ref()
-            .and_then(|data| data.get(y as usize * crate::EFB_WIDTH as usize + x as usize).copied())
-            .unwrap_or(0x00FF_FFFF);
-
-        if self.depth_snap_staging.is_none() {
-            self.kick_depth_snapshot(device, queue);
-        }
-        value
-    }
-
-    fn poll_depth_snapshot(&mut self, device: &wgpu::Device) {
-        let Some((buffer, capacity, ready)) = &self.depth_snap_staging else {
-            return;
-        };
-        if !ready.load(std::sync::atomic::Ordering::SeqCst) {
-            let _ = device.poll(wgpu::PollType::Poll);
-            if !ready.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
+        // Serve repeated peeks of the same point from a short-lived cache
+        // (the game raycasts the same ground point every frame). The
+        // synchronous readback drains the submission queue, which keeps
+        // the Adreno driver from timing out under submission backlog.
+        let now = std::time::Instant::now();
+        if let Some((cx, cy, value, at)) = self.depth_peek_cache {
+            if cx == x && cy == y && now.duration_since(at) < std::time::Duration::from_millis(100) {
+                return value;
             }
         }
-        let (buffer, capacity, _) = self.depth_snap_staging.take().unwrap();
-        let stride = align_up(crate::EFB_WIDTH as u64 * 4, 256);
-        let size = stride * crate::EFB_HEIGHT as u64;
-        let data = (|| {
-            let mapped = buffer.slice(..size).get_mapped_range().ok()?;
-            let out: Vec<u32> = mapped
-                .chunks_exact(stride as usize)
-                .flat_map(|row| {
-                    row[..crate::EFB_WIDTH as usize * 4]
-                        .chunks_exact(4)
-                        .map(|p| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32)
-                })
-                .collect();
-            Some(out)
-        })();
-        buffer.unmap();
-        self.return_readback_staging(buffer, capacity);
-        if let Some(data) = data {
-            self.depth_snap_data = Some(data);
-        }
-    }
-
-    fn kick_depth_snapshot(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device, queue);
-        let rect = [0, 0, crate::EFB_WIDTH, crate::EFB_HEIGHT];
-        let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, [crate::EFB_WIDTH, crate::EFB_HEIGHT]);
-        let size = stride * crate::EFB_HEIGHT as u64;
-        let _ = self.submit_pending(queue);
-        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ready_cb = ready.clone();
-        staging.slice(..size).map_async(wgpu::MapMode::Read, move |_| {
-            ready_cb.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-        self.depth_snap_staging = Some((staging, capacity, ready));
+        let value = self
+            .read_efb_depth(device, queue, [x, y, 1, 1])
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0x00FF_FFFF);
+        self.depth_peek_cache = Some((x, y, value, now));
+        value
     }
 
     pub(crate) fn capture_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u32>> {
@@ -1230,7 +1188,14 @@ impl GxRenderer {
         });
 
         let result = if poll.is_ok() && matches!(rx.try_recv(), Ok(Ok(()))) {
-            let mapped = staging.slice(..size).get_mapped_range().expect("staging buffer was mapped");
+            let mapped = match staging.slice(..size).get_mapped_range() {
+                Ok(m) => m,
+                Err(_) => {
+                    staging.unmap();
+                    self.return_readback_staging(staging, capacity);
+                    return None;
+                }
+            };
 
             Some(
                 mapped
@@ -1385,7 +1350,13 @@ impl GxRenderer {
             let mut rgba = vec![0u8; (w.width * w.height * 4) as usize];
             {
                 let slice = w.staging.slice(..w.staging_size);
-                let mapped = slice.get_mapped_range().expect("staging buffer was mapped");
+                let mapped = match slice.get_mapped_range() {
+                    Ok(m) => m,
+                    Err(_) => {
+                        w.staging.unmap();
+                        continue;
+                    }
+                };
                 let row_bytes = (w.width * 4) as usize;
                 let src_row_bytes = w.bytes_per_row as usize;
 

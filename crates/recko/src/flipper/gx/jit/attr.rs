@@ -334,6 +334,14 @@ const SWZ_U16LE_VEC3: [u8; 16] = [
     0, 1, ZERO_LANE, ZERO_LANE, 2, 3, ZERO_LANE, ZERO_LANE, 4, 5, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
     ZERO_LANE, ZERO_LANE,
 ];
+const SWZ_S16LE_VEC2: [u8; 16] = [
+    ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 2, 3, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE, ZERO_LANE,
+    ZERO_LANE, ZERO_LANE, ZERO_LANE,
+];
+const SWZ_S16LE_VEC3: [u8; 16] = [
+    ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 2, 3, ZERO_LANE, ZERO_LANE, 4, 5, ZERO_LANE, ZERO_LANE,
+    ZERO_LANE, ZERO_LANE,
+];
 const SWZ_COLOR_U16_LE: [u8; 16] = [
     0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE, 0, 1, ZERO_LANE, ZERO_LANE,
 ];
@@ -375,8 +383,10 @@ fn decode_vec_simd(ctx: &mut AttrCtx, ptr: ir::Value, fmt: ComponentFormat, trip
     let wide16 = matches!(fmt, ComponentFormat::U16 | ComponentFormat::S16);
 
     let mask = match (wide16, signed, triplet, le) {
-        (true, _, true, true) => &SWZ_U16LE_VEC3,
-        (true, _, false, true) => &SWZ_U16LE_VEC2,
+        (true, true, true, true) => &SWZ_S16LE_VEC3,
+        (true, true, false, true) => &SWZ_S16LE_VEC2,
+        (true, false, true, true) => &SWZ_U16LE_VEC3,
+        (true, false, false, true) => &SWZ_U16LE_VEC2,
         (true, true, true, false) => &SWZ_S16_VEC3,
         (true, true, false, false) => &SWZ_S16_VEC2,
         (true, false, true, false) => &SWZ_U16_VEC3,
@@ -815,7 +825,6 @@ fn texgen_source(
     for k in 0..8 {
         switch.set_entry((5 + k) as u128, tex_blk[k]);
     }
-    // src_row >= 13 aliases to tex7 (TexGenSrc::from_raw last-variant fallback).
     switch.emit(ctx.bd, src_row, tex_blk[7]);
 
     let jump3 = |ctx: &mut AttrCtx, blk: ir::Block, v: [ir::Value; 3]| {

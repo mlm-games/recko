@@ -956,26 +956,6 @@ impl GxRenderer {
                                 .map(|e| &e.view)
                         });
 
-                        {
-                            use std::collections::HashSet;
-                            use std::sync::Mutex;
-                            static SEEN: Mutex<Option<HashSet<(u32, u32, u8)>>> = Mutex::new(None);
-                            let outcome = if efb_match.is_some() {
-                                1u8
-                            } else if tex_entry.is_some() {
-                                0u8
-                            } else {
-                                2u8
-                            };
-                            let key = (tid.ram_addr, tid.variant, outcome);
-                            let mut seen = SEEN.lock().unwrap();
-                            if seen.get_or_insert_with(HashSet::new).insert(key) {
-                                eprintln!(
-                                    "recko-gx: bind slot={slot} addr={:#010x} variant={:#x} outcome={}",
-                                    tid.ram_addr, tid.variant, outcome
-                                );
-                            }
-                        }
                         if let Some(view) = efb_match.or_else(|| tex_entry.map(|cached| &cached.view)) {
                             tex_views[slot] = view;
                         } else {

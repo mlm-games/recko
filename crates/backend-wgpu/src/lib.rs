@@ -339,8 +339,7 @@ pub struct GxRenderer {
     /// Reusable Rgba8Unorm intermediate the Z24 pack writes into before
     /// being copied to staging for the deferred RAM writeback.
     pub(crate) efb_depth_writeback_target: Option<(wgpu::Texture, wgpu::TextureView)>,
-    pub(crate) depth_snap_staging: Option<(wgpu::Buffer, u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
-    pub(crate) depth_snap_data: Option<Vec<u32>>,
+    pub(crate) depth_peek_cache: Option<(u32, u32, u32, std::time::Instant)>,
     /// Reusable native-resolution intermediate the scaled EFB is downsampled
     /// into before color RAM readbacks when `efb_scale > 1`.
     pub(crate) efb_color_readback_target: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -1074,8 +1073,7 @@ impl GxRenderer {
             efb_writeback_enabled: true,
 
             efb_depth_writeback_target: None,
-            depth_snap_staging: None,
-            depth_snap_data: None,
+            depth_peek_cache: None,
             efb_color_readback_target: None,
         }
     }
@@ -1147,11 +1145,15 @@ impl GxRenderer {
         if !self.texture_staging_scratch.is_empty()
             && let Some(size) = std::num::NonZeroU64::new(self.texture_staging_scratch.len() as u64)
         {
-            let mut view = queue
-                .write_buffer_with(&self.texture_staging_buffer, 0, size)
-                .expect("texture staging buffer too small");
-            view.copy_from_slice(&self.texture_staging_scratch);
-            drop(view);
+            match queue.write_buffer_with(&self.texture_staging_buffer, 0, size) {
+                Some(mut view) => {
+                    view.copy_from_slice(&self.texture_staging_scratch);
+                    drop(view);
+                }
+                None => {
+                    eprintln!("recko-gx: texture staging write skipped (buffer too small or device lost)");
+                }
+            }
             self.texture_staging_scratch.clear();
         }
 

@@ -219,6 +219,139 @@ impl GraphicsProcessor {
         verts.reserve(decoded_count);
         self::dispatch_decode(self, mmio, cmd, data, decoded_count, verts);
 
+        let mut expanded_entries_storage: Vec<DrawBatchEntry> = Vec::new();
+        let entries: &[DrawBatchEntry] = if entries.iter().any(|e| {
+            matches!(
+                draw::Primitive::from_cmd(e.cmd),
+                Some(draw::Primitive::Lines | draw::Primitive::LineStrip | draw::Primitive::Points)
+            )
+        }) {
+            let pm = self.projection.0;
+            let vp_w = self.cur_viewport.w.max(1.0);
+            let vp_h = self.cur_viewport.h.max(1.0);
+            let lp = self.bp_regs[0x22];
+            let line_half_px = ((lp & 0xFF) as f32) / 12.0;
+            let point_half_px = (((lp >> 8) & 0xFF) as f32) / 12.0;
+            let tex_offset = |field: u32| -> f32 {
+                match field & 7 {
+                    1 => 1.0 / 16.0,
+                    2 => 1.0 / 8.0,
+                    3 => 1.0 / 4.0,
+                    4 => 1.0 / 2.0,
+                    5 => 1.0,
+                    _ => 0.0,
+                }
+            };
+            let line_tex_offset = tex_offset((lp >> 16) & 7);
+            let point_tex_offset = tex_offset((lp >> 19) & 7);
+            let clip_of = |v: &DrawVertex| -> [f32; 4] {
+                let vv = [v.pos_view[0], v.pos_view[1], v.pos_view[2], 1.0];
+                std::array::from_fn(|row| pm[0][row] * vv[0] + pm[1][row] * vv[1] + pm[2][row] * vv[2] + pm[3][row] * vv[3])
+            };
+            let offset_vert = |v: &DrawVertex, off_ndc: [f32; 2]| -> DrawVertex {
+                let clip = clip_of(v);
+                let mut out = *v;
+                if pm[0][0] != 0.0 {
+                    out.pos_view[0] += off_ndc[0] * clip[3] / pm[0][0];
+                }
+                if pm[1][1] != 0.0 {
+                    out.pos_view[1] += off_ndc[1] * clip[3] / pm[1][1];
+                }
+                out
+            };
+            let src: Vec<DrawVertex> = verts[base_vertex as usize..].to_vec();
+            let mut expanded: Vec<DrawVertex> = Vec::new();
+            let mut src_off = 0usize;
+            for entry in entries {
+                let seg = &src[src_off..src_off + entry.vertex_count];
+                src_off += entry.vertex_count;
+                match draw::Primitive::from_cmd(entry.cmd) {
+                    Some(draw::Primitive::Lines) | Some(draw::Primitive::LineStrip) => {
+                        let start = expanded.len();
+                        let pairs: Vec<(usize, usize)> = if matches!(draw::Primitive::from_cmd(entry.cmd), Some(draw::Primitive::Lines)) {
+                            (0..seg.len() / 2).map(|i| (2 * i, 2 * i + 1)).collect()
+                        } else {
+                            (0..seg.len().saturating_sub(1)).map(|i| (i, i + 1)).collect()
+                        };
+                        for (ia, ib) in pairs {
+                            let (a, b) = (&seg[ia], &seg[ib]);
+                            let (ca, cb) = (clip_of(a), clip_of(b));
+                            let ndc = |c: [f32; 4]| -> [f32; 2] {
+                                if c[3].abs() > 1e-12 { [c[0] / c[3], c[1] / c[3]] } else { [0.0, 0.0] }
+                            };
+                            let (na, nb) = (ndc(ca), ndc(cb));
+                            let delta_px = [(nb[0] - na[0]) * vp_w * 0.5, (nb[1] - na[1]) * vp_h * 0.5];
+                            let len2 = delta_px[0] * delta_px[0] + delta_px[1] * delta_px[1];
+                            let dir = if len2 > 1e-10 {
+                                let inv = 1.0 / len2.sqrt();
+                                [delta_px[0] * inv, delta_px[1] * inv]
+                            } else {
+                                [1.0, 0.0]
+                            };
+                            let perp = [-dir[1], dir[0]];
+                            let off = [perp[0] * line_half_px / vp_w, perp[1] * line_half_px / vp_h];
+                            let neg = [-off[0], -off[1]];
+                            let mut a_neg = offset_vert(a, neg);
+                            let mut a_pos = offset_vert(a, off);
+                            let mut b_neg = offset_vert(b, neg);
+                            let mut b_pos = offset_vert(b, off);
+                            for v in [&mut a_pos, &mut b_pos] {
+                                for tc in v.texcoords.iter_mut() {
+                                    tc[1] += line_tex_offset;
+                                }
+                            }
+                            expanded.extend_from_slice(&[a_neg, b_neg, a_pos, b_neg, b_pos, a_pos]);
+                        }
+                        expanded_entries_storage.push(DrawBatchEntry {
+                            cmd: DRAW_TRIANGLES_CMD,
+                            vertex_count: expanded.len() - start,
+                        });
+                    }
+                    Some(draw::Primitive::Points) => {
+                        let start = expanded.len();
+                        for a in seg {
+                            let off = [point_half_px / vp_w, point_half_px / vp_h];
+                            let corners = [
+                                offset_vert(a, [-off[0], -off[1]]),
+                                offset_vert(a, [off[0], -off[1]]),
+                                offset_vert(a, [-off[0], off[1]]),
+                                offset_vert(a, [off[0], off[1]]),
+                            ];
+                            let mut corners = corners;
+                            for (ci, v) in corners.iter_mut().enumerate() {
+                                for tc in v.texcoords.iter_mut() {
+                                    if ci & 1 == 1 {
+                                        tc[0] += point_tex_offset;
+                                    }
+                                    if ci & 2 == 2 {
+                                        tc[1] += point_tex_offset;
+                                    }
+                                }
+                            }
+                            expanded.extend_from_slice(&[corners[0], corners[1], corners[2], corners[1], corners[3], corners[2]]);
+                        }
+                        expanded_entries_storage.push(DrawBatchEntry {
+                            cmd: DRAW_TRIANGLES_CMD,
+                            vertex_count: expanded.len() - start,
+                        });
+                    }
+                    _ => {
+                        let start = expanded.len();
+                        expanded.extend_from_slice(seg);
+                        expanded_entries_storage.push(DrawBatchEntry {
+                            cmd: entry.cmd,
+                            vertex_count: expanded.len() - start,
+                        });
+                    }
+                }
+            }
+            verts.truncate(base_vertex as usize);
+            verts.extend_from_slice(&expanded);
+            &expanded_entries_storage[..]
+        } else {
+            entries
+        };
+
         let zfreeze = GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).z_freeze();
 
         if !zfreeze {
