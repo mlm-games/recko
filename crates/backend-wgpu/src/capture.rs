@@ -1,4 +1,6 @@
 use std::fs::{self, File};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -85,6 +87,144 @@ impl ScreenshotControl {
 }
 
 impl Default for ScreenshotControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Non-blocking variant of `capture_texture`: one capture in flight at a
+/// time, polled with a zero timeout. `begin` submits the copy, `poll_ready`
+/// returns the frame once the map callback has fired. Lets present loops
+/// show the last completed frame instead of stalling on GPU readback.
+pub struct AsyncCapture {
+    buffer: Option<wgpu::Buffer>,
+    capacity: u64,
+    width: u32,
+    height: u32,
+    swap: bool,
+    ready: Option<Arc<AtomicBool>>,
+    in_flight: bool,
+}
+
+impl AsyncCapture {
+    pub const fn new() -> Self {
+        Self {
+            buffer: None,
+            capacity: 0,
+            width: 0,
+            height: 0,
+            swap: false,
+            ready: None,
+            in_flight: false,
+        }
+    }
+
+    pub fn begin(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        let size = texture.size();
+        let (width, height) = (size.width, size.height);
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let swap = match texture.format() {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            _ => return false,
+        };
+        let bytes_per_row = align_up(width as u64 * 4, 256);
+        let staging_size = bytes_per_row * height as u64;
+        if self.buffer.is_none() || self.capacity < staging_size {
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("async_capture_staging"),
+                size: staging_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }));
+            self.capacity = staging_size;
+        }
+        let buffer = self.buffer.as_ref().unwrap();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("async_capture_encoder"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::default(),
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_cb = ready.clone();
+        buffer
+            .slice(..staging_size)
+            .map_async(wgpu::MapMode::Read, move |_| {
+                ready_cb.store(true, Ordering::SeqCst);
+            });
+        self.ready = Some(ready);
+        self.width = width;
+        self.height = height;
+        self.swap = swap;
+        self.in_flight = true;
+        true
+    }
+
+    pub fn poll_ready(&mut self, device: &wgpu::Device) -> Option<CapturedFrame> {
+        if !self.in_flight {
+            return None;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        if !self.ready.as_ref().is_some_and(|r| r.load(Ordering::SeqCst)) {
+            return None;
+        }
+        let (width, height, swap) = (self.width, self.height, self.swap);
+        let bytes_per_row = align_up(width as u64 * 4, 256) as usize;
+        let staging_size = bytes_per_row * height as usize;
+        let buffer = self.buffer.as_ref()?;
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        {
+            let mapped = buffer.slice(..staging_size as u64).get_mapped_range().ok()?;
+            let row_bytes = (width * 4) as usize;
+            for y in 0..height as usize {
+                let src_row = &mapped[y * bytes_per_row..y * bytes_per_row + row_bytes];
+                let dst_row = &mut rgba[y * row_bytes..y * row_bytes + row_bytes];
+                if swap {
+                    for i in 0..width as usize {
+                        dst_row[i * 4] = src_row[i * 4 + 2];
+                        dst_row[i * 4 + 1] = src_row[i * 4 + 1];
+                        dst_row[i * 4 + 2] = src_row[i * 4];
+                        dst_row[i * 4 + 3] = src_row[i * 4 + 3];
+                    }
+                } else {
+                    dst_row.copy_from_slice(src_row);
+                }
+            }
+        }
+        buffer.unmap();
+        self.in_flight = false;
+        self.ready = None;
+        Some(CapturedFrame { width, height, rgba })
+    }
+}
+
+impl Default for AsyncCapture {
     fn default() -> Self {
         Self::new()
     }
