@@ -1712,7 +1712,7 @@ impl Gx {
         self.bp_write_reg(0x64, (obj.addr >> 5) & 0xFF_FFFF);
         let mut reg = 0u32;
         setf(&mut reg, 0, 10, idx);
-        setf(&mut reg, 10, 10, obj.num_entries.saturating_sub(1) as u32);
+        setf(&mut reg, 10, 11, (obj.num_entries / 16) as u32);
         self.bp_write_reg(0x65, reg);
     }
 
