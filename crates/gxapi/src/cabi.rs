@@ -162,32 +162,35 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
     let Some(backend) = BACKEND.get() else {
         return 0;
     };
-    let frame = {
-        let (device, queue, renderer) = {
-            let b = backend.lock().unwrap();
-            (b.device.clone(), b.queue.clone(), b.renderer.clone())
-        };
-        let mut renderer = renderer.lock().unwrap();
-        renderer.debug_flush(&device, &queue);
-        backend_wgpu::capture::capture_texture(&device, &queue, renderer.efb_texture())
+    let (device, queue, renderer) = {
+        let b = backend.lock().unwrap();
+        (b.device.clone(), b.queue.clone(), b.renderer.clone())
     };
-    let Some(frame) = frame else {
-        return 0;
+    let texture = {
+        let renderer = renderer.lock().unwrap();
+        renderer.efb_texture().clone()
     };
-    let need = (frame.width * frame.height * 4) as usize;
-    if need > capacity as usize {
-        return 0;
-    }
-    unsafe {
-        if !out_w.is_null() {
-            *out_w = frame.width;
+    static ASYNC_CAPTURE: std::sync::Mutex<backend_wgpu::capture::AsyncCapture> =
+        std::sync::Mutex::new(backend_wgpu::capture::AsyncCapture::new());
+    let mut ac = ASYNC_CAPTURE.lock().unwrap();
+    if let Some(frame) = ac.poll_ready(&device) {
+        let need = (frame.width * frame.height * 4) as usize;
+        if need <= capacity as usize {
+            unsafe {
+                if !out_w.is_null() {
+                    *out_w = frame.width;
+                }
+                if !out_h.is_null() {
+                    *out_h = frame.height;
+                }
+                std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), dst, need);
+            }
+            ac.begin(&device, &queue, &texture);
+            return 1;
         }
-        if !out_h.is_null() {
-            *out_h = frame.height;
-        }
-        std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), dst, need);
     }
-    1
+    ac.begin(&device, &queue, &texture);
+    0
 }
 
 fn with_sink<F: FnOnce(&mut Backend)>(f: F) {
