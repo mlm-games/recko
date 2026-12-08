@@ -18,7 +18,10 @@ mod xf;
 
 pub use fifo::vertex_stride_from_cp;
 
-use crate::flipper::gx::constants::{BP_REG_SIZE, CP_REG_SIZE, TLUT_MEM_ENTRIES, XF_MEM_SIZE};
+use crate::flipper::gx::constants::{
+    BP_FOG0, BP_FOG1, BP_FOG2, BP_FOG3, BP_FOGCLR, BP_FOG_RANGE_BASE, BP_FOG_RANGE_K0, BP_REG_SIZE, CP_REG_SIZE,
+    TLUT_MEM_ENTRIES, XF_MEM_SIZE,
+};
 use crate::flipper::gx::draw::Matrix4;
 use crate::flipper::gx::regs::{
     AlphaCompare, BlendMode, ChanCtrl, TevAlphaEnv, TevColorEnv, TevRegisterH, TevRegisterL, ZMode,
@@ -48,6 +51,9 @@ pub struct GraphicsProcessor {
     pub fog_c: f32,
     pub fog_type: u32,
     pub fog_color: [f32; 4],
+    pub fog_range_center: i32,
+    pub fog_range_k: [u16; 10],
+    pub fog_range_enabled: bool,
     pub xf_mem: Vec<u32>,
     pub fifo: Vec<u8>,
     pub dl_scratch: Vec<u8>,
@@ -226,6 +232,9 @@ impl GraphicsProcessor {
             fog_c: 0.0,
             fog_type: 0,
             fog_color: [0.0, 0.0, 0.0, 1.0],
+            fog_range_center: 0,
+            fog_range_k: [0; 10],
+            fog_range_enabled: false,
             xf_mem: vec![0; XF_MEM_SIZE],
             fifo: Vec::with_capacity(256),
             dl_scratch: Vec::with_capacity(4096),
@@ -781,6 +790,30 @@ impl GraphicsProcessor {
         {
             self.jit_vtx_arrays_key = None;
             self.jit_vtx_arrays_ok = false;
+        }
+        self.efb_copy_hashes.clear();
+        self.fog0_raw = self.bp_regs[BP_FOG0];
+        self.fog1_raw = self.bp_regs[BP_FOG1];
+        self.fog2_raw = self.bp_regs[BP_FOG2];
+        let fog3 = self.bp_regs[BP_FOG3];
+        self.fog_type = (fog3 >> 21) & 0x7 | ((fog3 >> 20) & 0x1) << 3;
+        self.decode_fog_a();
+        self.decode_fog_b();
+        self.fog_c = bp::decode_fog_float(fog3);
+        let fc = self.bp_regs[BP_FOGCLR];
+        self.fog_color = [
+            ((fc >> 16) & 0xFF) as f32 / 255.0,
+            ((fc >> 8) & 0xFF) as f32 / 255.0,
+            (fc & 0xFF) as f32 / 255.0,
+            1.0,
+        ];
+        let rb = self.bp_regs[BP_FOG_RANGE_BASE];
+        self.fog_range_center = ((rb & 0x3FF) as u16 as i16) as i32 - 342;
+        self.fog_range_enabled = (rb >> 10) & 0x1 != 0;
+        for i in 0..5 {
+            let v = self.bp_regs[BP_FOG_RANGE_K0 + i];
+            self.fog_range_k[i * 2] = (v & 0xFFF) as u16;
+            self.fog_range_k[i * 2 + 1] = ((v >> 12) & 0xFFF) as u16;
         }
 
         self.tex_dirty = 0xFF;

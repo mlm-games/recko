@@ -6,7 +6,7 @@ use crate::host::{GxAction, RenderSink, TextureKey, TextureLod};
 use crate::mmio::{Mmio, RamView, RamViewMut};
 
 impl GraphicsProcessor {
-    fn decode_fog_a(&mut self) {
+    pub(crate) fn decode_fog_a(&mut self) {
         let encoded = decode_fog_float(self.fog0_raw);
         if self.fog_type & 0x08 != 0 {
             self.fog_a = encoded;
@@ -16,7 +16,7 @@ impl GraphicsProcessor {
         }
     }
 
-    fn decode_fog_b(&mut self) {
+    pub(crate) fn decode_fog_b(&mut self) {
         let b_s = (self.fog2_raw & 0x1F) as i32;
         let b_mant = (self.fog1_raw & 0xFF_FFFF) as f32 / 8388638.0;
         self.fog_b = b_mant * (2.0f32).powi(b_s - 1);
@@ -131,6 +131,17 @@ impl GraphicsProcessor {
             BP_PE_ZCOMPARE => {
                 self.cur_pe_control = PeControl::from_raw(val);
                 // early_ztest feeds DrawData::ztex_op
+                self.frame_state_dirty = true;
+            }
+            BP_FOG_RANGE_BASE => {
+                self.fog_range_center = ((val & 0x3FF) as u16 as i16) as i32 - 342;
+                self.fog_range_enabled = (val >> 10) & 0x1 != 0;
+                self.frame_state_dirty = true;
+            }
+            BP_FOG_RANGE_K0..=0xED => {
+                let idx = (idx - BP_FOG_RANGE_K0) * 2;
+                self.fog_range_k[idx] = (val & 0xFFF) as u16;
+                self.fog_range_k[idx + 1] = ((val >> 12) & 0xFFF) as u16;
                 self.frame_state_dirty = true;
             }
             BP_FOG0 => {
@@ -917,7 +928,7 @@ fn texture_cache_id(
 /// the texture (caller has already mapped MEM1/MEM2). The hash is keyed by
 /// `cache_id` so paletted textures bound with multiple TLUTs are tracked
 /// independently.
-fn decode_fog_float(value: u32) -> f32 {
+pub(crate) fn decode_fog_float(value: u32) -> f32 {
     f32::from_bits(((value >> 19) & 0x1) << 31 | ((value >> 11) & 0xFF) << 23 | (value & 0x7FF) << 12)
 }
 

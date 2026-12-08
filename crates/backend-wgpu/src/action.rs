@@ -111,6 +111,20 @@ fn build_frame_uniform(
         fog_params: Vec4::new(draw.fog_a, draw.fog_b, draw.fog_c, 0.0),
         fog_type: draw.fog_type,
         _fog_pad: [0; 3],
+        fog_range: Vec4::new(
+            draw.fog_range_center_ndc,
+            (crate::EFB_WIDTH * efb_scale.max(1)) as f32,
+            if draw.fog_range_enabled { 1.0 } else { 0.0 },
+            0.0,
+        ),
+        fog_range_k: std::array::from_fn(|v| {
+            Vec4::new(
+                draw.fog_range_k[v * 4],
+                if v * 4 + 1 < 10 { draw.fog_range_k[v * 4 + 1] } else { 0.0 },
+                if v * 4 + 2 < 10 { draw.fog_range_k[v * 4 + 2] } else { 0.0 },
+                if v * 4 + 3 < 10 { draw.fog_range_k[v * 4 + 3] } else { 0.0 },
+            )
+        }),
     }
 }
 

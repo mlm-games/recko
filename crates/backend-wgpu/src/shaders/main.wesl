@@ -318,11 +318,23 @@ fn run_tev(in: VsOut) -> TevResult {
 
     if (frame.fog_type != 0u) {
         let fog_depth = 1.0 - in.clip_pos.z;
-        let fog_base = select(
+        var fog_base = select(
             frame.fog_params.x / (frame.fog_params.y - fog_depth),
             frame.fog_params.x * fog_depth,
             (frame.fog_type & 8u) != 0u,
         );
+        if (frame.fog_range.z != 0.0) {
+            let screen_x = (in.clip_pos.x / frame.fog_range.y) * 2.0 - 1.0;
+            let offset = screen_x - frame.fog_range.x;
+            let range_index = clamp(9.0 - abs(offset) * 9.0, 0.0, 9.0);
+            let lower = u32(range_index);
+            let upper = min(lower + 1u, 9u);
+            let fraction = range_index - f32(lower);
+            let k_lo = fog_range_k(lower);
+            let k_hi = fog_range_k(upper);
+            let k = max(mix(k_lo, k_hi, fraction), 0.000001);
+            fog_base *= sqrt(offset * offset + k * k) / k;
+        }
         let fog_f = clamp(fog_base - frame.fog_params.z, 0.0, 1.0);
         var fog_z = fog_f;
         switch (frame.fog_type & 7u) {
@@ -365,6 +377,11 @@ struct FsOutDepth {
 // Thanks @hazel for testing on hardware :D
 fn zfreeze_depth(z: f32) -> f32 {
     return clamp(z - floor(z / 134217728.0 + 0.5) * 134217728.0, 0.0, 16777215.0);
+}
+
+fn fog_range_k(i: u32) -> f32 {
+    let v = frame.fog_range_k[i >> 2u];
+    return select(select(v.x, v.y, (i & 1u) == 1u), select(v.z, v.w, (i & 1u) == 1u), (i & 2u) != 0u);
 }
 
 fn shade_depth(in: VsOut) -> FsOutDepth {

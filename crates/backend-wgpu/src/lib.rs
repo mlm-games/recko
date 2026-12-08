@@ -217,13 +217,15 @@ pub(crate) struct FrameUniforms {
     pub fog_params: glam::Vec4,
     pub fog_type: u32,
     pub _fog_pad: [u32; 3],
+    pub fog_range: glam::Vec4,
+    pub fog_range_k: [glam::Vec4; 3],
 }
 
 pub(crate) const FRAME_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem::size_of::<FrameUniforms>() as u64) {
     Some(v) => v,
     None => panic!("FrameUniforms must be non-zero sized"),
 };
-const _: () = assert!(std::mem::size_of::<FrameUniforms>() == 1680);
+const _: () = assert!(std::mem::size_of::<FrameUniforms>() == 1744);
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]

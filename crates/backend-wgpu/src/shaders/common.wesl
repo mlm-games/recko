@@ -48,6 +48,8 @@ struct FrameUniforms {
     fog_params: vec4<f32>,
     fog_type: u32,
     _fog_pad: vec3<u32>,
+    fog_range: vec4<f32>,
+    fog_range_k: array<vec4<f32>, 3>,
 };
 
 struct DrawUniforms {

@@ -244,6 +244,9 @@ pub struct DrawState {
     pub fog_b: f32,
     pub fog_c: f32,
     pub fog_type: u32,
+    pub fog_range_center_ndc: f32,
+    pub fog_range_k: [f32; 10],
+    pub fog_range_enabled: bool,
 }
 
 /// Per-vertex data after decode, ready for the renderer. Field order

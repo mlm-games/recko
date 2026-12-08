@@ -272,6 +272,15 @@ impl GraphicsProcessor {
                 fog_b: self.fog_b,
                 fog_c: self.fog_c,
                 fog_type: self.fog_type,
+                fog_range_center_ndc: {
+                    let w = self.cur_viewport.w.max(1.0);
+                    self.fog_range_center as f32 * 2.0 / w - 1.0
+                },
+                fog_range_k: std::array::from_fn(|i| {
+                    let src = (i & !1) | (1 - (i & 1));
+                    self.fog_range_k[src] as f32 / 64.0
+                }),
+                fog_range_enabled: self.fog_range_enabled,
                 zfreeze: zfreeze.then_some(self.zfreeze_plane),
                 tev_color_env: std::array::from_fn(|i| self.cur_tev_color_env[i].raw()),
                 tev_alpha_env: std::array::from_fn(|i| self.cur_tev_alpha_env[i].raw()),
