@@ -78,6 +78,32 @@ impl RenderSink for PlayerSink {
         self.inner.flush_efb_copies(ram);
     }
 
+    fn peek_efb_depth(&mut self, x: u32, y: u32) -> u32 {
+        self.inner.peek_efb_depth(x, y)
+    }
+
+    fn has_pending_efb_texture(
+        &self,
+        addr: u32,
+        width: u32,
+        height: u32,
+        fmt: recko::flipper::gx::draw::TextureFormat,
+    ) -> bool {
+        self.inner.has_pending_efb_texture(addr, width, height, fmt)
+    }
+
+    fn request_efb_depth_snapshot(&mut self) {
+        self.inner.request_efb_depth_snapshot();
+    }
+
+    fn peek_efb_depth_snapshot(&mut self, x: u32, y: u32) -> u32 {
+        self.inner.peek_efb_depth_snapshot(x, y)
+    }
+
+    fn flush_frame(&mut self) {
+        self.inner.flush_frame();
+    }
+
     fn reset_efb(&mut self) {
         self.inner.reset_efb();
     }

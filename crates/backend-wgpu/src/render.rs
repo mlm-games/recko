@@ -1631,7 +1631,7 @@ impl GxRenderer {
         (staging, staging_capacity, bytes_per_row)
     }
 
-    pub(crate) fn peek_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, x: u32, y: u32) -> u32 {
+    pub fn peek_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, x: u32, y: u32) -> u32 {
         if x >= crate::EFB_WIDTH || y >= crate::EFB_HEIGHT {
             return 0x00FF_FFFF;
         }
