@@ -550,8 +550,9 @@ impl GxRenderer {
         self.depth_snapshot_requested = false;
         self.next_depth_snapshot = now + std::time::Duration::from_millis(33);
         self.flush_pending_draws(device, queue);
-        let rect = [0, 0, crate::EFB_WIDTH, crate::EFB_HEIGHT];
-        let encoded = [crate::EFB_WIDTH, crate::EFB_HEIGHT];
+        let (source_w, source_h) = self.source_guest_size();
+        let rect = [0, 0, source_w, source_h];
+        let encoded = [source_w, source_h];
         let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, encoded);
         let submission_index = self.submit_pending(queue);
         let _ = submission_index;
@@ -604,7 +605,11 @@ impl GxRenderer {
         let copy_keys: Vec<crate::EfbCopyKey> = self
             .efb_copy_cache
             .keys()
-            .filter(|key| overlaps(key.dest_addr, (key.width as u64) * (key.height as u64)))
+            .filter(|key| {
+                let bytes = (texture::encoded_row_bytes(key.width, key.format)
+                    * texture::encoded_row_count(key.height, key.format)) as u64;
+                overlaps(key.dest_addr, bytes)
+            })
             .copied()
             .collect();
         let mut removed_textures = Vec::new();
@@ -619,7 +624,7 @@ impl GxRenderer {
         let tex_keys: Vec<recko::host::TextureKey> = self
             .texture_cache
             .keys()
-            .filter(|key| overlaps(key.ram_addr, 1 << 20))
+            .filter(|key| key.ram_addr >= addr && key.ram_addr < end)
             .copied()
             .collect();
         for key in tex_keys {

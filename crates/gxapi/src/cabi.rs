@@ -148,31 +148,40 @@ pub fn recko_gx_viewport_fit() -> bool {
 }
 
 pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
-    {
+    let unchanged = {
         let mut external = EXTERNAL_DEVICE.lock().unwrap();
-        if let Some((existing_device, existing_queue)) = external.as_ref()
-            && *existing_device == device
-            && *existing_queue == queue
+        let unchanged = matches!(external.as_ref(), Some((existing_device, existing_queue)) if *existing_device == device && *existing_queue == queue);
+        if !unchanged {
+            *external = Some((device.clone(), queue.clone()));
+        }
+        unchanged
+    };
+    if unchanged {
+        if !has_backend() {
+            let _ = ensure_backend(1);
+        }
+        return;
+    }
+    {
+        let mut backend = BACKEND.lock().unwrap();
+        if let Some(existing) = backend.as_ref()
+            && existing.device == device
+            && existing.queue == queue
         {
             return;
         }
-        *external = Some((device.clone(), queue.clone()));
+        *backend = None;
     }
-    let mut backend = BACKEND.lock().unwrap();
-    if let Some(existing) = backend.as_ref()
-        && existing.device == device
-        && existing.queue == queue
-    {
-        return;
-    }
-    *backend = None;
-    drop(backend);
     gx().reset_for_new_backend();
+    let _ = ensure_backend(1);
 }
 
 /// The renderer's EFB color texture, for hosts sharing the device via
 /// [`recko_gx_set_external_device`]. Dimensions are the scaled EFB size.
 pub fn recko_gx_efb_texture() -> Option<(wgpu::Texture, u32, u32)> {
+    if !has_backend() {
+        let _ = ensure_backend(1);
+    }
     let backend = BACKEND.lock().unwrap();
     let backend = backend.as_ref()?;
     let renderer = backend.renderer.lock().unwrap();
@@ -382,6 +391,9 @@ pub extern "C" fn GXGetFifoSize(_fifo: *const c_void) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXFlush() {
+    if !has_backend() {
+        let _ = ensure_backend(1);
+    }
     if has_backend() {
         let mut g = gx();
         with_sink(|b| g.flush(&mut b.sink));
@@ -391,14 +403,15 @@ pub extern "C" fn GXFlush() {
 }
 
 fn draw_done() {
+    if !has_backend() {
+        let _ = ensure_backend(1);
+    }
     if has_backend() {
         let mut g = gx();
         with_sink(|b| g.draw_done(&mut b.sink));
         with_sink(|b| b.sink.flush_frame());
     } else {
-        let mut g = gx();
-        g.draw_done_reg();
-        g.flush_fifo();
+        gx().draw_done_no_backend();
     }
 }
 
@@ -1123,12 +1136,7 @@ pub extern "C" fn GXInvalidateTexAll() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInvalidateTexRegion(addr: u32, size: u32) {
-    if has_backend() {
-        let mut g = gx();
-        with_sink(|b| g.invalidate_tex_region(addr, size, &mut b.sink));
-    }
-}
+pub extern "C" fn GXInvalidateTexRegion(_region: *const c_void) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexCacheRegion(_region: *mut c_void, _base: u32, _size: u32, _unknown0: u32, _unknown1: u32) {}

@@ -253,6 +253,7 @@ impl RenderWorker {
                 mem1,
                 mem2,
                 memory_page_generations: &[],
+                externally_owned: false,
             }
         };
         #[cfg(feature = "gx-stats")]
@@ -437,7 +438,7 @@ impl RenderSink for ThreadedSink {
                 let end = dest_addr.saturating_add(len as u32);
                 self.pending_efb_textures
                     .retain(|copy| copy.end <= *dest_addr || end <= copy.addr);
-                if width > 0 && height > 0 {
+                if clamped_w > 0 && clamped_h > 0 && width > 0 && height > 0 {
                     self.pending_efb_textures.push(PendingEfbTexture {
                         addr: *dest_addr,
                         end,
@@ -712,7 +713,7 @@ impl RenderSink for InlineSink {
                     let end = dest_addr.saturating_add(len as u32);
                     self.pending_efb_textures
                         .retain(|copy| copy.end <= *dest_addr || end <= copy.addr);
-                    if width > 0 && height > 0 {
+                    if clamped_w > 0 && clamped_h > 0 && width > 0 && height > 0 {
                         self.pending_efb_textures.push(PendingEfbTexture {
                             addr: *dest_addr,
                             end,

@@ -386,7 +386,11 @@ impl GraphicsProcessor {
             tmem_bytes = self.preloaded_texture_bytes(slot, width, height, format, mip_levels);
             (tmem_bytes.as_deref(), self.tmem_generation)
         } else {
-            let generation = ram.range_generation(ram_addr, raw_size).unwrap_or(u64::MAX);
+            let generation = if ram.externally_owned {
+                u64::MAX
+            } else {
+                ram.range_generation(ram_addr, raw_size).unwrap_or(u64::MAX)
+            };
             (ram.slice(ram_addr, raw_size), generation)
         };
 
@@ -565,6 +569,16 @@ impl GraphicsProcessor {
     pub fn invalidate_all_textures(&mut self) {
         self.texture_hashes.clear();
         self.efb_copy_hashes.clear();
+        self.tex_dirty = self
+            .cur_textures
+            .iter()
+            .enumerate()
+            .fold(0u8, |dirty, (slot, tex)| if tex.is_some() { dirty | (1 << slot) } else { dirty });
+        self.frame_state_dirty = true;
+    }
+
+    pub fn invalidate_texture_hashes(&mut self) {
+        self.texture_hashes.clear();
         self.tex_dirty = self
             .cur_textures
             .iter()
