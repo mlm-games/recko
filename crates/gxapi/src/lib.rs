@@ -2222,6 +2222,18 @@ impl Gx {
         }
     }
 
+    pub fn push_debug_group(&mut self, label: &str) {
+        self.w8(0x50);
+        self.w16(0x0020);
+        self.w16(label.len().min(u16::MAX as usize) as u16);
+        self.out().extend_from_slice(label.as_bytes());
+    }
+
+    pub fn pop_debug_group(&mut self) {
+        self.w8(0x50);
+        self.w16(0x0021);
+    }
+
     pub fn draw_done_no_backend(&mut self) {
         self.draw_done_reg();
         self.flush_fifo();
@@ -2320,8 +2332,7 @@ impl Gx {
     pub fn read_xf_ras_metric(&self) -> u32 {
         0
     }
-    pub fn push_debug_group(&mut self) {}
-    pub fn pop_debug_group(&mut self) {}
+
     pub fn abort_frame(&mut self) {
         self.out().clear();
         self.begin_auto = None;
