@@ -1652,13 +1652,19 @@ pub extern "C" fn GXDrawOctahedron() {}
 pub extern "C" fn GXDrawTorus(_rc: f32, _numc: u8, _numt: u8) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXGenNormalTable(_table: *mut f32, _depth: u8) {}
+pub extern "C" fn GXGenNormalTable(depth: u8, table: *mut f32) -> u32 {
+    super::gen_normal_table(depth, table)
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXCompressZ16(_src: *const u16, _dst: *mut u16) {}
+pub extern "C" fn GXCompressZ16(z24: u32, _zfmt: u32) -> u32 {
+    z24 >> 8
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXDecompressZ16(_src: *const u16, _dst: *mut u16) {}
+pub extern "C" fn GXDecompressZ16(z16: u32, _zfmt: u32) -> u32 {
+    z16 << 8
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetTexCoordScaleManuallyAll(_enable: u8) {}

@@ -2353,6 +2353,84 @@ impl Default for Gx {
     }
 }
 
+const NORMAL_ODATA: [[f32; 3]; 6] = [
+    [1.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, -1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, 0.0, -1.0],
+];
+
+const NORMAL_ONDEX: [[u8; 3]; 8] = [
+    [0, 4, 2],
+    [1, 2, 4],
+    [0, 3, 4],
+    [1, 4, 3],
+    [0, 2, 5],
+    [1, 5, 2],
+    [0, 5, 3],
+    [1, 3, 5],
+];
+
+fn normalize3(v: &mut [f32; 3]) {
+    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if d != 0.0 {
+        v[0] /= d;
+        v[1] /= d;
+        v[2] /= d;
+    }
+}
+
+fn add_normal(table: *mut f32, count: &mut u32, n: [f32; 3]) {
+    for i in 0..*count {
+        let base = (i * 3) as isize;
+        if unsafe { [*table.offset(base), *table.offset(base + 1), *table.offset(base + 2)] } == n {
+            return;
+        }
+    }
+    let base = (*count * 3) as isize;
+    unsafe {
+        *table.offset(base) = n[0];
+        *table.offset(base + 1) = n[1];
+        *table.offset(base + 2) = n[2];
+    }
+    *count += 1;
+}
+
+fn subdivide_nrm(depth: u8, v0: [f32; 3], v1: [f32; 3], v2: [f32; 3], table: *mut f32, count: &mut u32) {
+    if depth == 0 {
+        add_normal(table, count, v0);
+        add_normal(table, count, v1);
+        add_normal(table, count, v2);
+        return;
+    }
+    let mid = |a: [f32; 3], b: [f32; 3]| {
+        let mut m = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        normalize3(&mut m);
+        m
+    };
+    let v01 = mid(v0, v1);
+    let v12 = mid(v1, v2);
+    let v20 = mid(v2, v0);
+    subdivide_nrm(depth - 1, v0, v01, v20, table, count);
+    subdivide_nrm(depth - 1, v1, v12, v01, table, count);
+    subdivide_nrm(depth - 1, v2, v20, v12, table, count);
+    subdivide_nrm(depth - 1, v01, v12, v20, table, count);
+}
+
+pub fn gen_normal_table(depth: u8, table: *mut f32) -> u32 {
+    if table.is_null() {
+        return 0;
+    }
+    let mut count = 0u32;
+    for i in (0..8).rev() {
+        let [a, b, c] = NORMAL_ONDEX[i];
+        subdivide_nrm(depth, NORMAL_ODATA[a as usize], NORMAL_ODATA[b as usize], NORMAL_ODATA[c as usize], table, &mut count);
+    }
+    count
+}
+
 fn pack_color(c: [u8; 4]) -> u32 {
     ((c[0] as u32) << 24) | ((c[1] as u32) << 16) | ((c[2] as u32) << 8) | c[3] as u32
 }
