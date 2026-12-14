@@ -824,8 +824,6 @@ impl GraphicsProcessor {
             } else {
                 (src_w, src_h)
             };
-            self.tex_copy_dst_w = 0;
-            self.tex_copy_dst_h = 0;
 
             if let Some(fmt) = resolved {
                 let (w, h) = (dst_w, dst_h);
