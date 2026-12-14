@@ -1813,7 +1813,14 @@ impl Gx {
         } else {
             wd
         };
-        let stride = Self::get_tex_buffer_size(pitch_w, 1, fmt, false, 0);
+        let copy_code = match fmt {
+            8 => 0,
+            9 => 1,
+            _ => fmt,
+        };
+        let stride = recko::flipper::gx::texture::CopyFormat::from_u8_color(copy_code as u8)
+            .map(|f| recko::flipper::gx::texture::encoded_row_bytes(pitch_w as u32, f) as u32)
+            .unwrap_or_else(|| Self::get_tex_buffer_size(pitch_w, 1, fmt, false, 0));
         self.bp_write_reg(0x49, left as u32 | ((top as u32) << 10));
         self.bp_write_reg(
             0x4A,
@@ -1823,8 +1830,8 @@ impl Gx {
         self.bp_write_reg(0x4D, (stride >> 5) & 0x3FF);
         self.bp_write_reg(0x4E, 0x100);
         let mut cmd = 0u32;
-        setf(&mut cmd, 4, 3, fmt & 7);
-        setf(&mut cmd, 3, 1, (fmt >> 3) & 1);
+        setf(&mut cmd, 4, 3, copy_code & 7);
+        setf(&mut cmd, 3, 1, (copy_code >> 3) & 1);
         setf(&mut cmd, 9, 1, mipmap as u32);
         setf(&mut cmd, 11, 1, clear as u32);
         self.bp_write_reg(0x52, cmd);
