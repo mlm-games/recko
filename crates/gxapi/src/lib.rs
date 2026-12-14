@@ -1734,29 +1734,31 @@ impl Gx {
     pub fn destroy_tlut_obj(&mut self, _obj: &mut TlutObj) {}
 
     pub fn invalidate_all_textures_only(&mut self) {
-        self.gp.invalidate_all_textures();
+        self.gp.invalidate_texture_hashes();
     }
 
     pub fn invalidate_tex_all(&mut self, sink: &mut dyn RenderSink) {
         self.flush(sink);
-        self.gp.invalidate_all_textures();
-        sink.exec(recko::host::GxAction::InvalidateStateCaches);
+        self.gp.invalidate_texture_hashes();
     }
 
     pub fn invalidate_tex_region(&mut self, addr: u32, size: u32, sink: &mut dyn RenderSink) {
         self.flush(sink);
         let end = addr.saturating_add(size.max(1));
+        let overlaps = |start: u32, len: u64| (start as u64) < end as u64 && (addr as u64) < start as u64 + len;
         for (slot, tex) in self.gp.cur_textures.iter().enumerate() {
-            if let Some(tex) = tex
-                && (tex.ram_addr as u32) < end
-                && addr < (tex.ram_addr as u32).saturating_add(1 << 20)
-            {
-                self.gp.tex_dirty |= 1 << slot;
+            if let Some(tex) = tex {
+                let len = (tex.width as u64) * (tex.height as u64) * 4;
+                if overlaps(tex.ram_addr as u32, len) {
+                    self.gp.tex_dirty |= 1 << slot;
+                }
             }
         }
-        self.gp
-            .texture_hashes
-            .retain(|key, _| !(key.ram_addr >= addr && key.ram_addr < end));
+        self.gp.texture_hashes.retain(|key, hash| {
+            let (w, h, fmt, levels) = hash.layout;
+            let len = recko::flipper::gx::texture::mip_data_size(w, h, fmt, levels) as u64;
+            !overlaps(key.ram_addr, len)
+        });
         sink.exec(recko::host::GxAction::InvalidateTexRegion { addr, len: size.max(1) });
     }
 
@@ -2200,6 +2202,14 @@ impl Gx {
     pub fn draw_done(&mut self, sink: &mut dyn RenderSink) {
         self.draw_done_reg();
         self.flush(sink);
+        if let Some(cb) = self.draw_done_cb {
+            cb();
+        }
+    }
+
+    pub fn draw_done_no_backend(&mut self) {
+        self.draw_done_reg();
+        self.flush_fifo();
         if let Some(cb) = self.draw_done_cb {
             cb();
         }

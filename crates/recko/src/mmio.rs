@@ -86,6 +86,7 @@ pub struct RamView<'a> {
     pub mem1: &'a [u8],
     pub mem2: &'a [u8],
     pub memory_page_generations: &'a [u64],
+    pub externally_owned: bool,
 }
 
 impl<'a> RamView<'a> {
@@ -132,6 +133,7 @@ pub struct RamViewMut<'a> {
     pub mem1: &'a mut [u8],
     pub mem2: &'a mut [u8],
     pub memory_page_generations: &'a [u64],
+    pub externally_owned: bool,
 }
 
 impl<'a> RamViewMut<'a> {
@@ -141,6 +143,7 @@ impl<'a> RamViewMut<'a> {
             mem1: self.mem1,
             mem2: self.mem2,
             memory_page_generations: self.memory_page_generations,
+            externally_owned: self.externally_owned,
         }
     }
 
@@ -628,16 +631,19 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             mem1: &self.ram,
             mem2: &self.mem2,
             memory_page_generations: &self.memory_page_generations,
+            externally_owned: matches!(self.ram, RamStorage::Borrowed { .. }),
         }
     }
 
     /// Mutable counterpart.
     #[inline(always)]
     pub fn ram_view_mut(&mut self) -> RamViewMut<'_> {
+        let externally_owned = matches!(self.ram, RamStorage::Borrowed { .. });
         RamViewMut {
             mem1: &mut self.ram,
             mem2: &mut self.mem2,
             memory_page_generations: &self.memory_page_generations,
+            externally_owned,
         }
     }
 

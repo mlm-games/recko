@@ -213,6 +213,10 @@ impl GraphicsProcessor {
         if let Some(&addr) = self.copy_id_map.get(&host_addr) {
             return addr;
         }
+        if self.next_copy_id >= 0x1000 {
+            self.copy_id_map.clear();
+            self.next_copy_id = 0;
+        }
         let addr = 0x1000_0000u32.wrapping_add(self.next_copy_id.wrapping_mul(0x1_0000));
         self.next_copy_id = self.next_copy_id.wrapping_add(1);
         self.copy_id_map.insert(host_addr, addr);

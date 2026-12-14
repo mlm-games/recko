@@ -251,7 +251,12 @@ fn drain_buf<const SYSTEM: SystemId>(
                             fifo[pos + 9],
                             fifo[pos + 10],
                         ]);
-                        let phys = addr.wrapping_sub(ram_base) as u32;
+                        let mem_len = mmio.ram_view().mem1.len() as u64;
+                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
+                            (addr - ram_base) as u32
+                        } else {
+                            gp.synth_copy_addr(addr)
+                        };
                         gp.cp_regs[ARRAY_BASE_REG + idx] = phys & 0x3FFF_FFFF;
                         if fifo[pos + 15] != 0 {
                             gp.array_le_mask |= 1 << idx;

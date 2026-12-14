@@ -302,13 +302,20 @@ impl GxRenderer {
                     && *mip_levels == 1
                     && self.efb_copy_entry(tid.ram_addr, *fmt, *width, *height).is_some();
 
-                assert!(
-                    !reference_only || keep_cached,
-                    "pending EFB texture missing from renderer cache"
-                );
+                if reference_only && !keep_cached {
+                    tracing::warn!(
+                        ram_addr = format!("{:#010X}", tid.ram_addr),
+                        width = *width,
+                        height = *height,
+                        "pending EFB texture missing from renderer cache; skipping bind"
+                    );
+                    return;
+                }
 
                 if reference_only {
-                    let entry = self.efb_copy_entry(tid.ram_addr, *fmt, *width, *height).unwrap();
+                    let Some(entry) = self.efb_copy_entry(tid.ram_addr, *fmt, *width, *height) else {
+                        return;
+                    };
                     let (tex, view) = (entry.texture.clone(), entry.view.clone());
                     if self.texture_cache.get(&tid).is_some_and(|cached| cached.texture == tex) {
                         return;
@@ -452,15 +459,21 @@ impl GxRenderer {
                     self.flush_draws_keep_vertices(device, queue);
                 }
 
-                let entry = self
-                    .efb_copy_entry_for(id.ram_addr, *width, *height)
-                    .expect("missing palette EFB copy");
+                let Some(entry) = self.efb_copy_entry_for(id.ram_addr, *width, *height) else {
+                    tracing::warn!(
+                        ram_addr = format!("{:#010X}", id.ram_addr),
+                        "missing palette EFB copy; skipping palette load"
+                    );
+                    return;
+                };
                 let format = entry.format;
-                let source = entry
-                    .palette_source
-                    .as_ref()
-                    .expect("missing native EFB snapshot")
-                    .clone();
+                let Some(source) = entry.palette_source.clone() else {
+                    tracing::warn!(
+                        ram_addr = format!("{:#010X}", id.ram_addr),
+                        "missing native EFB snapshot; skipping palette load"
+                    );
+                    return;
+                };
                 debug_assert_eq!((source.width(), source.height()), (*width, *height));
 
                 let existing = self.texture_cache.get(id).filter(|cached| {
