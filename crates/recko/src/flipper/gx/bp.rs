@@ -511,11 +511,11 @@ impl GraphicsProcessor {
         // must fall back to a RAM decode.
         let raw_size = texture::mip_data_size(width, height, format, mip_levels);
         let Some(&stored) = self.efb_copy_hashes.get(&(addr, raw_size as u32)) else {
-            return false;
+            return (0x1000_0000..0x2000_0000).contains(&addr);
         };
         match ram.slice(addr as usize, raw_size) {
             Some(slice) => twox_hash::xxhash3_64::Hasher::oneshot(slice) == stored,
-            None => false,
+            None => (0x1000_0000..0x2000_0000).contains(&addr),
         }
     }
 
@@ -547,6 +547,17 @@ impl GraphicsProcessor {
     /// snapshot. Called right before each draw call, when SETMODE0 +
     /// SETIMAGE0-3 + SETTLUT are guaranteed to describe one consistent
     /// texture regardless of the order the game wrote them in.
+    pub fn invalidate_all_textures(&mut self) {
+        self.texture_hashes.clear();
+        self.efb_copy_hashes.clear();
+        self.tex_dirty = self
+            .cur_textures
+            .iter()
+            .enumerate()
+            .fold(0u8, |dirty, (slot, tex)| if tex.is_some() { dirty | (1 << slot) } else { dirty });
+        self.frame_state_dirty = true;
+    }
+
     pub fn snapshot_dirty_textures(&mut self, renderer: &mut dyn RenderSink, ram: &RamView<'_>) {
         while self.tex_dirty != 0 {
             let slot = self.tex_dirty.trailing_zeros() as usize;
@@ -785,8 +796,18 @@ impl GraphicsProcessor {
                 texture::CopyFormat::from_u8_color(copy_format)
             };
 
+            let (dst_w, dst_h) = if self.tex_copy_dst_w > 0 && self.tex_copy_dst_h > 0 {
+                (self.tex_copy_dst_w, self.tex_copy_dst_h)
+            } else if half {
+                ((src_w / 2).max(1), (src_h / 2).max(1))
+            } else {
+                (src_w, src_h)
+            };
+            self.tex_copy_dst_w = 0;
+            self.tex_copy_dst_h = 0;
+
             if let Some(fmt) = resolved {
-                let (w, h) = if half { (src_w / 2, src_h / 2) } else { (src_w, src_h) };
+                let (w, h) = (dst_w, dst_h);
                 let row_bytes = texture::encoded_row_bytes(w, fmt);
                 let row_count = texture::encoded_row_count(h, fmt);
 
@@ -811,6 +832,8 @@ impl GraphicsProcessor {
                 src_y,
                 src_w,
                 src_h,
+                dst_w,
+                dst_h,
                 copy_format,
                 mipmap: half,
                 stride: dest_stride,
@@ -942,19 +965,31 @@ fn texture_data_changed(
     layout: (u32, u32, draw::TextureFormat, u32),
 ) -> bool {
     let format = layout.2;
-    let mut hash = twox_hash::xxhash3_64::Hasher::oneshot(tex);
-    if format.is_paletted() {
+    let palette_hash = if format.is_paletted() {
         let palette_bytes: &[u8] = bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
-        hash ^= twox_hash::xxhash3_64::Hasher::oneshot(palette_bytes);
-        // Palette pixel format is part of the visual state too, so fold it
-        // into the hash or a format switch alone wouldn't force a redecode.
-        hash ^= tlut.format as u64;
+        twox_hash::xxhash3_64::Hasher::oneshot(palette_bytes) ^ (tlut.format as u64)
+    } else {
+        0
+    };
+
+    if memory_generation != 0
+        && memory_generation != u64::MAX
+        && let Some(prev) = hashes.get(&cache_id)
+        && prev.generation == memory_generation
+        && prev.layout == layout
+        && prev.palette_hash == palette_hash
+    {
+        return false;
     }
+
+    let mut hash = twox_hash::xxhash3_64::Hasher::oneshot(tex);
+    hash ^= palette_hash;
 
     let prev = hashes.insert(
         cache_id,
         texture::TextureHash {
             hash,
+            palette_hash,
             generation: memory_generation,
             layout,
         },

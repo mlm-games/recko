@@ -274,6 +274,33 @@ impl EfbCopyEntry {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EfbCopyKey {
+    pub dest_addr: Address,
+    pub width: u32,
+    pub height: u32,
+    pub format: recko::flipper::gx::texture::CopyFormat,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CopySourceKey {
+    Efb,
+    Offscreen(u32, u32),
+}
+
+#[derive(Clone)]
+pub(crate) struct OffscreenTarget {
+    pub guest_w: u32,
+    pub guest_h: u32,
+    pub _color_msaa: wgpu::Texture,
+    pub color_msaa_view: wgpu::TextureView,
+    pub color: wgpu::Texture,
+    pub color_view: wgpu::TextureView,
+    pub _depth: wgpu::Texture,
+    pub depth_view: wgpu::TextureView,
+    pub needs_clear: bool,
+}
+
 /// Layout of [`GxRenderer::draw_buffer`]: a single backing wgpu buffer with
 /// usage `COPY_DST | UNIFORM | VERTEX | INDEX` that holds all per-frame
 /// upload data in four sections at fixed offsets.
@@ -327,7 +354,11 @@ pub struct GxRenderer {
     pub(crate) texture_pack: texture_pack::TexturePack,
     // Retired LoadTexture allocations grouped by (w, h, mip levels).
     pub(crate) texture_pool: FxHashMap<(u32, u32, u32), Vec<wgpu::Texture>>,
-    pub(crate) efb_copy_cache: FxHashMap<Address, EfbCopyEntry>,
+    pub(crate) efb_copy_cache: FxHashMap<EfbCopyKey, EfbCopyEntry>,
+    pub(crate) offscreen_cache: FxHashMap<(u32, u32), OffscreenTarget>,
+    pub(crate) current_offscreen: Option<OffscreenTarget>,
+    pub(crate) suspended_viewport: Option<Viewport>,
+    pub(crate) suspended_scissor: Option<Scissor>,
     pub(crate) palette_converter: palette::PaletteConverter,
     pub(crate) efb_copy_pool: FxHashMap<(u32, u32), Vec<(wgpu::Texture, wgpu::TextureView)>>,
     pub(crate) efb_pack_pipelines: render::EfbPackPipelines,
@@ -397,6 +428,17 @@ pub struct GxRenderer {
     pub(crate) xfb_copy_bind_group: wgpu::BindGroup,
     pub(crate) efb_color_readback_uniform_buffer: wgpu::Buffer,
     pub(crate) efb_color_readback_bind_group: wgpu::BindGroup,
+    pub(crate) xfb_copy_sampler: wgpu::Sampler,
+    pub(crate) xfb_copy_bg_layout: wgpu::BindGroupLayout,
+    pub(crate) efb_depth_resolve_bg_layout: wgpu::BindGroupLayout,
+    pub(crate) xfb_copy_bgs: FxHashMap<CopySourceKey, wgpu::BindGroup>,
+    pub(crate) efb_readback_bgs: FxHashMap<CopySourceKey, wgpu::BindGroup>,
+    pub(crate) depth_resolve_bgs: FxHashMap<CopySourceKey, wgpu::BindGroup>,
+    pub(crate) depth_cache_bgs: FxHashMap<CopySourceKey, wgpu::BindGroup>,
+    pub(crate) depth_snapshot_requested: bool,
+    pub(crate) depth_snapshot_pending: Option<PendingDepthSnapshot>,
+    pub(crate) depth_snapshot_latest: Option<(u32, u32, Vec<u32>)>,
+    pub(crate) next_depth_snapshot: std::time::Instant,
     // Region-scoped EFB clear.
     pub(crate) efb_clear: clear::EfbClear,
     pub(crate) pending_command_buffers: Vec<wgpu::CommandBuffer>,
@@ -435,6 +477,7 @@ pub(crate) struct DrawRecord {
     pub packed_vertex_byte_offset: u32,
     /// Bytes per vertex in the packed stream, see [`packed_vertex_stride`].
     pub packed_vertex_stride: u32,
+    pub uncullable: bool,
 }
 
 /// Bytes per vertex in the packed stream. Matches the WESL `VsIn` layout
@@ -442,6 +485,16 @@ pub(crate) struct DrawRecord {
 /// (12 bytes each).
 pub(crate) fn packed_vertex_stride(active_texcoords: u8) -> u32 {
     68 + 12 * active_texcoords as u32
+}
+
+pub(crate) struct PendingDepthSnapshot {
+    pub buffer: wgpu::Buffer,
+    pub capacity: u64,
+    pub size: u64,
+    pub stride: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rx: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
 }
 
 pub(crate) struct PendingWriteback {
@@ -998,6 +1051,10 @@ impl GxRenderer {
             texture_pack: texture_pack::TexturePack::default(),
             texture_pool: FxHashMap::default(),
             efb_copy_cache: FxHashMap::default(),
+            offscreen_cache: FxHashMap::default(),
+            current_offscreen: None,
+            suspended_viewport: None,
+            suspended_scissor: None,
             palette_converter,
             efb_copy_pool: FxHashMap::default(),
             efb_pack_pipelines,
@@ -1054,6 +1111,17 @@ impl GxRenderer {
             xfb_copy_bind_group,
             efb_color_readback_uniform_buffer,
             efb_color_readback_bind_group,
+            xfb_copy_sampler,
+            xfb_copy_bg_layout: xfb_copy_bind_group_layout,
+            efb_depth_resolve_bg_layout,
+            xfb_copy_bgs: FxHashMap::default(),
+            efb_readback_bgs: FxHashMap::default(),
+            depth_resolve_bgs: FxHashMap::default(),
+            depth_cache_bgs: FxHashMap::default(),
+            depth_snapshot_requested: false,
+            depth_snapshot_pending: None,
+            depth_snapshot_latest: None,
+            next_depth_snapshot: std::time::Instant::now(),
             efb_clear,
             pending_command_buffers: Vec::with_capacity(8),
             texture_decoder: texture_decode::TextureDecoder::new(device),
@@ -1117,6 +1185,12 @@ impl GxRenderer {
 
     pub fn efb_texture(&self) -> &wgpu::Texture {
         &self.efb_texture
+    }
+
+    pub fn offscreen_guest_size(&self) -> Option<(u32, u32)> {
+        self.current_offscreen
+            .as_ref()
+            .map(|offscreen| (offscreen.guest_w, offscreen.guest_h))
     }
 
     pub fn efb_view(&self) -> &wgpu::TextureView {
@@ -1225,14 +1299,23 @@ impl GxRenderer {
         }
 
         let mut encoder = self.take_or_create_encoder(device);
+        let (guest_w, guest_h) = self.source_guest_size();
+        let (msaa_view, resolve_view, depth_view) = match &self.current_offscreen {
+            Some(offscreen) => (
+                offscreen.color_msaa_view.clone(),
+                offscreen.color_view.clone(),
+                offscreen.depth_view.clone(),
+            ),
+            None => (self.efb_msaa_view.clone(), self.efb_view.clone(), self.efb_depth_view.clone()),
+        };
         let did_clear = self.efb_clear.clear_region_masked(
             queue,
             &mut encoder,
-            &self.efb_msaa_view,
-            &self.efb_view,
-            &self.efb_depth_view,
-            self.scaled(EFB_WIDTH),
-            self.scaled(EFB_HEIGHT),
+            &msaa_view,
+            &resolve_view,
+            &depth_view,
+            self.scaled(guest_w),
+            self.scaled(guest_h),
             self.scaled(x),
             self.scaled(y),
             self.scaled(w),

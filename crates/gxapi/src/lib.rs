@@ -462,25 +462,35 @@ impl Gx {
     }
 
     pub fn alias_mem1(&mut self, base: *mut u8, size: usize) {
-        let old = std::mem::replace(
-            &mut self.mmio.ram,
-            unsafe { Vec::from_raw_parts(base, size, size) },
-        );
-        drop(old);
+        self.mmio.alias_mem1(base, size);
+    }
+
+    pub fn guest_addr_for_ptr(&mut self, ptr: usize) -> u32 {
+        let base = self.mmio.ram.as_ptr() as usize;
+        let len = self.mmio.ram.len();
+        if ptr >= base && ptr < base + len {
+            (ptr - base) as u32
+        } else {
+            self.gp.synth_copy_addr(ptr as u64)
+        }
+    }
+
+    pub fn reset_for_new_backend(&mut self) {
+        self.gp.invalidate_all_textures();
     }
 
     pub fn set_line_width(&mut self, width: u8, offs: u32) {
-        let reg = &mut self.bp[0x68];
+        let reg = &mut self.bp[0x22];
         setf(reg, 0, 8, width as u32);
         setf(reg, 16, 3, offs);
-        self.bp(0x68);
+        self.bp(0x22);
     }
 
     pub fn set_point_size(&mut self, point_size: u8, tex_offsets: u32) {
-        let reg = &mut self.bp[0x68];
+        let reg = &mut self.bp[0x22];
         setf(reg, 8, 8, point_size as u32);
         setf(reg, 19, 3, tex_offsets);
-        self.bp(0x68);
+        self.bp(0x22);
     }
 
     pub fn enable_tex_offsets(&mut self, coord: u32, line_enable: bool, point_enable: bool) {
@@ -1720,7 +1730,32 @@ impl Gx {
 
     pub fn destroy_tlut_obj(&mut self, _obj: &mut TlutObj) {}
 
-    pub fn invalidate_tex_all(&mut self) {}
+    pub fn invalidate_all_textures_only(&mut self) {
+        self.gp.invalidate_all_textures();
+    }
+
+    pub fn invalidate_tex_all(&mut self, sink: &mut dyn RenderSink) {
+        self.flush(sink);
+        self.gp.invalidate_all_textures();
+        sink.exec(recko::host::GxAction::InvalidateStateCaches);
+    }
+
+    pub fn invalidate_tex_region(&mut self, addr: u32, size: u32, sink: &mut dyn RenderSink) {
+        self.flush(sink);
+        let end = addr.saturating_add(size.max(1));
+        for (slot, tex) in self.gp.cur_textures.iter().enumerate() {
+            if let Some(tex) = tex
+                && (tex.ram_addr as u32) < end
+                && addr < (tex.ram_addr as u32).saturating_add(1 << 20)
+            {
+                self.gp.tex_dirty |= 1 << slot;
+            }
+        }
+        self.gp
+            .texture_hashes
+            .retain(|key, _| !(key.ram_addr >= addr && key.ram_addr < end));
+        sink.exec(recko::host::GxAction::InvalidateTexRegion { addr, len: size.max(1) });
+    }
 
     pub fn set_tex_coord_scale_manually(&mut self, coord: u32, enable: bool, ss: u16, ts: u16) {
         if enable {
@@ -1758,8 +1793,21 @@ impl Gx {
 
     pub fn copy_tex(&mut self, dest: u32, clear: bool) {
         let (left, top, wd, ht) = self.copy_src;
-        let (dwd, _dht, fmt, mipmap) = self.copy_dst;
-        let pitch_w = if mipmap { dwd.min(wd / 2) } else { dwd.max(wd) };
+        let (dwd, dht, fmt, mipmap) = self.copy_dst;
+        if dwd > 0 && dht > 0 {
+            self.w8(0x50);
+            self.w16(0x0036);
+            self.w32(dwd as u32);
+            self.w32(dht as u32);
+            self.w32(fmt);
+        }
+        let pitch_w = if dwd > 0 {
+            dwd
+        } else if mipmap {
+            (wd / 2).max(1)
+        } else {
+            wd
+        };
         let stride = Self::get_tex_buffer_size(pitch_w, 1, fmt, false, 0);
         self.bp_write_reg(0x49, left as u32 | ((top as u32) << 10));
         self.bp_write_reg(
@@ -1903,10 +1951,47 @@ impl Gx {
         self.cp((0x90 + f) as u8, c);
     }
 
-    pub fn set_array(&mut self, attr: u32, addr: u32, stride: u32) {
+    pub fn set_array(&mut self, attr: u32, addr: u32, size: u32, stride: u32, little_endian: bool) {
+        let attr = if attr == gx::VA_NBT { gx::VA_NRM } else { attr };
         let cp_idx = (attr.saturating_sub(gx::VA_POS)) as u8;
-        self.cp((0xA0 + cp_idx) as u8, addr);
+        let host_addr = (self.mmio.ram.as_ptr() as u64).wrapping_add(addr as u64);
+        self.w8(0x50);
+        self.w16((0x10 + cp_idx as u16) as u16);
+        self.out().extend_from_slice(&host_addr.to_be_bytes());
+        self.w32(size);
+        self.w8(little_endian as u8);
         self.cp((0xB0 + cp_idx) as u8, stride);
+    }
+
+    pub fn create_frame_buffer(&mut self, width: u32, height: u32) {
+        self.w8(0x50);
+        self.w16(0x0039);
+        self.w32(width);
+        self.w32(height);
+    }
+
+    pub fn restore_frame_buffer(&mut self) {
+        self.w8(0x50);
+        self.w16(0x003A);
+    }
+
+    pub fn destroy_copy_tex(&mut self, raw: usize, sink: &mut dyn RenderSink) {
+        let base = self.mmio.ram.as_ptr() as usize;
+        let len = self.mmio.ram.len();
+        let guest = if raw >= base && raw < base + len {
+            (raw - base) as u32
+        } else {
+            match self.gp.copy_addr_for(raw as u64) {
+                Some(addr) => addr,
+                None => 0,
+            }
+        };
+        if guest == 0 && !(raw >= base && raw < base + len) {
+            return;
+        }
+        self.gp.forget_copy_addr(raw as u64);
+        self.flush(sink);
+        sink.exec(recko::host::GxAction::InvalidateEfbCopies { dest_addr: guest });
     }
 
     pub fn begin(&mut self, primitive: u32, fmt: u32, nverts: u16) {
@@ -2219,12 +2304,8 @@ impl Gx {
     pub fn invalidate_vtx_cache(&mut self) {
         self.w8(0x48);
     }
-    pub fn invalidate_tex_region(&mut self, _addr: u32, _size: u32) {}
-
     pub fn draw_sphere(&mut self, _num_major: u8, _num_minor: u8) {}
     pub fn draw_cylinder(&mut self, _num_segments: u8) {}
-    pub fn create_frame_buffer(&mut self) {}
-    pub fn destroy_copy_tex(&mut self, _dest: u32) {}
 }
 
 impl Default for Gx {

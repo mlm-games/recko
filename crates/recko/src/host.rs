@@ -145,6 +145,23 @@ pub enum GxAction {
         pixels: Vec<u32>,
     },
 
+    BeginOffscreen { width: u32, height: u32 },
+
+    EndOffscreen,
+
+    RequestDepthSnapshot,
+
+    FlushFrame,
+
+    InvalidateEfbCopies {
+        dest_addr: Address,
+    },
+
+    InvalidateTexRegion {
+        addr: Address,
+        len: u32,
+    },
+
     /// Copy an EFB region back into system RAM, encoded in a GX texture
     /// format. The renderer does a GPU readback, converts the pixels to
     /// `copy_format`, and ships the encoded bytes back over the writeback
@@ -162,6 +179,8 @@ pub enum GxAction {
         src_y: u32,
         src_w: u32,
         src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
         copy_format: u8,
         mipmap: bool,
         stride: u32,
@@ -192,6 +211,7 @@ pub struct DrawSegment {
     pub primitive: Primitive,
     pub base_vertex: u32,
     pub vertex_count: u32,
+    pub uncullable: bool,
 }
 
 #[derive(Debug, Default)]
@@ -323,6 +343,18 @@ pub trait RenderSink: Send {
 
     fn capture_efb_depth(&mut self) -> Option<Vec<u32>> {
         None
+    }
+
+    fn request_efb_depth_snapshot(&mut self) {
+        self.exec(GxAction::RequestDepthSnapshot);
+    }
+
+    fn peek_efb_depth_snapshot(&mut self, _x: u32, _y: u32) -> u32 {
+        0
+    }
+
+    fn flush_frame(&mut self) {
+        self.exec(GxAction::FlushFrame);
     }
 
     fn exec_draw(&mut self, segment: DrawSegment, state: Option<DrawState>) {
