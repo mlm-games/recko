@@ -1956,16 +1956,24 @@ impl Gx {
         self.cp((0x90 + f) as u8, c);
     }
 
-    pub fn set_array(&mut self, attr: u32, addr: u32, size: u32, stride: u32, little_endian: bool) {
+    pub fn set_array(&mut self, attr: u32, host_addr: u64, size: u32, stride: u32, little_endian: bool) {
         let attr = if attr == gx::VA_NBT { gx::VA_NRM } else { attr };
         let cp_idx = (attr.saturating_sub(gx::VA_POS)) as u8;
-        let host_addr = (self.mmio.ram.as_ptr() as u64).wrapping_add(addr as u64);
         self.w8(0x50);
-        self.w16((0x10 + cp_idx as u16) as u16);
+        self.w16(0x10 + cp_idx as u16);
         self.out().extend_from_slice(&host_addr.to_be_bytes());
         self.w32(size);
         self.w8(little_endian as u8);
         self.cp((0xB0 + cp_idx) as u8, stride);
+    }
+
+    pub fn set_array_host(&mut self, attr: u32, raw: usize, size: u32, stride: u32, little_endian: bool) {
+        let base = self.mmio.ram.as_ptr() as usize;
+        let len = self.mmio.ram.len();
+        if raw < base || raw >= base + len {
+            let _ = unsafe { self.mmio.register_external_range(raw, size as usize) };
+        }
+        self.set_array(attr, raw as u64, size, stride, little_endian);
     }
 
     pub fn create_frame_buffer(&mut self, width: u32, height: u32) {

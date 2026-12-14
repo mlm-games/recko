@@ -254,6 +254,7 @@ impl RenderWorker {
                 mem2,
                 memory_page_generations: &[],
                 externally_owned: false,
+                external: &[],
             }
         };
         #[cfg(feature = "gx-stats")]

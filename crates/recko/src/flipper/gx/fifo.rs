@@ -245,13 +245,16 @@ fn drain_buf<const SYSTEM: SystemId>(
                             fifo[pos + 9],
                             fifo[pos + 10],
                         ]);
-                        let mem_len = mmio.ram_view().mem1.len() as u64;
+                        let view = mmio.ram_view();
+                        let mem_len = view.mem1.len() as u64;
                         let phys = if addr >= ram_base && addr < ram_base + mem_len {
                             (addr - ram_base) as u32
+                        } else if let Some(tag) = view.external_tag(addr as usize) {
+                            tag
                         } else {
                             gp.synth_copy_addr(addr)
                         };
-                        gp.cp_regs[ARRAY_BASE_REG + idx] = phys & 0x3FFF_FFFF;
+                        gp.cp_regs[ARRAY_BASE_REG + idx] = phys;
                         if fifo[pos + 15] != 0 {
                             gp.array_le_mask |= 1 << idx;
                         } else {
@@ -296,18 +299,37 @@ fn drain_buf<const SYSTEM: SystemId>(
                         }
                         pos += 11;
                     }
+                    0x0034 => {
+                        if remaining < 11 {
+                            break;
+                        }
+                        let addr = u64::from_be_bytes([
+                            fifo[pos + 3],
+                            fifo[pos + 4],
+                            fifo[pos + 5],
+                            fifo[pos + 6],
+                            fifo[pos + 7],
+                            fifo[pos + 8],
+                            fifo[pos + 9],
+                            fifo[pos + 10],
+                        ]);
+                        let mem_len = mmio.ram_view().mem1.len() as u64;
+                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
+                            (addr - ram_base) as u32
+                        } else {
+                            gp.copy_addr_for(addr).unwrap_or(0)
+                        };
+                        gp.forget_copy_addr(addr);
+                        if phys != 0 || (addr >= ram_base && addr < ram_base + mem_len) {
+                            renderer.exec(crate::host::GxAction::InvalidateEfbCopies { dest_addr: phys });
+                        }
+                        pos += 11;
+                    }
                     0x0035 => {
                         if remaining < 19 {
                             break;
                         }
                         let (left, top, wd, ht) = (be32(pos + 3), be32(pos + 7), be32(pos + 11), be32(pos + 15));
-                        {
-                            static SRC_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                            let n = SRC_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if n < 12 {
-                                eprintln!("recko-gx: aurora COPY_SRC ({left},{top}) {wd}x{ht}");
-                            }
-                        }
                         gp.bp_regs[BP_PE_COPY_SRC] = left | (top << 10);
                         gp.bp_regs[BP_PE_COPY_DIMS] =
                             wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);

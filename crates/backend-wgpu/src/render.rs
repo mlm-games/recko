@@ -385,6 +385,11 @@ impl GxRenderer {
         if width == 0 || height == 0 {
             return;
         }
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if self.scaled(width) > max_dim || self.scaled(height) > max_dim {
+            tracing::warn!(width, height, "offscreen target exceeds texture limits; ignoring");
+            return;
+        }
         let key = (width, height);
         if !self.offscreen_cache.contains_key(&key) {
             let scaled_w = self.scaled(width).max(1);
@@ -1333,7 +1338,8 @@ impl GxRenderer {
             "CopyEfbToTexture addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) fmt={copy_format_enum:?} mip={mipmap} stride={stride} depth={depth_copy}"
         );
 
-        let shader_readback = self.efb_scale > 1 || mipmap || !filter.is_identity();
+        let shader_readback =
+            self.efb_scale > 1 || mipmap || !filter.is_identity() || readback_width != width || readback_height != height;
         if shader_readback {
             Self::ensure_writeback_target(
                 device,

@@ -53,6 +53,17 @@ pub enum RamStorage {
 unsafe impl Send for RamStorage {}
 unsafe impl Sync for RamStorage {}
 
+#[derive(Clone, Copy)]
+pub struct ExternalRange {
+    pub base: usize,
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+pub const EXTERNAL_TAG_BASE: usize = 0x6000_0000;
+pub const EXTERNAL_TAG_STRIDE: usize = 0x0100_0000;
+pub const EXTERNAL_TAG_MAX: usize = 16;
+
 impl std::ops::Deref for RamStorage {
     type Target = [u8];
 
@@ -84,6 +95,7 @@ pub struct Mmio<const SYSTEM: SystemId> {
     #[cfg(feature = "jit")]
     pub(crate) jit_invalidate_all: bool,
     pub ram: RamStorage,
+    pub external_ranges: Vec<ExternalRange>,
     pub efb: Vec<u8>,
     pub hwr: Vec<u8>,
     pub ipl: Vec<u8>,
@@ -113,6 +125,7 @@ pub struct RamView<'a> {
     pub mem2: &'a [u8],
     pub memory_page_generations: &'a [u64],
     pub externally_owned: bool,
+    pub external: &'a [ExternalRange],
 }
 
 impl<'a> RamView<'a> {
@@ -124,6 +137,12 @@ impl<'a> RamView<'a> {
         let end = addr.checked_add(len)?;
         if addr < self.mem1.len() {
             (end <= self.mem1.len()).then(|| &self.mem1[addr..end])
+        } else if (EXTERNAL_TAG_BASE..EXTERNAL_TAG_BASE + EXTERNAL_TAG_MAX * EXTERNAL_TAG_STRIDE).contains(&addr) {
+            let rel = addr - EXTERNAL_TAG_BASE;
+            let range = self.external.get(rel / EXTERNAL_TAG_STRIDE)?;
+            let off = rel % EXTERNAL_TAG_STRIDE;
+            let range_end = off.checked_add(len)?;
+            (range_end <= range.len).then(|| unsafe { std::slice::from_raw_parts(range.ptr.add(off), len) })
         } else if (MEM2_BASE as usize..).contains(&addr) {
             let off = addr - MEM2_BASE as usize;
             let end_off = off.checked_add(len)?;
@@ -152,6 +171,13 @@ impl<'a> RamView<'a> {
 
         self.memory_page_generations.get(first..=last)?.iter().copied().max()
     }
+
+    pub fn external_tag(&self, host_addr: usize) -> Option<u32> {
+        self.external
+            .iter()
+            .position(|range| host_addr >= range.base && host_addr < range.base + range.len)
+            .map(|idx| (EXTERNAL_TAG_BASE + idx * EXTERNAL_TAG_STRIDE + (host_addr - self.external[idx].base)) as u32)
+    }
 }
 
 /// Mutable counterpart of `RamView`. Used by EFB writeback into RAM.
@@ -160,6 +186,7 @@ pub struct RamViewMut<'a> {
     pub mem2: &'a mut [u8],
     pub memory_page_generations: &'a [u64],
     pub externally_owned: bool,
+    pub external: &'a [ExternalRange],
 }
 
 impl<'a> RamViewMut<'a> {
@@ -170,6 +197,7 @@ impl<'a> RamViewMut<'a> {
             mem2: self.mem2,
             memory_page_generations: self.memory_page_generations,
             externally_owned: self.externally_owned,
+            external: self.external,
         }
     }
 
@@ -229,6 +257,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             #[cfg(feature = "jit")]
             jit_invalidate_all: false,
             ram: RamStorage::Owned(ram),
+            external_ranges: Vec::new(),
             efb: vec![0; EFB_SIZE],
             hwr: vec![0; HW_REG_SIZE],
             ipl: vec![0; 0],
@@ -309,6 +338,26 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
                 .set_page(page, host)
                 .expect("cannot keep host fastmem and software LUT coherent");
         }
+    }
+
+    pub unsafe fn register_external_range(&mut self, base: usize, len: usize) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        if let Some(idx) = self.external_ranges.iter().position(|range| range.base == base) {
+            let range = &mut self.external_ranges[idx];
+            range.len = range.len.max(len);
+            return Some(idx);
+        }
+        if self.external_ranges.len() >= EXTERNAL_TAG_MAX {
+            return None;
+        }
+        self.external_ranges.push(ExternalRange {
+            base,
+            ptr: base as *const u8,
+            len,
+        });
+        Some(self.external_ranges.len() - 1)
     }
 
     pub fn alias_mem1(&mut self, base: *mut u8, len: usize) {
@@ -751,6 +800,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             mem2: &self.mem2,
             memory_page_generations: &self.memory_page_generations,
             externally_owned: matches!(self.ram, RamStorage::Borrowed { .. }),
+            external: &self.external_ranges,
         }
     }
 
@@ -763,6 +813,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             mem2: &mut self.mem2,
             memory_page_generations: &self.memory_page_generations,
             externally_owned,
+            external: &self.external_ranges,
         }
     }
 
