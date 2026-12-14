@@ -37,7 +37,7 @@ impl RenderSink for McpSink {
     fn peek_efb_depth(&mut self, x: u32, y: u32) -> u32 {
         let mut gx = self.gx.lock().unwrap();
         let depth = gx.peek_efb_depth(&self.device, &self.queue, x, y);
-        self.scratch.truncate(gx.scratch_vertices.len());
+        self.scratch.truncate(gx.scratch_vertices_len());
         depth
     }
 

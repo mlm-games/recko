@@ -8,7 +8,7 @@ recko = { path = "../recko", features = ["clap"] }
 image = { path = "../image" }
 backend-wgpu = { path = "../backend-wgpu" }
 disasm = { path = "../disasm" }
-wgpu = "29.0.3"
+wgpu = "30"
 pollster = "0.4.0"
 png = "0.18.1"
 rmcp = { version = "1.6.0", features = [

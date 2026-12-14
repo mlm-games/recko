@@ -60,6 +60,9 @@ pub struct ExternalRange {
     pub len: usize,
 }
 
+unsafe impl Send for ExternalRange {}
+unsafe impl Sync for ExternalRange {}
+
 pub const EXTERNAL_TAG_BASE: usize = 0x6000_0000;
 pub const EXTERNAL_TAG_STRIDE: usize = 0x0100_0000;
 pub const EXTERNAL_TAG_MAX: usize = 16;
