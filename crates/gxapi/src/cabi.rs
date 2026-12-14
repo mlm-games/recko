@@ -1148,7 +1148,7 @@ pub extern "C" fn GXInvalidateTexAll() {
 pub extern "C" fn GXInvalidateTexRegion(_region: *const c_void) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInitTexCacheRegion(_region: *mut c_void, _base: u32, _size: u32, _unknown0: u32, _unknown1: u32) {}
+pub extern "C" fn GXInitTexCacheRegion(_region: *mut c_void, _is_32b_mipmap: u8, _tmem_even: u32, _size_even: u32, _tmem_odd: u32, _size_odd: u32) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTlutRegion(_region: *mut c_void, _base: u32, _size: u32) {}
@@ -1577,8 +1577,12 @@ fn zero_out(p: *mut u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXPushDebugGroup() {
-    gx().push_debug_group();
+pub extern "C" fn GXPushDebugGroup(label: *const std::ffi::c_char) {
+    if label.is_null() {
+        return;
+    }
+    let label = unsafe { std::ffi::CStr::from_ptr(label) };
+    gx().push_debug_group(&label.to_string_lossy());
 }
 
 #[unsafe(no_mangle)]
@@ -1645,7 +1649,7 @@ pub extern "C" fn GXDrawIcosahedron() {}
 pub extern "C" fn GXDrawOctahedron() {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXDrawTorus(_a: f32, _b: f32, _c: u8, _d: u8) {}
+pub extern "C" fn GXDrawTorus(_rc: f32, _numc: u8, _numt: u8) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGenNormalTable(_table: *mut f32, _depth: u8) {}
@@ -1679,7 +1683,13 @@ pub extern "C" fn GXSaveCPUFifo(_fifo: *mut c_void) {}
 pub extern "C" fn GXRestoreCPUFifo(_fifo: *mut c_void) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXGetGPStatus(_status: *mut u32) {}
+pub extern "C" fn GXGetGPStatus(overhi: *mut u8, underlow: *mut u8, read_idle: *mut u8, cmd_idle: *mut u8, brkpt: *mut u8) {
+    for out in [overhi, underlow, read_idle, cmd_idle, brkpt] {
+        if !out.is_null() {
+            unsafe { *out = 1 };
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetGPStatus(_status: u32) {}

@@ -392,6 +392,12 @@ fn drain_buf<const SYSTEM: SystemId>(
                         renderer.exec(crate::host::GxAction::EndOffscreen);
                         pos += 3;
                     }
+                    0x1000 => {
+                        if remaining < 23 {
+                            break;
+                        }
+                        pos += 23;
+                    }
                     0x0040 => {
                         if remaining < 8 {
                             break;
