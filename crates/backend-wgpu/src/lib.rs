@@ -1187,6 +1187,10 @@ impl GxRenderer {
         &self.efb_texture
     }
 
+    pub fn scratch_vertices_len(&self) -> usize {
+        self.scratch_vertices.len()
+    }
+
     pub fn offscreen_guest_size(&self) -> Option<(u32, u32)> {
         self.current_offscreen
             .as_ref()

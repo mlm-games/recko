@@ -4033,7 +4033,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "wgpu 29.0.3",
+ "wgpu 30.0.0",
 ]
 
 [[package]]
