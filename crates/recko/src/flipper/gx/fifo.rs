@@ -312,18 +312,9 @@ fn drain_buf<const SYSTEM: SystemId>(
                         if remaining < 16 {
                             break;
                         }
-                        let (wd, ht, fmt) = (be32(pos + 3), be32(pos + 7), be32(pos + 11));
-                        gp.bp_regs[BP_PE_COPY_DIMS] =
-                            wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);
-                        let row = match fmt & 0xF {
-                            6 => wd * 4,
-                            4 | 5 => wd * 2,
-                            0 | 8 => (wd + 1) / 2,
-                            0xE => ((wd + 3) / 4) * 8,
-                            _ => wd,
-                        };
-                        let stride = row.div_ceil(32) * 32;
-                        gp.bp_regs[BP_PE_COPY_DST_STRIDE] = stride >> 5;
+                        let (wd, ht, _fmt) = (be32(pos + 3), be32(pos + 7), be32(pos + 11));
+                        gp.tex_copy_dst_w = wd;
+                        gp.tex_copy_dst_h = ht;
                         pos += 16;
                     }
                     0x0037 => {
@@ -340,27 +331,32 @@ fn drain_buf<const SYSTEM: SystemId>(
                             fifo[pos + 9],
                             fifo[pos + 10],
                         ]);
-                        let phys = addr.wrapping_sub(ram_base) as u32;
-                        {
-                            static DEST_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                            let n = DEST_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if n < 12 {
-                                eprintln!("recko-gx: aurora COPY_DEST addr={addr:#x} ram_base={ram_base:#x} phys={phys:#010x}");
-                            }
-                        }
+                        let mem_len = mmio.ram_view().mem1.len() as u64;
+                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
+                            (addr - ram_base) as u32
+                        } else {
+                            gp.synth_copy_addr(addr)
+                        };
                         gp.bp_regs[BP_PE_COPY_DST] = (phys >> 5) & 0xFF_FFFF;
                         pos += 11;
                     }
                     0x0038 => {
+                        renderer.request_efb_depth_snapshot();
                         pos += 3;
                     }
                     0x0039 => {
                         if remaining < 11 {
                             break;
                         }
+                        let width = be32(pos + 3);
+                        let height = be32(pos + 7);
+                        if width > 0 && height > 0 {
+                            renderer.exec(crate::host::GxAction::BeginOffscreen { width, height });
+                        }
                         pos += 11;
                     }
                     0x003A => {
+                        renderer.exec(crate::host::GxAction::EndOffscreen);
                         pos += 3;
                     }
                     0x0040 => {
@@ -378,6 +374,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                             let entry = [super::vertex::DrawBatchEntry {
                                 cmd: draw_cmd,
                                 vertex_count: byte_len / stride,
+                                expanded: false,
                             }];
                             let data = &fifo[pos + 8..pos + 8 + byte_len];
                             gp.create_draw_batch(mmio, renderer, data, &entry);
@@ -414,6 +411,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                             let entry = [super::vertex::DrawBatchEntry {
                                 cmd: draw_cmd,
                                 vertex_count: index_count,
+                                expanded: false,
                             }];
                             gp.create_draw_batch(mmio, renderer, &expanded, &entry);
                         }
@@ -502,6 +500,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                         batch_entries.push(super::vertex::DrawBatchEntry {
                             cmd: scan_cmd,
                             vertex_count: scan_count,
+                            expanded: false,
                         });
                         batch_data.extend_from_slice(&fifo[scan + 3..scan + scan_total]);
                         scan += scan_total;
@@ -516,6 +515,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                     let entry = [super::vertex::DrawBatchEntry {
                         cmd,
                         vertex_count: count,
+                        expanded: false,
                     }];
                     gp.create_draw_batch(mmio, renderer, vertex_data, &entry);
                     pos += total;

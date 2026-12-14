@@ -78,6 +78,7 @@ pub fn mip_data_size(width: u32, height: u32, format: TextureFormat, levels: u32
 #[derive(Clone, Copy)]
 pub struct TextureHash {
     pub hash: u64,
+    pub palette_hash: u64,
     pub generation: u64,
     pub layout: (u32, u32, TextureFormat, u32),
 }

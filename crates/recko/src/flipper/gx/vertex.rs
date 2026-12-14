@@ -22,6 +22,7 @@ use super::jit;
 pub(super) struct DrawBatchEntry {
     pub cmd: u8,
     pub vertex_count: usize,
+    pub expanded: bool,
 }
 
 fn filter_skipped_vertices(
@@ -63,6 +64,7 @@ fn filter_skipped_vertices(
         out_entries.push(DrawBatchEntry {
             cmd: entry.cmd,
             vertex_count,
+            expanded: false,
         });
         start = end;
     }
@@ -220,6 +222,11 @@ impl GraphicsProcessor {
         verts.reserve(decoded_count);
         self::dispatch_decode(self, mmio, cmd, data, decoded_count, verts);
 
+        let zfreeze = GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).z_freeze();
+        if !zfreeze {
+            self.update_depth_plane(entries, &verts[base_vertex as usize..]);
+        }
+
         let mut expanded_entries_storage: Vec<DrawBatchEntry> = Vec::new();
         let entries: &[DrawBatchEntry] = if entries.iter().any(|e| {
             matches!(
@@ -245,6 +252,13 @@ impl GraphicsProcessor {
             };
             let line_tex_offset = tex_offset((lp >> 16) & 7);
             let point_tex_offset = tex_offset((lp >> 19) & 7);
+            let (line_mask, point_mask) = (0..8).fold((0u32, 0u32), |(lines, points), i| {
+                let scale_reg = self.bp_regs[BP_SU_SSIZE0 + i * 2];
+                (
+                    lines | (((scale_reg >> 18) & 1) << i),
+                    points | (((scale_reg >> 19) & 1) << i),
+                )
+            });
             let clip_of = |v: &DrawVertex| -> [f32; 4] {
                 let vv = [v.pos_view[0], v.pos_view[1], v.pos_view[2], 1.0];
                 std::array::from_fn(|row| pm[0][row] * vv[0] + pm[1][row] * vv[1] + pm[2][row] * vv[2] + pm[3][row] * vv[3])
@@ -260,22 +274,25 @@ impl GraphicsProcessor {
                 }
                 out
             };
-            let src: Vec<DrawVertex> = verts[base_vertex as usize..].to_vec();
-            let mut expanded: Vec<DrawVertex> = Vec::new();
-            let mut src_off = 0usize;
+            let mut expanded = std::mem::take(&mut self.line_expand_scratch);
+            expanded.clear();
+            let mut src_off = base_vertex as usize;
             for entry in entries {
-                let seg = &src[src_off..src_off + entry.vertex_count];
-                src_off += entry.vertex_count;
+                let seg_len = entry.vertex_count;
+                let seg_start = src_off;
+                src_off += seg_len;
                 match draw::Primitive::from_cmd(entry.cmd) {
                     Some(draw::Primitive::Lines) | Some(draw::Primitive::LineStrip) => {
                         let start = expanded.len();
-                        let pairs: Vec<(usize, usize)> = if matches!(draw::Primitive::from_cmd(entry.cmd), Some(draw::Primitive::Lines)) {
-                            (0..seg.len() / 2).map(|i| (2 * i, 2 * i + 1)).collect()
-                        } else {
-                            (0..seg.len().saturating_sub(1)).map(|i| (i, i + 1)).collect()
-                        };
-                        for (ia, ib) in pairs {
-                            let (a, b) = (&seg[ia], &seg[ib]);
+                        let is_lines = matches!(draw::Primitive::from_cmd(entry.cmd), Some(draw::Primitive::Lines));
+                        let pair_count = if is_lines { seg_len / 2 } else { seg_len.saturating_sub(1) };
+                        for p in 0..pair_count {
+                            let (ia, ib) = if is_lines {
+                                (seg_start + 2 * p, seg_start + 2 * p + 1)
+                            } else {
+                                (seg_start + p, seg_start + p + 1)
+                            };
+                            let (a, b) = (&verts[ia], &verts[ib]);
                             let (ca, cb) = (clip_of(a), clip_of(b));
                             let ndc = |c: [f32; 4]| -> [f32; 2] {
                                 if c[3].abs() > 1e-12 { [c[0] / c[3], c[1] / c[3]] } else { [0.0, 0.0] }
@@ -290,15 +307,17 @@ impl GraphicsProcessor {
                                 [1.0, 0.0]
                             };
                             let perp = [-dir[1], dir[0]];
-                            let off = [perp[0] * line_half_px / vp_w, perp[1] * line_half_px / vp_h];
+                            let off = [perp[0] * line_half_px * 2.0 / vp_w, perp[1] * line_half_px * 2.0 / vp_h];
                             let neg = [-off[0], -off[1]];
-                            let mut a_neg = offset_vert(a, neg);
+                            let a_neg = offset_vert(a, neg);
                             let mut a_pos = offset_vert(a, off);
-                            let mut b_neg = offset_vert(b, neg);
+                            let b_neg = offset_vert(b, neg);
                             let mut b_pos = offset_vert(b, off);
                             for v in [&mut a_pos, &mut b_pos] {
-                                for tc in v.texcoords.iter_mut() {
-                                    tc[1] += line_tex_offset;
+                                for (tc_idx, tc) in v.texcoords.iter_mut().enumerate() {
+                                    if (line_mask >> tc_idx) & 1 == 1 {
+                                        tc[1] += line_tex_offset;
+                                    }
                                 }
                             }
                             expanded.extend_from_slice(&[a_neg, b_neg, a_pos, b_neg, b_pos, a_pos]);
@@ -306,12 +325,14 @@ impl GraphicsProcessor {
                         expanded_entries_storage.push(DrawBatchEntry {
                             cmd: DRAW_TRIANGLES_CMD,
                             vertex_count: expanded.len() - start,
+                            expanded: true,
                         });
                     }
                     Some(draw::Primitive::Points) => {
                         let start = expanded.len();
-                        for a in seg {
-                            let off = [point_half_px / vp_w, point_half_px / vp_h];
+                        for vi in seg_start..seg_start + seg_len {
+                            let a = &verts[vi];
+                            let off = [point_half_px * 2.0 / vp_w, point_half_px * 2.0 / vp_h];
                             let corners = [
                                 offset_vert(a, [-off[0], -off[1]]),
                                 offset_vert(a, [off[0], -off[1]]),
@@ -320,7 +341,10 @@ impl GraphicsProcessor {
                             ];
                             let mut corners = corners;
                             for (ci, v) in corners.iter_mut().enumerate() {
-                                for tc in v.texcoords.iter_mut() {
+                                for (tc_idx, tc) in v.texcoords.iter_mut().enumerate() {
+                                    if (point_mask >> tc_idx) & 1 == 0 {
+                                        continue;
+                                    }
                                     if ci & 1 == 1 {
                                         tc[0] += point_tex_offset;
                                     }
@@ -334,30 +358,27 @@ impl GraphicsProcessor {
                         expanded_entries_storage.push(DrawBatchEntry {
                             cmd: DRAW_TRIANGLES_CMD,
                             vertex_count: expanded.len() - start,
+                            expanded: true,
                         });
                     }
                     _ => {
                         let start = expanded.len();
-                        expanded.extend_from_slice(seg);
+                        expanded.extend_from_slice(&verts[seg_start..seg_start + seg_len]);
                         expanded_entries_storage.push(DrawBatchEntry {
                             cmd: entry.cmd,
                             vertex_count: expanded.len() - start,
+                            expanded: false,
                         });
                     }
                 }
             }
             verts.truncate(base_vertex as usize);
             verts.extend_from_slice(&expanded);
+            self.line_expand_scratch = expanded;
             &expanded_entries_storage[..]
         } else {
             entries
         };
-
-        let zfreeze = GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).z_freeze();
-
-        if !zfreeze {
-            self.update_depth_plane(entries, &verts[base_vertex as usize..]);
-        }
 
         let state = self.frame_state_dirty.then(|| {
             let tev_color_regs = self.resolve_tev_color_regs();
@@ -460,6 +481,7 @@ impl GraphicsProcessor {
                 primitive,
                 base_vertex: segment_base,
                 vertex_count: entry.vertex_count as u32,
+                uncullable: entry.expanded,
             });
             segment_base = segment_base.wrapping_add(entry.vertex_count as u32);
         }

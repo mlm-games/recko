@@ -45,6 +45,34 @@ pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
 pub const MEM1_LINES: usize = RAM_SIZE >> CODE_LINE_SHIFT as usize;
 pub const MEM2_LINES: usize = MEM2_SIZE >> CODE_LINE_SHIFT as usize;
 
+pub enum RamStorage {
+    Owned(Memory),
+    Borrowed { ptr: *mut u8, len: usize },
+}
+
+unsafe impl Send for RamStorage {}
+unsafe impl Sync for RamStorage {}
+
+impl std::ops::Deref for RamStorage {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            RamStorage::Owned(bytes) => bytes,
+            RamStorage::Borrowed { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+        }
+    }
+}
+
+impl std::ops::DerefMut for RamStorage {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            RamStorage::Owned(bytes) => bytes,
+            RamStorage::Borrowed { ptr, len } => unsafe { std::slice::from_raw_parts_mut(*ptr, *len) },
+        }
+    }
+}
+
 #[repr(C)]
 pub struct Mmio<const SYSTEM: SystemId> {
     pub fastmem_lut_ptr: usize,
@@ -55,7 +83,7 @@ pub struct Mmio<const SYSTEM: SystemId> {
     pub(crate) instruction_cache: instruction_cache::InstructionCache,
     #[cfg(feature = "jit")]
     pub(crate) jit_invalidate_all: bool,
-    pub ram: Memory,
+    pub ram: RamStorage,
     pub efb: Vec<u8>,
     pub hwr: Vec<u8>,
     pub ipl: Vec<u8>,
@@ -197,7 +225,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             instruction_cache: Default::default(),
             #[cfg(feature = "jit")]
             jit_invalidate_all: false,
-            ram,
+            ram: RamStorage::Owned(ram),
             efb: vec![0; EFB_SIZE],
             hwr: vec![0; HW_REG_SIZE],
             ipl: vec![0; 0],
@@ -247,7 +275,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         self.fastmem.as_ref()?;
 
         let space = fastmem::AddressSpace::new().and_then(|mut space| {
-            space.map(RAM_BASE, &self.ram, 0..self.ram.len(), region::Protection::READ)?;
+            let ram = match &self.ram {
+                RamStorage::Owned(ram) => ram,
+                RamStorage::Borrowed { .. } => {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "borrowed ram"))
+                }
+            };
+            space.map(RAM_BASE, ram, 0..ram.len(), region::Protection::READ)?;
             space.map(MEM2_BASE, &self.mem2, 0..self.mem2.len(), region::Protection::READ)?;
             map_sram(&mut space)?;
             Ok(space)
@@ -272,6 +306,23 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
                 .set_page(page, host)
                 .expect("cannot keep host fastmem and software LUT coherent");
         }
+    }
+
+    pub fn alias_mem1(&mut self, base: *mut u8, len: usize) {
+        self.ram = RamStorage::Borrowed { ptr: base, len };
+        self.ram_ptr = base as usize;
+        let pages = (len / FASTMEM_PAGE_BYTES).min(RAM_SIZE / FASTMEM_PAGE_BYTES);
+        for i in 0..pages {
+            let host_addr = self.ram_ptr + i * FASTMEM_PAGE_BYTES;
+            for lut_base in [0usize, (0x8000_0000u32 >> FASTMEM_PAGE_SHIFT) as usize, (0xC000_0000u32 >> FASTMEM_PAGE_SHIFT) as usize] {
+                let idx = lut_base + i;
+                if idx < self.fastmem_lut.len() {
+                    self.fastmem_lut[idx] = host_addr;
+                }
+            }
+        }
+        self.memory_write_generation = self.memory_write_generation.wrapping_add(1).max(1);
+        self.memory_page_generations.fill(self.memory_write_generation);
     }
 
     pub fn defer_efb_writeback(&mut self, addr: u32, len: usize) {

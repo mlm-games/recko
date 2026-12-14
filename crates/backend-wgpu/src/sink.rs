@@ -78,6 +78,7 @@ pub struct ThreadedSink {
     immediate_draw_data: Option<Box<DrawData>>,
     efb_writeback_pending: bool,
     pending_efb_textures: Vec<PendingEfbTexture>,
+    offscreen_size: Option<(u32, u32)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -370,12 +371,32 @@ impl RenderSink for ThreadedSink {
             action => action,
         };
 
+        match &action {
+            GxAction::BeginOffscreen { width, height } => {
+                self.offscreen_size = Some((*width, *height));
+            }
+            GxAction::EndOffscreen => {
+                self.offscreen_size = None;
+            }
+            GxAction::InvalidateEfbCopies { dest_addr } => {
+                self.pending_efb_textures.retain(|copy| copy.addr != *dest_addr);
+            }
+            GxAction::InvalidateTexRegion { addr, len } => {
+                let end = (*addr).saturating_add((*len).max(1));
+                self.pending_efb_textures
+                    .retain(|copy| copy.end <= *addr || end <= copy.addr);
+            }
+            _ => {}
+        }
+
         if let GxAction::CopyEfbToTexture {
             dest_addr,
             src_x,
             src_y,
             src_w,
             src_h,
+            dst_w,
+            dst_h,
             copy_format,
             mipmap,
             stride,
@@ -392,16 +413,31 @@ impl RenderSink for ThreadedSink {
             };
 
             if let Some(format) = format {
-                let divisor = if *mipmap { 2 } else { 1 };
-                let width = src_w.min(&crate::EFB_WIDTH.saturating_sub(*src_x)) / divisor;
-                let height = src_h.min(&crate::EFB_HEIGHT.saturating_sub(*src_y)) / divisor;
+                let (source_w, source_h) = self.offscreen_size.unwrap_or((crate::EFB_WIDTH, crate::EFB_HEIGHT));
+                let clamped_w = (*src_w).min(source_w.saturating_sub(*src_x));
+                let clamped_h = (*src_h).min(source_h.saturating_sub(*src_y));
+                let width = if *dst_w > 0 {
+                    *dst_w
+                } else if *mipmap {
+                    (clamped_w / 2).max(1)
+                } else {
+                    clamped_w
+                };
+                let height = if *dst_h > 0 {
+                    *dst_h
+                } else if *mipmap {
+                    (clamped_h / 2).max(1)
+                } else {
+                    clamped_h
+                };
                 let row_bytes = encoded_row_bytes(width, format);
                 let rows = encoded_row_count(height, format);
-                let len = rows.saturating_sub(1) * *stride as usize + row_bytes;
+                let stride_usize = (*stride as usize).max(row_bytes);
+                let len = rows.saturating_sub(1) * stride_usize + row_bytes;
                 let end = dest_addr.saturating_add(len as u32);
                 self.pending_efb_textures
                     .retain(|copy| copy.end <= *dest_addr || end <= copy.addr);
-                if width > 0 && height > 0 && *stride as usize == row_bytes {
+                if width > 0 && height > 0 {
                     self.pending_efb_textures.push(PendingEfbTexture {
                         addr: *dest_addr,
                         end,
@@ -559,6 +595,8 @@ pub struct InlineSink {
     queue: wgpu::Queue,
     scratch: Vec<DrawVertex>,
     recycled_draw_data: Vec<Box<DrawData>>,
+    pending_efb_textures: Vec<PendingEfbTexture>,
+    offscreen_size: Option<(u32, u32)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -589,6 +627,8 @@ impl InlineSink {
             queue,
             scratch: Vec::new(),
             recycled_draw_data: Vec::new(),
+            pending_efb_textures: Vec::new(),
+            offscreen_size: None,
         };
         (gx, sink)
     }
@@ -609,6 +649,83 @@ impl RenderSink for InlineSink {
     }
 
     fn exec(&mut self, action: GxAction) {
+        match &action {
+            GxAction::BeginOffscreen { width, height } => {
+                self.offscreen_size = Some((*width, *height));
+            }
+            GxAction::EndOffscreen => {
+                self.offscreen_size = None;
+            }
+            GxAction::InvalidateEfbCopies { dest_addr } => {
+                self.pending_efb_textures.retain(|copy| copy.addr != *dest_addr);
+            }
+            GxAction::InvalidateTexRegion { addr, len } => {
+                let end = (*addr).saturating_add((*len).max(1));
+                self.pending_efb_textures
+                    .retain(|copy| copy.end <= *addr || end <= copy.addr);
+            }
+            GxAction::InvalidateStateCaches | GxAction::InvalidateCaches => {
+                self.pending_efb_textures.clear();
+            }
+            GxAction::CopyEfbToTexture {
+                dest_addr,
+                src_x,
+                src_y,
+                src_w,
+                src_h,
+                dst_w,
+                dst_h,
+                copy_format,
+                mipmap,
+                stride,
+                depth_copy,
+                ..
+            } => {
+                use recko::flipper::gx::texture::{CopyFormat, encoded_row_bytes, encoded_row_count};
+                let format = if *depth_copy {
+                    CopyFormat::from_u8_depth(*copy_format)
+                } else {
+                    CopyFormat::from_u8_color(*copy_format)
+                };
+                if let Some(format) = format {
+                    let (source_w, source_h) = self.offscreen_size.unwrap_or((crate::EFB_WIDTH, crate::EFB_HEIGHT));
+                    let clamped_w = (*src_w).min(source_w.saturating_sub(*src_x));
+                    let clamped_h = (*src_h).min(source_h.saturating_sub(*src_y));
+                    let width = if *dst_w > 0 {
+                        *dst_w
+                    } else if *mipmap {
+                        (clamped_w / 2).max(1)
+                    } else {
+                        clamped_w
+                    };
+                    let height = if *dst_h > 0 {
+                        *dst_h
+                    } else if *mipmap {
+                        (clamped_h / 2).max(1)
+                    } else {
+                        clamped_h
+                    };
+                    let row_bytes = encoded_row_bytes(width, format);
+                    let rows = encoded_row_count(height, format);
+                    let stride_usize = (*stride as usize).max(row_bytes);
+                    let len = rows.saturating_sub(1) * stride_usize + row_bytes;
+                    let end = dest_addr.saturating_add(len as u32);
+                    self.pending_efb_textures
+                        .retain(|copy| copy.end <= *dest_addr || end <= copy.addr);
+                    if width > 0 && height > 0 {
+                        self.pending_efb_textures.push(PendingEfbTexture {
+                            addr: *dest_addr,
+                            end,
+                            width,
+                            height,
+                            format,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+
         self.gx.lock().unwrap().process_action_with_external_scratch(
             &self.device,
             &self.queue,
@@ -619,6 +736,39 @@ impl RenderSink for InlineSink {
         if let GxAction::Draw(boxed) = action {
             self.recycled_draw_data.push(boxed);
         }
+    }
+
+    fn has_pending_efb_texture(
+        &self,
+        addr: u32,
+        width: u32,
+        height: u32,
+        fmt: recko::flipper::gx::draw::TextureFormat,
+    ) -> bool {
+        self.pending_efb_textures.iter().any(|copy| {
+            copy.addr == addr
+                && copy.width == width
+                && copy.height == height
+                && (copy.format.base_texture_format() == fmt
+                    || (copy.format.is_palette_index() && fmt == recko::flipper::gx::draw::TextureFormat::CI8))
+        })
+    }
+
+    fn request_efb_depth_snapshot(&mut self) {
+        self.gx.lock().unwrap().request_depth_snapshot();
+    }
+
+    fn peek_efb_depth_snapshot(&mut self, x: u32, y: u32) -> u32 {
+        self.gx
+            .lock()
+            .unwrap()
+            .peek_depth_snapshot(&self.device, x, y)
+    }
+
+    fn flush_frame(&mut self) {
+        let mut gx = self.gx.lock().unwrap();
+        gx.flush_frame(&self.device, &self.queue);
+        self.scratch.truncate(gx.scratch_vertices.len());
     }
 
     fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex> {
@@ -645,6 +795,9 @@ pub fn action_resets_vertex_scratch(action: &GxAction) -> bool {
     match action {
         GxAction::InvalidateStateCaches
         | GxAction::InvalidateCaches
+        | GxAction::BeginOffscreen { .. }
+        | GxAction::EndOffscreen
+        | GxAction::FlushFrame
         | GxAction::CopyXfb { .. }
         | GxAction::PresentXfb { .. }
         | GxAction::PresentRawXfb { .. }
@@ -792,6 +945,7 @@ impl Renderer {
             immediate_draw_data: None,
             efb_writeback_pending: false,
             pending_efb_textures: Vec::new(),
+            offscreen_size: None,
         };
 
         let renderer = Renderer {

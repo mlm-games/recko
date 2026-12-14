@@ -299,10 +299,8 @@ impl GxRenderer {
 
                 let reference_only = data.is_none();
                 let keep_cached = reference_only
-                    && self
-                        .efb_copy_cache
-                        .get(&tid.ram_addr)
-                        .is_some_and(|e| *mip_levels == 1 && e.matches(*fmt, *width, *height));
+                    && *mip_levels == 1
+                    && self.efb_copy_entry(tid.ram_addr, *fmt, *width, *height).is_some();
 
                 assert!(
                     !reference_only || keep_cached,
@@ -310,7 +308,7 @@ impl GxRenderer {
                 );
 
                 if reference_only {
-                    let entry = self.efb_copy_cache.get(&tid.ram_addr).unwrap();
+                    let entry = self.efb_copy_entry(tid.ram_addr, *fmt, *width, *height).unwrap();
                     let (tex, view) = (entry.texture.clone(), entry.view.clone());
                     if self.texture_cache.get(&tid).is_some_and(|cached| cached.texture == tex) {
                         return;
@@ -341,10 +339,22 @@ impl GxRenderer {
                 {
                     self.flush_draws_keep_vertices(device);
                 }
-                if !keep_cached && let Some(entry) = self.efb_copy_cache.remove(&tid.ram_addr) {
-                    self.return_to_pool(entry.texture, entry.view);
-                    self.bind_group_cache
-                        .retain(|key, _| !key.tex_keys.iter().flatten().any(|k| k.ram_addr == tid.ram_addr));
+                if !keep_cached {
+                    let stale: Vec<crate::EfbCopyKey> = self
+                        .efb_copy_cache
+                        .keys()
+                        .filter(|k| k.dest_addr == tid.ram_addr)
+                        .copied()
+                        .collect();
+                    if !stale.is_empty() {
+                        for key in stale {
+                            if let Some(entry) = self.efb_copy_cache.remove(&key) {
+                                self.return_to_pool(entry.texture, entry.view);
+                            }
+                        }
+                        self.bind_group_cache
+                            .retain(|key, _| !key.tex_keys.iter().flatten().any(|k| k.ram_addr == tid.ram_addr));
+                    }
                 }
 
                 #[cfg(not(target_arch = "wasm32"))]
@@ -442,7 +452,10 @@ impl GxRenderer {
                     self.flush_draws_keep_vertices(device);
                 }
 
-                let entry = self.efb_copy_cache.get(&id.ram_addr).expect("missing palette EFB copy");
+                let entry = self
+                    .efb_copy_entry_for(id.ram_addr, *width, *height)
+                    .expect("missing palette EFB copy");
+                let format = entry.format;
                 let source = entry
                     .palette_source
                     .as_ref()
@@ -481,7 +494,6 @@ impl GxRenderer {
                     let view = texture.create_view(&Default::default());
                     (texture, view)
                 };
-                let format = entry.format;
 
                 let mut encoder = self.take_or_create_encoder(device);
                 self.palette_converter
@@ -550,7 +562,7 @@ impl GxRenderer {
                 for (segment_index, draw) in draw.segments.iter().enumerate() {
                     let state_changed = batch_state_changed && segment_index == 0;
 
-                    if cull_all_suppresses_draw(self.current_cull_mode, draw.primitive) {
+                    if !draw.uncullable && cull_all_suppresses_draw(self.current_cull_mode, draw.primitive) {
                         self.last_frame_uniform_index = None;
                         self.draw_fast_path_compatible = false;
 
@@ -574,6 +586,7 @@ impl GxRenderer {
 
                         if previous_draw.src_vertex_index + previous_draw.vertex_count == draw.base_vertex
                             && previous_draw.packed_vertex_stride == stride
+                            && previous_draw.uncullable == draw.uncullable
                         {
                             self.merge_into_previous(previous, draw);
 
@@ -618,7 +631,10 @@ impl GxRenderer {
                         tracing::info!(?shader_key, "compiled specialized shader variant");
                     }
 
-                    let pipeline_key = self.current_pipeline_key(per_pixel_depth);
+                    let mut pipeline_key = self.current_pipeline_key(per_pixel_depth);
+                    if draw.uncullable {
+                        pipeline_key.cull_mode = CullMode::None;
+                    }
                     let full_key = FullPipelineKey {
                         shader: shader_key,
                         specialization,
@@ -741,6 +757,7 @@ impl GxRenderer {
                             index_count,
                             packed_vertex_byte_offset: packed_byte_offset,
                             packed_vertex_stride: stride,
+                            uncullable: draw.uncullable,
                         });
                     }
 
@@ -797,6 +814,30 @@ impl GxRenderer {
                 self.execute_present_raw_xfb(device, queue, *width, *height, pixels);
             }
 
+            GxAction::BeginOffscreen { width, height } => {
+                self.flush_pending_draws(device, queue);
+                self.begin_offscreen(device, *width, *height);
+            }
+            GxAction::EndOffscreen => {
+                self.flush_pending_draws(device, queue);
+                self.end_offscreen();
+            }
+            GxAction::RequestDepthSnapshot => {
+                self.depth_snapshot_requested = true;
+            }
+            GxAction::FlushFrame => {
+                self.flush_frame(device, queue);
+            }
+            GxAction::InvalidateEfbCopies { dest_addr } => {
+                self.flush_pending_draws(device, queue);
+                let _ = self.submit_pending(queue);
+                self.evict_efb_copies_for(*dest_addr);
+            }
+            GxAction::InvalidateTexRegion { addr, len } => {
+                self.flush_pending_draws(device, queue);
+                let _ = self.submit_pending(queue);
+                self.invalidate_tex_region(*addr, *len);
+            }
             GxAction::CopyEfbToTexture {
                 filter,
                 dest_addr,
@@ -804,6 +845,8 @@ impl GxRenderer {
                 src_y,
                 src_w,
                 src_h,
+                dst_w,
+                dst_h,
                 copy_format: raw_copy_format,
                 mipmap,
                 stride,
@@ -826,6 +869,8 @@ impl GxRenderer {
                     *src_y,
                     *src_w,
                     *src_h,
+                    *dst_w,
+                    *dst_h,
                     *raw_copy_format,
                     *mipmap,
                     *stride,
@@ -919,8 +964,10 @@ impl GxRenderer {
         #[cfg(feature = "gx-stats")]
         let mut potential_merged_draws = 0u64;
 
-        let target_width = self.scaled(crate::EFB_WIDTH);
-        let target_height = self.scaled(crate::EFB_HEIGHT);
+        let (target_width, target_height) = match &self.current_offscreen {
+            Some(offscreen) => (self.scaled(offscreen.guest_w), self.scaled(offscreen.guest_h)),
+            None => (self.scaled(crate::EFB_WIDTH), self.scaled(crate::EFB_HEIGHT)),
+        };
         let scale = self.efb_scale as f32;
         let fallback_sampler_key = crate::DEFAULT_SAMPLER_KEY;
         let frame_stride = self.frame_stride;
@@ -946,10 +993,7 @@ impl GxRenderer {
                                 return None;
                             }
 
-                            let size = cached.texture.size();
-                            self.efb_copy_cache
-                                .get(&tid.ram_addr)
-                                .filter(|e| e.matches(cached.fmt, size.width, size.height))
+                            self.efb_copy_entry(tid.ram_addr, cached.fmt, cached.native_w, cached.native_h)
                                 .map(|e| &e.view)
                         });
 
@@ -1022,8 +1066,26 @@ impl GxRenderer {
         #[cfg(feature = "renderdoc-capture")]
         encoder.push_debug_group(&group_label);
         {
-            let needs_initial_clear = self.efb_needs_clear;
-            self.efb_needs_clear = false;
+            let needs_initial_clear = match &mut self.current_offscreen {
+                Some(offscreen) => {
+                    let clear = offscreen.needs_clear;
+                    offscreen.needs_clear = false;
+                    clear
+                }
+                None => {
+                    let clear = self.efb_needs_clear;
+                    self.efb_needs_clear = false;
+                    clear
+                }
+            };
+            let (target_msaa_view, target_resolve_view, target_depth_view) = match &self.current_offscreen {
+                Some(offscreen) => (
+                    offscreen.color_msaa_view.clone(),
+                    offscreen.color_view.clone(),
+                    offscreen.depth_view.clone(),
+                ),
+                None => (self.efb_msaa_view.clone(), self.efb_view.clone(), self.efb_depth_view.clone()),
+            };
             let color_load = if needs_initial_clear {
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK)
             } else {
@@ -1039,14 +1101,14 @@ impl GxRenderer {
                 label: Some("efb_rendering"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: if crate::EFB_SAMPLE_COUNT == 1 {
-                        &self.efb_view
+                        &target_resolve_view
                     } else {
-                        &self.efb_msaa_view
+                        &target_msaa_view
                     },
                     resolve_target: if crate::EFB_SAMPLE_COUNT == 1 {
                         None
                     } else {
-                        Some(&self.efb_view)
+                        Some(&target_resolve_view)
                     },
                     ops: wgpu::Operations {
                         load: color_load,
@@ -1055,7 +1117,7 @@ impl GxRenderer {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.efb_depth_view,
+                    view: &target_depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: depth_load,
                         store: wgpu::StoreOp::Store,
@@ -1113,6 +1175,7 @@ impl GxRenderer {
                     packed_vertex_byte_offset,
                     packed_vertex_stride,
                     src_vertex_index: _,
+                    uncullable: _,
                 } = draw;
 
                 let first_vertex = 0u32;

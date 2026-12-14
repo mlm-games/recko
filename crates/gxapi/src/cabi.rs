@@ -79,12 +79,36 @@ impl RenderSink for CountingSink {
     fn take_draw_data(&mut self) -> Box<recko::host::DrawData> {
         self.inner.take_draw_data()
     }
+
+    fn has_pending_efb_texture(
+        &self,
+        addr: u32,
+        width: u32,
+        height: u32,
+        fmt: recko::flipper::gx::draw::TextureFormat,
+    ) -> bool {
+        self.inner.has_pending_efb_texture(addr, width, height, fmt)
+    }
+
+    fn request_efb_depth_snapshot(&mut self) {
+        self.inner.request_efb_depth_snapshot();
+    }
+
+    fn peek_efb_depth_snapshot(&mut self, x: u32, y: u32) -> u32 {
+        self.inner.peek_efb_depth_snapshot(x, y)
+    }
+
+    fn flush_frame(&mut self) {
+        self.inner.flush_frame();
+    }
 }
 
 static GX: OnceLock<Mutex<Gx>> = OnceLock::new();
-static BACKEND: OnceLock<Mutex<Backend>> = OnceLock::new();
+static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
 static MEM1_BASE: AtomicUsize = AtomicUsize::new(0);
 static FIFO_SIZE: AtomicUsize = AtomicUsize::new(0);
+static SHARED_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VIEWPORT_FIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn gx() -> std::sync::MutexGuard<'static, Gx> {
     GX.get_or_init(|| Mutex::new(Gx::new())).lock().unwrap()
@@ -103,42 +127,75 @@ pub struct Mem1Info {
 pub type Mem1Provider = extern "C" fn() -> Mem1Info;
 
 static MEM1_PROVIDER: OnceLock<Mem1Provider> = OnceLock::new();
-static BACKEND_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn recko_gx_set_mem1_provider(provider: Mem1Provider) {
     let _ = MEM1_PROVIDER.set(provider);
 }
 
-static EXTERNAL_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
+static EXTERNAL_DEVICE: Mutex<Option<(wgpu::Device, wgpu::Queue)>> = Mutex::new(None);
 
-/// Hand recko a device/queue created by the host process instead of
-/// creating its own. When the host shares its device, the EFB texture
-/// returned by [`recko_gx_efb_texture`] can be sampled or copied
-/// GPU-side with no CPU readback. Must be called before first draw.
+pub fn recko_gx_require_external_device() {
+    SHARED_REQUIRED.store(true, Ordering::Relaxed);
+}
+
+pub fn recko_gx_has_external_device() -> bool {
+    EXTERNAL_DEVICE.lock().unwrap().is_some()
+}
+
+pub fn recko_gx_viewport_fit() -> bool {
+    VIEWPORT_FIT.load(Ordering::Relaxed)
+}
+
 pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
-    let _ = EXTERNAL_DEVICE.set((device, queue));
+    {
+        let mut external = EXTERNAL_DEVICE.lock().unwrap();
+        if let Some((existing_device, existing_queue)) = external.as_ref()
+            && *existing_device == device
+            && *existing_queue == queue
+        {
+            return;
+        }
+        *external = Some((device.clone(), queue.clone()));
+    }
+    let mut backend = BACKEND.lock().unwrap();
+    if let Some(existing) = backend.as_ref()
+        && existing.device == device
+        && existing.queue == queue
+    {
+        return;
+    }
+    *backend = None;
+    drop(backend);
+    gx().reset_for_new_backend();
 }
 
 /// The renderer's EFB color texture, for hosts sharing the device via
 /// [`recko_gx_set_external_device`]. Dimensions are the scaled EFB size.
 pub fn recko_gx_efb_texture() -> Option<(wgpu::Texture, u32, u32)> {
-    let backend = BACKEND.get()?;
-    let b = backend.lock().unwrap();
-    let renderer = b.renderer.lock().unwrap();
+    let backend = BACKEND.lock().unwrap();
+    let backend = backend.as_ref()?;
+    let renderer = backend.renderer.lock().unwrap();
     let texture = renderer.efb_texture().clone();
     let size = texture.size();
     Some((texture, size.width, size.height))
 }
 
+pub fn recko_gx_offscreen_size() -> Option<(u32, u32)> {
+    let backend = BACKEND.lock().unwrap();
+    let backend = backend.as_ref()?;
+    let renderer = backend.renderer.lock().unwrap();
+    renderer.offscreen_guest_size()
+}
+
 /// GPU-side copy of the EFB color texture into `dst` (same device).
 /// Copies the overlapping region at the origin; no CPU readback.
 pub fn recko_gx_copy_efb_to_texture(dst: &wgpu::Texture) {
-    let Some(backend) = BACKEND.get() else {
-        return;
-    };
     let (device, queue, src) = {
-        let b = backend.lock().unwrap();
+        let backend = BACKEND.lock().unwrap();
+        let Some(b) = backend.as_ref() else {
+            return;
+        };
         let renderer = b.renderer.lock().unwrap();
         (b.device.clone(), b.queue.clone(), renderer.efb_texture().clone())
     };
@@ -173,9 +230,9 @@ pub fn recko_gx_copy_efb_to_texture(dst: &wgpu::Texture) {
     queue.submit(std::iter::once(encoder.finish()));
 }
 
-fn ensure_backend(efb_scale: u32) {
-    if BACKEND_READY.load(Ordering::Relaxed) {
-        return;
+fn ensure_backend(efb_scale: u32) -> bool {
+    if BACKEND.lock().unwrap().is_some() {
+        return true;
     }
     let (base, size) = match MEM1_PROVIDER.get() {
         Some(provider) => {
@@ -184,25 +241,16 @@ fn ensure_backend(efb_scale: u32) {
         }
         None => (0, 0),
     };
-    if base != 0 {
+    if base != 0 && MEM1_BASE.load(Ordering::Relaxed) != base {
         MEM1_BASE.store(base, Ordering::Relaxed);
         gx().alias_mem1(base as *mut u8, size);
     }
-    if BACKEND.get().is_some() {
-        BACKEND_READY.store(true, Ordering::Relaxed);
-        return;
+    let external = EXTERNAL_DEVICE.lock().unwrap().clone();
+    if external.is_none() && SHARED_REQUIRED.load(Ordering::Relaxed) {
+        return false;
     }
-    if EXTERNAL_DEVICE.get().is_none()
-        && let Ok(ms) = std::env::var("RECKO_GX_WAIT_EXTERNAL_MS")
-        && let Ok(ms) = ms.parse::<u64>()
-    {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while EXTERNAL_DEVICE.get().is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-    let (device, queue) = match EXTERNAL_DEVICE.get() {
-        Some((device, queue)) => (device.clone(), queue.clone()),
+    let (device, queue) = match external {
+        Some(pair) => pair,
         None => {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
             let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -222,7 +270,11 @@ fn ensure_backend(efb_scale: u32) {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale.max(1).min(4));
     renderer.lock().unwrap().set_efb_writeback_enabled(false);
-    let _ = BACKEND.set(Mutex::new(Backend {
+    let mut backend = BACKEND.lock().unwrap();
+    if backend.is_some() {
+        return true;
+    }
+    *backend = Some(Backend {
         device,
         queue,
         renderer,
@@ -231,19 +283,21 @@ fn ensure_backend(efb_scale: u32) {
             draws: 0,
             verts: 0,
         },
-    }));
+    });
     eprintln!("recko-gx: backend ready (mem1 base={base:#x} size={size})");
-    BACKEND_READY.store(true, Ordering::Relaxed);
+    true
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *mut u32, out_h: *mut u32) -> i32 {
-    ensure_backend(1);
-    let Some(backend) = BACKEND.get() else {
+    if !ensure_backend(1) {
         return 0;
-    };
+    }
     let (device, queue, renderer) = {
-        let b = backend.lock().unwrap();
+        let backend = BACKEND.lock().unwrap();
+        let Some(b) = backend.as_ref() else {
+            return 0;
+        };
         (b.device.clone(), b.queue.clone(), b.renderer.clone())
     };
     let texture = {
@@ -285,10 +339,14 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
 }
 
 fn with_sink<F: FnOnce(&mut Backend)>(f: F) {
-    if let Some(backend) = BACKEND.get() {
-        let mut b = backend.lock().unwrap();
-        f(&mut b);
+    let mut backend = BACKEND.lock().unwrap();
+    if let Some(b) = backend.as_mut() {
+        f(b);
     }
+}
+
+fn has_backend() -> bool {
+    BACKEND.lock().unwrap().is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -324,13 +382,29 @@ pub extern "C" fn GXGetFifoSize(_fifo: *const c_void) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXFlush() {
-    gx().flush_fifo();
+    if has_backend() {
+        let mut g = gx();
+        with_sink(|b| g.flush(&mut b.sink));
+    } else {
+        gx().flush_fifo();
+    }
+}
+
+fn draw_done() {
+    if has_backend() {
+        let mut g = gx();
+        with_sink(|b| g.draw_done(&mut b.sink));
+        with_sink(|b| b.sink.flush_frame());
+    } else {
+        let mut g = gx();
+        g.draw_done_reg();
+        g.flush_fifo();
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXDrawDone() {
-    let mut g = gx();
-    with_sink(|b| g.draw_done(&mut b.sink));
+    draw_done();
 }
 
 #[unsafe(no_mangle)]
@@ -340,8 +414,7 @@ pub extern "C" fn GXSetDrawDone() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXWaitDrawDone() {
-    let mut g = gx();
-    with_sink(|b| g.draw_done(&mut b.sink));
+    draw_done();
 }
 
 type DrawDoneCb = fn();
@@ -855,9 +928,10 @@ pub extern "C" fn GXInitTexObj(
     wrap_t: u32,
     mipmap: u8,
 ) {
+    let guest = gx().guest_addr_for_ptr(data as usize);
     gx().init_tex_obj(
         unsafe { &mut *obj },
-        phys(data),
+        guest,
         width,
         height,
         format,
@@ -879,9 +953,10 @@ pub extern "C" fn GXInitTexObjCI(
     mipmap: u8,
     tlut: u32,
 ) {
+    let guest = gx().guest_addr_for_ptr(data as usize);
     gx().init_tex_obj_ci(
         unsafe { &mut *obj },
-        phys(data),
+        guest,
         width,
         height,
         format,
@@ -919,7 +994,8 @@ pub extern "C" fn GXInitTexObjLOD(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjData(obj: *mut TexObj, data: *const c_void) {
-    gx().init_tex_obj_data(unsafe { &mut *obj }, phys(data));
+    let guest = gx().guest_addr_for_ptr(data as usize);
+    gx().init_tex_obj_data(unsafe { &mut *obj }, guest);
 }
 
 #[unsafe(no_mangle)]
@@ -1038,11 +1114,21 @@ pub extern "C" fn GXDestroyTlutObj(obj: *mut TlutObj) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInvalidateTexAll() {
-    gx().invalidate_tex_all();
+    if has_backend() {
+        let mut g = gx();
+        with_sink(|b| g.invalidate_tex_all(&mut b.sink));
+    } else {
+        gx().invalidate_all_textures_only();
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInvalidateTexRegion(_addr: u32, _size: u32) {}
+pub extern "C" fn GXInvalidateTexRegion(addr: u32, size: u32) {
+    if has_backend() {
+        let mut g = gx();
+        with_sink(|b| g.invalidate_tex_region(addr, size, &mut b.sink));
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexCacheRegion(_region: *mut c_void, _base: u32, _size: u32, _unknown0: u32, _unknown1: u32) {}
@@ -1075,23 +1161,33 @@ pub extern "C" fn GXSetCopyFilter(_aa: u8, _pattern: *const u8, _vf: u8, _filter
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXCopyTex(dest: *mut c_void, clear: u8) {
-    gx().copy_tex(phys(dest), clear != 0);
+    let guest = gx().guest_addr_for_ptr(dest as usize);
+    gx().copy_tex(guest, clear != 0);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXCopyDisp(_dest: *mut c_void, _clear: u8) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXDestroyCopyTex(_dest: *mut c_void) {}
+pub extern "C" fn GXDestroyCopyTex(dest: *mut c_void) {
+    if has_backend() {
+        let mut g = gx();
+        with_sink(|b| g.destroy_copy_tex(dest as usize, &mut b.sink));
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDispCopyGamma(_gamma: u32) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXCreateFrameBuffer(_width: u32, _height: u32) {}
+pub extern "C" fn GXCreateFrameBuffer(width: u32, height: u32) {
+    gx().create_frame_buffer(width, height);
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXRestoreFrameBuffer() {}
+pub extern "C" fn GXRestoreFrameBuffer() {
+    gx().restore_frame_buffer();
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetVtxDesc(attr: u32, ty: u32) {
@@ -1135,8 +1231,8 @@ pub extern "C" fn GXSetVtxAttrFmtv(fmt: u32, list: *const GXVtxAttrFmtList) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetArray(attr: u32, data: *const c_void, _size: u32, stride: u32) {
-    gx().set_array(attr, phys(data), stride);
+pub extern "C" fn GXSetArray(attr: u32, data: *const c_void, size: u32, stride: u8, little_endian: u8) {
+    gx().set_array(attr, phys(data), size, stride as u32, little_endian != 0);
 }
 
 #[unsafe(no_mangle)]
@@ -1333,9 +1429,10 @@ pub extern "C" fn GXTexCoord1x8(idx: u8) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXPeekZ(x: u16, y: u16, z: *mut u32) {
-    let mut value = 0x00FF_FFFFu32;
+    let mut value = 0u32;
     with_sink(|b| {
-        value = b.sink.peek_efb_depth(x as u32, y as u32);
+        value = b.sink.peek_efb_depth_snapshot(x as u32, y as u32);
+        b.sink.request_efb_depth_snapshot();
     });
     unsafe {
         if !z.is_null() {
@@ -1546,10 +1643,14 @@ pub extern "C" fn GXDecompressZ16(_src: *const u16, _dst: *mut u16) {}
 pub extern "C" fn GXSetTexCoordScaleManuallyAll(_enable: u8) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn AuroraGXSync() {}
+pub extern "C" fn AuroraGXSync() {
+    draw_done();
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn AuroraSetViewportPolicy(_policy: u32) {}
+pub extern "C" fn AuroraSetViewportPolicy(policy: u32) {
+    VIEWPORT_FIT.store(policy == 0, Ordering::Relaxed);
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDispCopySrc(left: u16, top: u16, wd: u16, ht: u16) {
@@ -1615,12 +1716,13 @@ pub extern "C" fn GXSetCopyClear(color: u32, clear_z: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn AuroraGetRenderSize(width: *mut u32, height: *mut u32) {
+    let (w, h) = recko_gx_offscreen_size().unwrap_or((640, 480));
     unsafe {
         if !width.is_null() {
-            *width = 640;
+            *width = w;
         }
         if !height.is_null() {
-            *height = 480;
+            *height = h;
         }
     }
 }

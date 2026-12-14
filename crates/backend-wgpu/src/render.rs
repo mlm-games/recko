@@ -224,6 +224,415 @@ impl GxRenderer {
         self.current_encoder = Some(encoder);
     }
 
+    pub(crate) fn efb_copy_entry(
+        &self,
+        dest_addr: Address,
+        fmt: recko::flipper::gx::draw::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Option<&crate::EfbCopyEntry> {
+        self.efb_copy_cache
+            .iter()
+            .find(|(key, entry)| {
+                key.dest_addr == dest_addr && key.width == width && key.height == height && entry.matches(fmt, width, height)
+            })
+            .map(|(_, entry)| entry)
+    }
+
+    pub(crate) fn efb_copy_entry_for(&self, dest_addr: Address, width: u32, height: u32) -> Option<&crate::EfbCopyEntry> {
+        self.efb_copy_cache
+            .iter()
+            .find(|(key, _)| key.dest_addr == dest_addr && key.width == width && key.height == height)
+            .map(|(_, entry)| entry)
+    }
+
+    pub(crate) fn source_key(&self) -> crate::CopySourceKey {
+        match &self.current_offscreen {
+            Some(offscreen) => crate::CopySourceKey::Offscreen(offscreen.guest_w, offscreen.guest_h),
+            None => crate::CopySourceKey::Efb,
+        }
+    }
+
+    pub(crate) fn source_guest_size(&self) -> (u32, u32) {
+        match &self.current_offscreen {
+            Some(offscreen) => (offscreen.guest_w, offscreen.guest_h),
+            None => (crate::EFB_WIDTH, crate::EFB_HEIGHT),
+        }
+    }
+
+    pub(crate) fn source_resolved_texture(&self) -> wgpu::Texture {
+        match &self.current_offscreen {
+            Some(offscreen) => offscreen.color.clone(),
+            None => self.efb_texture.clone(),
+        }
+    }
+
+    pub(crate) fn source_color_view(&self) -> wgpu::TextureView {
+        match &self.current_offscreen {
+            Some(offscreen) => offscreen.color_view.clone(),
+            None => self.efb_view.clone(),
+        }
+    }
+
+    pub(crate) fn source_depth_view(&self) -> wgpu::TextureView {
+        match &self.current_offscreen {
+            Some(offscreen) => offscreen.depth_view.clone(),
+            None => self.efb_depth_view.clone(),
+        }
+    }
+
+    fn xfb_copy_bind_group_for(&mut self, device: &wgpu::Device) -> wgpu::BindGroup {
+        let key = self.source_key();
+        if key == crate::CopySourceKey::Efb {
+            return self.xfb_copy_bind_group.clone();
+        }
+        if let Some(bind_group) = self.xfb_copy_bgs.get(&key) {
+            return bind_group.clone();
+        }
+        let view = self.source_color_view();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xfb_copy_bg_offscreen"),
+            layout: &self.xfb_copy_bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.xfb_copy_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.xfb_copy_sampler),
+                },
+            ],
+        });
+        self.xfb_copy_bgs.insert(key, bind_group.clone());
+        bind_group
+    }
+
+    fn efb_readback_bind_group_for(&mut self, device: &wgpu::Device) -> wgpu::BindGroup {
+        let key = self.source_key();
+        if key == crate::CopySourceKey::Efb {
+            return self.efb_color_readback_bind_group.clone();
+        }
+        if let Some(bind_group) = self.efb_readback_bgs.get(&key) {
+            return bind_group.clone();
+        }
+        let view = self.source_color_view();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("efb_color_readback_bg_offscreen"),
+            layout: &self.xfb_copy_bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.efb_color_readback_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.xfb_copy_sampler),
+                },
+            ],
+        });
+        self.efb_readback_bgs.insert(key, bind_group.clone());
+        bind_group
+    }
+
+    fn depth_bind_group_for(
+        &mut self,
+        device: &wgpu::Device,
+        cache: &mut rustc_hash::FxHashMap<crate::CopySourceKey, wgpu::BindGroup>,
+        uniform_buffer: &wgpu::Buffer,
+        is_resolve: bool,
+        label: &'static str,
+    ) -> wgpu::BindGroup {
+        let key = self.source_key();
+        if key == crate::CopySourceKey::Efb {
+            return if is_resolve {
+                self.efb_depth_resolve_bind_group.clone()
+            } else {
+                self.efb_depth_cache_bind_group.clone()
+            };
+        }
+        if let Some(bind_group) = cache.get(&key) {
+            return bind_group.clone();
+        }
+        let view = self.source_depth_view();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.efb_depth_resolve_bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        cache.insert(key, bind_group.clone());
+        bind_group
+    }
+
+    pub(crate) fn begin_offscreen(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let key = (width, height);
+        if !self.offscreen_cache.contains_key(&key) {
+            let scaled_w = self.scaled(width).max(1);
+            let scaled_h = self.scaled(height).max(1);
+            let color = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("offscreen_color"),
+                size: wgpu::Extent3d {
+                    width: scaled_w,
+                    height: scaled_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.surface_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let color_view = color.create_view(&Default::default());
+            let color_msaa = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("offscreen_color_msaa"),
+                size: wgpu::Extent3d {
+                    width: scaled_w,
+                    height: scaled_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: crate::EFB_SAMPLE_COUNT,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.surface_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let color_msaa_view = color_msaa.create_view(&Default::default());
+            let depth = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("offscreen_depth"),
+                size: wgpu::Extent3d {
+                    width: scaled_w,
+                    height: scaled_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: crate::EFB_SAMPLE_COUNT,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth24Plus,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let depth_view = depth.create_view(&Default::default());
+            self.offscreen_cache.insert(
+                key,
+                crate::OffscreenTarget {
+                    guest_w: width,
+                    guest_h: height,
+                    _color_msaa: color_msaa,
+                    color_msaa_view,
+                    color,
+                    color_view,
+                    _depth: depth,
+                    depth_view,
+                    needs_clear: true,
+                },
+            );
+        }
+        let mut target = self.offscreen_cache.get(&key).unwrap().clone();
+        target.needs_clear = true;
+        if self.current_offscreen.is_none() {
+            self.suspended_viewport = Some(self.current_viewport);
+            self.suspended_scissor = Some(self.current_scissor);
+        }
+        self.current_viewport = recko::flipper::gx::draw::Viewport {
+            x: 0.0,
+            y: 0.0,
+            w: width as f32,
+            h: height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        self.current_scissor = recko::flipper::gx::draw::Scissor {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        self.current_offscreen = Some(target);
+    }
+
+    pub(crate) fn end_offscreen(&mut self) {
+        if self.current_offscreen.is_none() {
+            return;
+        }
+        self.current_offscreen = None;
+        if let Some(viewport) = self.suspended_viewport.take() {
+            self.current_viewport = viewport;
+        }
+        if let Some(scissor) = self.suspended_scissor.take() {
+            self.current_scissor = scissor;
+        }
+    }
+
+    pub(crate) fn flush_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.flush_pending_draws(device, queue);
+        self.encode_depth_snapshot_if_requested(device, queue);
+        let _ = self.submit_pending(queue);
+        self.poll_depth_snapshot(device);
+    }
+
+    pub(crate) fn request_depth_snapshot(&mut self) {
+        self.depth_snapshot_requested = true;
+    }
+
+    pub(crate) fn peek_depth_snapshot(&mut self, device: &wgpu::Device, x: u32, y: u32) -> u32 {
+        self.poll_depth_snapshot(device);
+        match &self.depth_snapshot_latest {
+            Some((width, _, data)) if x < *width => {
+                let index = (y as usize) * (*width as usize) + x as usize;
+                data.get(index).copied().unwrap_or(0) & 0x00FF_FFFF
+            }
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn poll_depth_snapshot(&mut self, device: &wgpu::Device) {
+        let Some(pending) = &self.depth_snapshot_pending else {
+            return;
+        };
+        let _ = device.poll(wgpu::PollType::Poll);
+        let Ok(result) = pending.rx.try_recv() else {
+            return;
+        };
+        let pending = self.depth_snapshot_pending.take().unwrap();
+        if result.is_ok() {
+            let mut data = Vec::with_capacity((pending.width * pending.height) as usize);
+            if let Ok(mapped) = pending.buffer.slice(..pending.size).get_mapped_range() {
+                let stride = pending.stride as usize;
+                for row in mapped.chunks_exact(stride) {
+                    for pixel in row[..pending.width as usize * 4].chunks_exact(4) {
+                        data.push(((pixel[0] as u32) << 16) | ((pixel[1] as u32) << 8) | pixel[2] as u32);
+                    }
+                }
+            }
+            pending.buffer.unmap();
+            if !data.is_empty() {
+                self.depth_snapshot_latest = Some((pending.width, pending.height, data));
+            }
+        } else {
+            pending.buffer.unmap();
+        }
+        self.return_readback_staging(pending.buffer, pending.capacity);
+    }
+
+    fn encode_depth_snapshot_if_requested(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.depth_snapshot_requested || self.depth_snapshot_pending.is_some() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now < self.next_depth_snapshot {
+            return;
+        }
+        self.depth_snapshot_requested = false;
+        self.next_depth_snapshot = now + std::time::Duration::from_millis(33);
+        self.flush_pending_draws(device, queue);
+        let rect = [0, 0, crate::EFB_WIDTH, crate::EFB_HEIGHT];
+        let encoded = [crate::EFB_WIDTH, crate::EFB_HEIGHT];
+        let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, encoded);
+        let submission_index = self.submit_pending(queue);
+        let _ = submission_index;
+        let size = stride * encoded[1] as u64;
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging
+            .slice(..size)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        self.depth_snapshot_pending = Some(crate::PendingDepthSnapshot {
+            buffer: staging,
+            capacity,
+            size,
+            stride,
+            width: encoded[0],
+            height: encoded[1],
+            rx,
+        });
+    }
+
+    pub(crate) fn evict_efb_copies_for(&mut self, dest_addr: Address) {
+        let keys: Vec<crate::EfbCopyKey> = self
+            .efb_copy_cache
+            .keys()
+            .filter(|key| key.dest_addr == dest_addr)
+            .copied()
+            .collect();
+        let mut removed_textures = Vec::new();
+        for key in keys {
+            if let Some(entry) = self.efb_copy_cache.remove(&key) {
+                removed_textures.push(entry.texture.clone());
+                self.return_to_pool(entry.texture, entry.view);
+            }
+        }
+        if !removed_textures.is_empty() {
+            self.texture_cache
+                .retain(|_, cached| !removed_textures.iter().any(|tex| *tex == cached.texture));
+            self.bind_group_cache
+                .retain(|key, _| !key.tex_keys.iter().flatten().any(|tid| tid.ram_addr == dest_addr));
+        }
+    }
+
+    pub(crate) fn invalidate_tex_region(&mut self, addr: Address, len: u32) {
+        let end = addr.saturating_add(len.max(1));
+        let overlaps = |start: Address, size: u64| -> bool {
+            let start = start as u64;
+            start < end as u64 && (addr as u64) < start + size
+        };
+        let copy_keys: Vec<crate::EfbCopyKey> = self
+            .efb_copy_cache
+            .keys()
+            .filter(|key| overlaps(key.dest_addr, (key.width as u64) * (key.height as u64)))
+            .copied()
+            .collect();
+        let mut removed_textures = Vec::new();
+        for key in copy_keys {
+            let dest_addr = key.dest_addr;
+            if let Some(entry) = self.efb_copy_cache.remove(&key) {
+                removed_textures.push(entry.texture.clone());
+                self.return_to_pool(entry.texture, entry.view);
+                let _ = dest_addr;
+            }
+        }
+        let tex_keys: Vec<recko::host::TextureKey> = self
+            .texture_cache
+            .keys()
+            .filter(|key| overlaps(key.ram_addr, 1 << 20))
+            .copied()
+            .collect();
+        for key in tex_keys {
+            if let Some(cached) = self.texture_cache.remove(&key) {
+                removed_textures.push(cached.texture.clone());
+                self.return_load_texture_to_pool(cached.texture);
+            }
+        }
+        if !removed_textures.is_empty() {
+            self.bind_group_cache.clear();
+        }
+    }
+
     pub(crate) fn execute_copy_xfb(
         &mut self,
         device: &wgpu::Device,
@@ -243,8 +652,9 @@ impl GxRenderer {
         z_update: bool,
         alpha_supported: bool,
     ) {
-        let width = src_w.min(crate::EFB_WIDTH.saturating_sub(src_x));
-        let height = src_h.min(crate::EFB_HEIGHT.saturating_sub(src_y));
+        let (source_w, source_h) = self.source_guest_size();
+        let width = src_w.min(source_w.saturating_sub(src_x));
+        let height = src_h.min(source_h.saturating_sub(src_y));
         let dst_h = dst_h.max(1);
         if width == 0 || height == 0 {
             tracing::warn!(
@@ -275,6 +685,8 @@ impl GxRenderer {
         };
 
         let mut encoder = self.take_or_create_encoder(device);
+        let copy_bg = self.xfb_copy_bind_group_for(device);
+        let source_texture = self.source_resolved_texture();
 
         let entry = self.xfb_copies.entry(id).or_insert_with(|| {
             let texture_label = format!("xfb_copy_tmp id={id} size={scaled_w}x{scaled_dst_h}");
@@ -355,7 +767,7 @@ impl GxRenderer {
                     multiview_mask: None,
                 });
                 rpass.set_pipeline(&self.xfb_copy_pipeline);
-                rpass.set_bind_group(0, &self.xfb_copy_bind_group, &[]);
+                rpass.set_bind_group(0, &copy_bg, &[]);
                 let marker = format!(
                     "XFB shader uniforms: src=({src_x},{src_y} {width}x{height}) dst={width}x{dst_h} gamma={gamma:.3}"
                 );
@@ -369,7 +781,7 @@ impl GxRenderer {
             encoder.insert_debug_marker("CopyXfb path: raw texture copy");
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.efb_texture,
+                    texture: &source_texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: scaled_src_x,
@@ -422,7 +834,8 @@ impl GxRenderer {
         src_y: u32,
         width: u32,
         height: u32,
-        half: bool,
+        dst_w: u32,
+        dst_h: u32,
         copy_format: CopyFormat,
         source: EfbCopySource,
         palette_source: Option<wgpu::Texture>,
@@ -434,12 +847,12 @@ impl GxRenderer {
             );
         }
 
-        let divisor = if half { 2 } else { 1 };
-        let dst_w = (width / divisor).max(1);
-        let dst_h = (height / divisor).max(1);
+        let dst_w = dst_w.max(1);
+        let dst_h = dst_h.max(1);
         let scaled_dst_w = self.scaled(dst_w);
         let scaled_dst_h = self.scaled(dst_h);
-        let (tex, view) = self.acquire_efb_copy_target(device, dest_addr, scaled_dst_w, scaled_dst_h, copy_format);
+        let (tex, view) =
+            self.acquire_efb_copy_target(device, dest_addr, dst_w, dst_h, scaled_dst_w, scaled_dst_h, copy_format);
 
         let (mode, force_opaque) = match source {
             EfbCopySource::Color { alpha_supported, .. } if half => (CopySampleMode::Half, !alpha_supported),
@@ -496,17 +909,20 @@ impl GxRenderer {
                 multiview_mask: None,
             });
             let (pipeline, bind_group) = match source {
-                EfbCopySource::Color { intensity, .. } => (
-                    self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(),
-                    &self.xfb_copy_bind_group,
-                ),
-                EfbCopySource::Depth => (
-                    self.efb_depth_pack_pipelines.for_format(copy_format),
-                    &self.efb_depth_cache_bind_group,
-                ),
+                EfbCopySource::Color { intensity, .. } => {
+                    let bind_group = self.xfb_copy_bind_group_for(device);
+                    (self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(), bind_group)
+                }
+                EfbCopySource::Depth => {
+                    let uniform_buffer = self.efb_depth_cache_uniform_buffer.clone();
+                    let mut cache = std::mem::take(&mut self.depth_cache_bgs);
+                    let bind_group = self.depth_bind_group_for(device, &mut cache, &uniform_buffer, false, "efb_depth_cache_bg");
+                    self.depth_cache_bgs = cache;
+                    (self.efb_depth_pack_pipelines.for_format(copy_format), bind_group)
+                }
             };
             rpass.set_pipeline(pipeline);
-            rpass.set_bind_group(0, bind_group, &[]);
+            rpass.set_bind_group(0, &bind_group, &[]);
             rpass.insert_debug_marker("EFB copy: per-format pack into cache");
             rpass.draw(0..3, 0..1);
         }
@@ -514,7 +930,12 @@ impl GxRenderer {
         self.current_encoder = Some(encoder);
 
         self.efb_copy_cache.insert(
-            dest_addr,
+            crate::EfbCopyKey {
+                dest_addr,
+                width: dst_w,
+                height: dst_h,
+                format: copy_format,
+            },
             crate::EfbCopyEntry {
                 format: copy_format,
                 native_w: dst_w,
@@ -530,15 +951,26 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         dest_addr: Address,
+        native_w: u32,
+        native_h: u32,
         width: u32,
         height: u32,
         copy_format: CopyFormat,
     ) -> (wgpu::Texture, wgpu::TextureView) {
-        // Do not return the replaced texture to the pool: texture_cache
-        // and live bind groups may still reference it. Dropping our cache
-        // reference is enough; clones held elsewhere keep it alive until
-        // they are replaced through the normal LoadTexture path.
-        self.efb_copy_cache.remove(&dest_addr);
+        let stale: Vec<crate::EfbCopyKey> = self
+            .efb_copy_cache
+            .keys()
+            .filter(|key| {
+                key.dest_addr == dest_addr
+                    && key.width == native_w
+                    && key.height == native_h
+                    && key.format.base_texture_format() == copy_format.base_texture_format()
+            })
+            .copied()
+            .collect();
+        for key in stale {
+            self.efb_copy_cache.remove(&key);
+        }
         self.bind_group_cache
             .retain(|key, _| !key.tex_keys.iter().any(|k| k.map(|t| t.ram_addr) == Some(dest_addr)));
 
@@ -762,6 +1194,8 @@ impl GxRenderer {
         src_y: u32,
         src_w: u32,
         src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
         copy_format: u8,
         mipmap: bool,
         stride: u32,
@@ -781,8 +1215,9 @@ impl GxRenderer {
             "efb_to_texture copy"
         );
         // Clamp the source to EFB bounds (mirrors execute_copy_xfb).
-        let width = src_w.min(crate::EFB_WIDTH.saturating_sub(src_x));
-        let height = src_h.min(crate::EFB_HEIGHT.saturating_sub(src_y));
+        let (source_w, source_h) = self.source_guest_size();
+        let width = src_w.min(source_w.saturating_sub(src_x));
+        let height = src_h.min(source_h.saturating_sub(src_y));
         if width == 0 || height == 0 {
             tracing::warn!(
                 src_x,
@@ -807,8 +1242,20 @@ impl GxRenderer {
             return;
         };
 
-        let readback_width = if mipmap { (width / 2).max(1) } else { width };
-        let readback_height = if mipmap { (height / 2).max(1) } else { height };
+        let readback_width = if dst_w > 0 {
+            dst_w
+        } else if mipmap {
+            (width / 2).max(1)
+        } else {
+            width
+        };
+        let readback_height = if dst_h > 0 {
+            dst_h
+        } else if mipmap {
+            (height / 2).max(1)
+        } else {
+            height
+        };
 
         if depth_copy {
             if self.efb_writeback_enabled {
@@ -820,18 +1267,17 @@ impl GxRenderer {
                     src_y,
                     width,
                     height,
-                    mipmap,
+                    readback_width,
+                    readback_height,
                     stride,
                     copy_format_enum,
                 );
             } else {
-                Self::ensure_writeback_target(
+                self.encode_depth_to_writeback_target(
                     device,
-                    &mut self.efb_depth_writeback_target,
-                    readback_width,
-                    readback_height,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    "efb_depth_writeback_target",
+                    queue,
+                    [src_x, src_y, width, height],
+                    [readback_width, readback_height],
                 );
             }
 
@@ -856,7 +1302,8 @@ impl GxRenderer {
                 src_y,
                 width,
                 height,
-                mipmap,
+                readback_width,
+                readback_height,
                 copy_format_enum,
                 EfbCopySource::Depth,
                 palette_source,
@@ -868,9 +1315,14 @@ impl GxRenderer {
             self.discard_superseded_writebacks(dest_addr, readback_width, readback_height, copy_format_enum, stride);
         }
 
-        let bytes_per_row = align_up(readback_width as u64 * 4, 256);
-        let staging_size = bytes_per_row * readback_height as u64;
-        let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
+        let (mut staging, staging_capacity, bytes_per_row, staging_size) = if self.efb_writeback_enabled {
+            let bytes_per_row = align_up(readback_width as u64 * 4, 256);
+            let staging_size = bytes_per_row * readback_height as u64;
+            let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
+            (Some(staging), staging_capacity, bytes_per_row, staging_size)
+        } else {
+            (None, 0, 0, 0)
+        };
 
         let group_label = format!(
             "CopyEfbToTexture addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) fmt={copy_format_enum:?} mip={mipmap} stride={stride} depth={depth_copy}"
@@ -916,21 +1368,24 @@ impl GxRenderer {
 
         let (src_texture, src_origin) = if !shader_readback {
             (
-                &self.efb_texture,
+                self.source_resolved_texture(),
                 wgpu::Origin3d {
-                    x: src_x,
-                    y: src_y,
+                    x: self.scaled(src_x),
+                    y: self.scaled(src_y),
                     z: 0,
                 },
             )
         } else {
+            let readback_bg = self.efb_readback_bind_group_for(device);
             let (readback_tex, readback_view) = self.efb_color_readback_target.as_ref().unwrap();
+            let readback_tex = readback_tex.clone();
+            let readback_view = readback_view.clone();
 
             {
                 let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("efb_color_readback_downsample"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: readback_view,
+                        view: &readback_view,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -946,7 +1401,7 @@ impl GxRenderer {
                 rpass.set_viewport(0.0, 0.0, readback_width as f32, readback_height as f32, 0.0, 1.0);
                 rpass.set_scissor_rect(0, 0, readback_width, readback_height);
                 rpass.set_pipeline(&self.xfb_copy_pipeline);
-                rpass.set_bind_group(0, &self.efb_color_readback_bind_group, &[]);
+                rpass.set_bind_group(0, &readback_bg, &[]);
                 rpass.draw(0..3, 0..1);
             }
 
@@ -954,7 +1409,7 @@ impl GxRenderer {
         };
 
         let src = wgpu::TexelCopyTextureInfo {
-            texture: src_texture,
+            texture: &src_texture,
             mip_level: 0,
             origin: src_origin,
             aspect: wgpu::TextureAspect::All,
@@ -970,21 +1425,23 @@ impl GxRenderer {
             self.surface_format.remove_srgb_suffix(),
         );
 
-        if self.efb_writeback_enabled {
+        if self.efb_writeback_enabled
+            && let Some(staging_buffer) = staging.as_ref()
+        {
             encoder.copy_texture_to_buffer(
                 src,
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row as u32),
-                    rows_per_image: Some(readback_height),
+                    buffer: staging_buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row as u32),
+                        rows_per_image: Some(readback_height),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width: readback_width,
-                height: readback_height,
-                depth_or_array_layers: 1,
+                wgpu::Extent3d {
+                    width: readback_width,
+                    height: readback_height,
+                    depth_or_array_layers: 1,
                 },
             );
         }
@@ -995,19 +1452,19 @@ impl GxRenderer {
             self.surface_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
-        if self.efb_writeback_enabled {
+        if self.efb_writeback_enabled && let Some(staging_buffer) = staging.take() {
             self.pending_writebacks.push(PendingWriteback {
-            dest_addr,
-            staging,
-            staging_capacity,
-            bytes_per_row,
-            staging_size,
-            width: readback_width,
-            height: readback_height,
-            copy_format: copy_format_enum,
-            stride,
-            swap_bgra,
-            force_opaque: !alpha_supported,
+                dest_addr,
+                staging: staging_buffer,
+                staging_capacity,
+                bytes_per_row,
+                staging_size,
+                width: readback_width,
+                height: readback_height,
+                copy_format: copy_format_enum,
+                stride,
+                swap_bgra,
+                force_opaque: !alpha_supported,
             });
         }
 
@@ -1019,7 +1476,8 @@ impl GxRenderer {
             src_y,
             width,
             height,
-            mipmap,
+            readback_width,
+            readback_height,
             copy_format_enum,
             EfbCopySource::Color {
                 intensity: is_intensity,
@@ -1038,13 +1496,13 @@ impl GxRenderer {
         src_y: u32,
         width: u32,
         height: u32,
-        mipmap: bool,
+        encode_w: u32,
+        encode_h: u32,
         stride: u32,
         copy_format_enum: texture::CopyFormat,
     ) {
-        let divisor = if mipmap { 2 } else { 1 };
-        let encode_w = (width / divisor).max(1);
-        let encode_h = (height / divisor).max(1);
+        let encode_w = encode_w.max(1);
+        let encode_h = encode_h.max(1);
         self.discard_superseded_writebacks(dest_addr, encode_w, encode_h, copy_format_enum, stride);
 
         let (staging, staging_capacity, bytes_per_row) =
@@ -1082,8 +1540,7 @@ impl GxRenderer {
         }
 
         let texture = self
-            .efb_copy_cache
-            .get(&dest_addr)
+            .efb_copy_entry_for(dest_addr, width, height)
             .and_then(|entry| entry.palette_source.as_ref())
             .filter(|texture| texture.width() == width && texture.height() == height && texture.format() == format)
             .cloned()
@@ -1107,13 +1564,13 @@ impl GxRenderer {
         Some(texture)
     }
 
-    fn encode_depth_readback(
+    fn encode_depth_to_writeback_target(
         &mut self,
         device: &wgpu::Device,
         filter: CopyFilter,
         [src_x, src_y, width, height]: [u32; 4],
         [encode_w, encode_h]: [u32; 2],
-    ) -> (wgpu::Buffer, u64, u64) {
+    ) {
         Self::ensure_writeback_target(
             device,
             &mut self.efb_depth_writeback_target,
@@ -1130,9 +1587,10 @@ impl GxRenderer {
             CopySampleMode::Direct,
         );
 
-        let bytes_per_row = align_up(encode_w as u64 * 4, 256);
-        let staging_size = bytes_per_row * encode_h as u64;
-        let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
+        let uniform_buffer = self.efb_depth_resolve_uniform_buffer.clone();
+        let mut cache = std::mem::take(&mut self.depth_resolve_bgs);
+        let bind_group = self.depth_bind_group_for(device, &mut cache, &uniform_buffer, true, "efb_depth_resolve_bg");
+        self.depth_resolve_bgs = cache;
 
         let mut encoder = self.take_or_create_encoder(device);
         crate::stage_buffer_write(
@@ -1143,6 +1601,7 @@ impl GxRenderer {
             bytemuck::bytes_of(&uniforms),
         );
         let (writeback_tex, writeback_view) = self.efb_depth_writeback_target.as_ref().unwrap();
+        let _ = writeback_tex;
         encoder.push_debug_group(&format!(
             "EfbDepth src=({src_x},{src_y} {width}x{height}) dst={encode_w}x{encode_h}"
         ));
@@ -1150,7 +1609,7 @@ impl GxRenderer {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("efb_depth_writeback_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: writeback_view,
+                    view: &writeback_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -1166,9 +1625,32 @@ impl GxRenderer {
             rpass.set_viewport(0.0, 0.0, encode_w as f32, encode_h as f32, 0.0, 1.0);
             rpass.set_scissor_rect(0, 0, encode_w, encode_h);
             rpass.set_pipeline(self.efb_depth_pack_pipelines.for_format(CopyFormat::Z24X8));
-            rpass.set_bind_group(0, &self.efb_depth_resolve_bind_group, &[]);
+            rpass.set_bind_group(0, &bind_group, &[]);
             rpass.draw(0..3, 0..1);
         }
+        encoder.pop_debug_group();
+        self.current_encoder = Some(encoder);
+    }
+
+    fn encode_depth_readback(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rect: [u32; 4],
+        [encode_w, encode_h]: [u32; 2],
+    ) -> (wgpu::Buffer, u64, u64) {
+        self.encode_depth_to_writeback_target(device, queue, rect, [encode_w, encode_h]);
+
+        let bytes_per_row = align_up(encode_w as u64 * 4, 256);
+        let staging_size = bytes_per_row * encode_h as u64;
+        let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
+
+        let mut encoder = self.current_encoder.take().unwrap_or_else(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gx_frame_encoder"),
+            })
+        });
+        let (writeback_tex, _) = self.efb_depth_writeback_target.as_ref().unwrap();
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: writeback_tex,
@@ -1190,7 +1672,6 @@ impl GxRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        encoder.pop_debug_group();
         self.pending_command_buffers.push(encoder.finish());
 
         (staging, staging_capacity, bytes_per_row)

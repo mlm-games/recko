@@ -245,9 +245,14 @@ impl GraphicsProcessor {
             rec.use_memory(ram, src_addr as u32, n * 4, super::recorder::MemoryUpdateType::XfData);
         }
 
-        let values = src
-            .chunks_exact(4)
-            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+        let little_endian = arr_idx < 32 && (self.array_le_mask >> arr_idx) & 1 == 1;
+        let values = src.chunks_exact(4).map(|c| {
+            if little_endian {
+                u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+            } else {
+                u32::from_be_bytes([c[0], c[1], c[2], c[3]])
+            }
+        });
 
         let dirty = self.store_xf_regs(dst_addr, values);
 

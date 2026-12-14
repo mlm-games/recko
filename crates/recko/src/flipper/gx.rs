@@ -65,7 +65,12 @@ pub struct GraphicsProcessor {
     skip_filter_data: Vec<u8>,
     skip_filter_entries: Vec<vertex::DrawBatchEntry>,
     draw_segments_scratch: Vec<crate::host::DrawSegment>,
+    line_expand_scratch: Vec<crate::host::DrawVertex>,
     pub(crate) pending_efb_writeback_ranges: Vec<(u32, usize)>,
+    pub tex_copy_dst_w: u32,
+    pub tex_copy_dst_h: u32,
+    copy_id_map: FxHashMap<u64, u32>,
+    next_copy_id: u32,
 
     // FIFO recording stuff
     pub recorder: Option<Box<recorder::FifoRecorder>>,
@@ -244,6 +249,24 @@ pub(crate) struct GxStats {
 }
 
 impl GraphicsProcessor {
+    pub fn synth_copy_addr(&mut self, host_addr: u64) -> u32 {
+        if let Some(&addr) = self.copy_id_map.get(&host_addr) {
+            return addr;
+        }
+        let addr = 0x1000_0000u32.wrapping_add(self.next_copy_id.wrapping_mul(0x1_0000));
+        self.next_copy_id = self.next_copy_id.wrapping_add(1);
+        self.copy_id_map.insert(host_addr, addr);
+        addr
+    }
+
+    pub fn forget_copy_addr(&mut self, host_addr: u64) {
+        self.copy_id_map.remove(&host_addr);
+    }
+
+    pub fn copy_addr_for(&self, host_addr: u64) -> Option<u32> {
+        self.copy_id_map.get(&host_addr).copied()
+    }
+
     pub(crate) fn defer_pending_efb_writebacks<const SYSTEM: SystemId>(
         &mut self,
         mmio: &mut crate::mmio::Mmio<SYSTEM>,
@@ -283,7 +306,12 @@ impl GraphicsProcessor {
             skip_filter_data: Vec::new(),
             skip_filter_entries: Vec::new(),
             draw_segments_scratch: Vec::with_capacity(32),
+            line_expand_scratch: Vec::new(),
             pending_efb_writeback_ranges: Vec::new(),
+            tex_copy_dst_w: 0,
+            tex_copy_dst_h: 0,
+            copy_id_map: FxHashMap::default(),
+            next_copy_id: 0,
             recorder: None,
             projection: Matrix4::default(),
             zfreeze_plane: depth::DepthPlane::default(),
