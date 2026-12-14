@@ -459,7 +459,7 @@ impl GxRenderer {
                     self.flush_draws_keep_vertices(device, queue);
                 }
 
-                let Some(entry) = self.efb_copy_entry_for(id.ram_addr, *width, *height) else {
+                let Some(entry) = self.efb_palette_entry(id.ram_addr, *width, *height) else {
                     tracing::warn!(
                         ram_addr = format!("{:#010X}", id.ram_addr),
                         "missing palette EFB copy; skipping palette load"

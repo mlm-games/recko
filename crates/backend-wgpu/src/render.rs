@@ -175,6 +175,18 @@ impl GxRenderer {
             .map(|(_, entry)| entry)
     }
 
+    pub(crate) fn efb_palette_entry(&self, dest_addr: Address, width: u32, height: u32) -> Option<&crate::EfbCopyEntry> {
+        self.efb_copy_cache
+            .iter()
+            .find(|(key, entry)| {
+                key.dest_addr == dest_addr
+                    && key.width == width
+                    && key.height == height
+                    && entry.palette_source.is_some()
+            })
+            .map(|(_, entry)| entry)
+    }
+
     pub(crate) fn source_key(&self) -> crate::CopySourceKey {
         match &self.current_offscreen {
             Some(offscreen) => crate::CopySourceKey::Offscreen(offscreen.guest_w, offscreen.guest_h),

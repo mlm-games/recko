@@ -6,7 +6,6 @@ use backend_wgpu::GxRenderer;
 use backend_wgpu::sink::InlineSink;
 use recko::host::RenderSink;
 
-use super::gx;
 use super::{Gx, LightObj, TexObj, TlutObj};
 
 #[repr(C)]
@@ -1671,9 +1670,7 @@ pub extern "C" fn AuroraSetViewportPolicy(policy: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetDispCopySrc(left: u16, top: u16, wd: u16, ht: u16) {
-    gx().set_tex_copy_src(left, top, wd, ht);
-}
+pub extern "C" fn GXSetDispCopySrc(_left: u16, _top: u16, _wd: u16, _ht: u16) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSaveCPUFifo(_fifo: *mut c_void) {}
@@ -1718,13 +1715,11 @@ pub extern "C" fn GXTexCoord2s8(s: i8, t: i8) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetDispCopyDst(wd: u16, ht: u16) {
-    gx().set_tex_copy_dst(wd, ht, gx::TF_RGB565, false);
-}
+pub extern "C" fn GXSetDispCopyDst(_wd: u16, _ht: u16) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetDispCopyYScale(vscale: f32) -> u32 {
-    (vscale * 256.0) as u32
+pub extern "C" fn GXSetDispCopyYScale(_vscale: f32) -> u32 {
+    0
 }
 
 #[unsafe(no_mangle)]
