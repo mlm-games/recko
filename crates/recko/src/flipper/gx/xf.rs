@@ -220,7 +220,12 @@ impl GraphicsProcessor {
         xf_count: u8,
     ) {
         let arr_idx = cp_array_index as usize;
-        let base = (self.cp_regs[ARRAY_BASE_REG + arr_idx] & 0x3FFFFFFF) as usize;
+        let raw_base = self.cp_regs[ARRAY_BASE_REG + arr_idx];
+        let base = if (crate::mmio::EXTERNAL_TAG_BASE as u32..(crate::mmio::EXTERNAL_TAG_BASE + crate::mmio::EXTERNAL_TAG_MAX * crate::mmio::EXTERNAL_TAG_STRIDE) as u32).contains(&raw_base) {
+            raw_base as usize
+        } else {
+            (raw_base & 0x3FFF_FFFF) as usize
+        };
         let stride = self.cp_regs[ARRAY_STRIDE_REG + arr_idx] as usize;
         let src_addr = base + (index as usize) * stride;
         let dst_addr = xf_addr as usize;

@@ -157,10 +157,20 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
         unchanged
     };
     if unchanged {
+        let backend_matches = {
+            let backend = BACKEND.lock().unwrap();
+            match backend.as_ref() {
+                Some(existing) => existing.device == device && existing.queue == queue,
+                None => false,
+            }
+        };
+        if backend_matches {
+            return;
+        }
         if !has_backend() {
             let _ = ensure_backend(1);
+            return;
         }
-        return;
     }
     {
         let mut backend = BACKEND.lock().unwrap();
@@ -1240,7 +1250,7 @@ pub extern "C" fn GXSetVtxAttrFmtv(fmt: u32, list: *const GXVtxAttrFmtList) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetArray(attr: u32, data: *const c_void, size: u32, stride: u8, little_endian: u8) {
-    gx().set_array(attr, phys(data), size, stride as u32, little_endian != 0);
+    gx().set_array_host(attr, data as usize, size, stride as u32, little_endian != 0);
 }
 
 #[unsafe(no_mangle)]

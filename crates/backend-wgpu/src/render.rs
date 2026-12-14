@@ -314,6 +314,11 @@ impl GxRenderer {
         if width == 0 || height == 0 {
             return;
         }
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if self.scaled(width) > max_dim || self.scaled(height) > max_dim {
+            tracing::warn!(width, height, "offscreen target exceeds texture limits; ignoring");
+            return;
+        }
         let key = (width, height);
         if !self.offscreen_cache.contains_key(&key) {
             let scaled_w = self.scaled(width).max(1);
@@ -1277,7 +1282,8 @@ impl GxRenderer {
         );
 
         let needs_readback_scale = self.efb_scale > 1 || mipmap || readback_width != width || readback_height != height;
-        if self.efb_writeback_enabled && needs_readback_scale {
+        let use_readback_scale = self.efb_writeback_enabled || copy_format_enum.is_palette_index();
+        if use_readback_scale && needs_readback_scale {
             if self.efb_color_readback_uniform_write_pending {
                 let _ = self.submit_pending(queue);
             }
@@ -1309,7 +1315,7 @@ impl GxRenderer {
         let mut encoder = self.take_or_create_encoder(device);
         encoder.push_debug_group(&group_label);
 
-        let (src_texture, src_origin) = if !self.efb_writeback_enabled || !needs_readback_scale {
+        let (src_texture, src_origin) = if !use_readback_scale || !needs_readback_scale {
             (
                 self.source_resolved_texture(),
                 wgpu::Origin3d {
@@ -1391,7 +1397,7 @@ impl GxRenderer {
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
-        if self.efb_writeback_enabled && needs_readback_scale {
+        if use_readback_scale && needs_readback_scale {
             self.efb_color_readback_uniform_write_pending = true;
         }
 
