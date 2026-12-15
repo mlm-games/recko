@@ -1,5 +1,3 @@
-@group(0) @binding(1)
-var efb_depth: texture_depth_multisampled_2d;
 
 const Z24_SCALE: f32 = 16777216.0; // 2^24
 

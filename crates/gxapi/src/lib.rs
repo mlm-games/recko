@@ -16,8 +16,9 @@ use recko::system::GC;
 pub mod cabi;
 
 pub use cabi::{
-    recko_gx_copy_efb_to_texture, recko_gx_efb_texture, recko_gx_has_external_device, recko_gx_require_external_device,
-    recko_gx_set_efb_scale, recko_gx_set_external_device, recko_gx_set_viewport_fit_override, recko_gx_viewport_fit,
+    recko_gx_copy_efb_to_texture, recko_gx_display_texture, recko_gx_efb_texture, recko_gx_has_external_device,
+    recko_gx_require_external_device, recko_gx_set_efb_scale, recko_gx_set_external_device, recko_gx_set_output_size,
+    recko_gx_set_viewport_fit_override, recko_gx_viewport_fit,
 };
 
 pub mod gx {
@@ -435,6 +436,7 @@ struct Registers {
     manual_scale: u8,
     scale_dirty: bool,
     tev_maps: [u8; 16],
+    texture_sizes: [[u32; 2]; 8],
     save_context: bool,
 }
 
@@ -458,6 +460,7 @@ impl Default for Registers {
             manual_scale: 0,
             scale_dirty: false,
             tev_maps: [0xFF; 16],
+            texture_sizes: [[1; 2]; 8],
             save_context: true,
         }
     }
@@ -1754,6 +1757,7 @@ impl Gx {
 
     pub fn load_tex_obj(&mut self, obj: &TexObj, map: u32) {
         let map = (map.min(7)) as usize;
+        self.state.texture_sizes[map] = [obj.width, obj.height];
         self.bp_write_reg(TEX_MODE0_IDS[map], obj.mode0);
         self.bp_write_reg(TEX_MODE1_IDS[map], obj.mode1);
         self.bp_write_reg(TEX_IMAGE0_IDS[map], obj.image0);
@@ -1949,10 +1953,9 @@ impl Gx {
             if self.state.manual_scale & (1 << coord) != 0 {
                 continue;
             }
-            let image = self.state.bp[TEX_IMAGE0_IDS[map] as usize];
             let mode = self.state.bp[TEX_MODE0_IDS[map] as usize];
             for axis in 0..2 {
-                let size = (image >> (axis * 10)) & 0x3ff;
+                let size = self.state.texture_sizes[map][axis].saturating_sub(1);
                 let bias = ((mode >> (axis * 2)) & 3 == 1) as u32;
                 self.bp_field((0x30 + coord * 2 + axis) as u8, 0, 17, size | (bias << 16));
             }
