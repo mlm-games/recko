@@ -891,7 +891,6 @@ impl GxRenderer {
                 mode,
             )
         };
-
         let mut encoder = self.take_or_create_encoder(device);
         let uniform_buffer = match source {
             EfbCopySource::Color { .. } => &self.xfb_copy_uniform_buffer,
@@ -979,6 +978,17 @@ impl GxRenderer {
         height: u32,
         copy_format: CopyFormat,
     ) -> (wgpu::Texture, wgpu::TextureView) {
+        if let Some(entry) = self.efb_copy_cache.iter().find_map(|(key, entry)| {
+            (key.dest_addr == dest_addr
+                && key.width == native_w
+                && key.height == native_h
+                && key.format == copy_format
+                && entry.texture.width() == width
+                && entry.texture.height() == height)
+                .then_some(entry)
+        }) {
+            return (entry.texture.clone(), entry.view.clone());
+        }
         let stale: Vec<crate::EfbCopyKey> = self
             .efb_copy_cache
             .keys()
@@ -986,7 +996,7 @@ impl GxRenderer {
                 key.dest_addr == dest_addr
                     && key.width == native_w
                     && key.height == native_h
-                    && key.format.base_texture_format() == copy_format.base_texture_format()
+                    && key.format == copy_format
             })
             .copied()
             .collect();

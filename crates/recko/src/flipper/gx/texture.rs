@@ -1,6 +1,7 @@
 use super::draw::{TextureFormat, TlutFormat};
 use multiversion::multiversion;
 
+
 /// An immutable snapshot of guest texture bytes and its bound TLUT. The renderer
 /// decodes this on the GPU; debug consumers can explicitly request a CPU preview.
 #[derive(Debug)]
@@ -80,6 +81,7 @@ pub struct TextureHash {
     pub hash: u64,
     pub palette_hash: u64,
     pub generation: u64,
+    pub epoch: u64,
     pub layout: (u32, u32, TextureFormat, u32),
 }
 

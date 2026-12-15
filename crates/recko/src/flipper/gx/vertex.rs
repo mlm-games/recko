@@ -731,24 +731,38 @@ impl GraphicsProcessor {
             )
         };
 
-        // Read normal
-        let normal = if vf.nrm_attr == AttributeType::Direct {
+        let (normal, binormal, tangent) = if vf.nrm_attr == AttributeType::Direct {
             let start = cur.position() as usize;
             cur.set_position(cur.position() + vf.nrm_data_size as u64);
-            decode_normal(&data[start..start + vf.nrm_data_size], &vf.vat_a)
+            decode_nbt(&data[start..start + vf.nrm_data_size], &vf.vat_a)
         } else if vf.nrm_attr != AttributeType::None {
             let nrm_index = read_index(cur, vf.nrm_attr);
             if vf.vat_a.nrm_index3() && vf.vat_a.nrm_cnt() == regs::NrmCount::Nbt {
-                let idx_size = if vf.nrm_attr == AttributeType::Index8 { 1 } else { 2 };
-                cur.set_position(cur.position() + (2 * idx_size) as u64);
+                let bin_index = read_index(cur, vf.nrm_attr);
+                let tan_index = read_index(cur, vf.nrm_attr);
+                let triple = vf.vat_a.nrm_fmt().size() * 3;
+                let normal = decode_normal(
+                    fetch(ram, vf.nrm_base_addr + nrm_index * vf.nrm_stride, triple, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
+                    &vf.vat_a,
+                );
+                let binormal = decode_normal(
+                    fetch(ram, vf.nrm_base_addr + bin_index * vf.nrm_stride, triple, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
+                    &vf.vat_a,
+                );
+                let tangent = decode_normal(
+                    fetch(ram, vf.nrm_base_addr + tan_index * vf.nrm_stride, triple, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
+                    &vf.vat_a,
+                );
+                (normal, binormal, tangent)
+            } else {
+                let nrm_addr = vf.nrm_base_addr + nrm_index * vf.nrm_stride;
+                decode_nbt(
+                    fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
+                    &vf.vat_a,
+                )
             }
-            let nrm_addr = vf.nrm_base_addr + nrm_index * vf.nrm_stride;
-            decode_normal(
-                fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch, vf.nrm_le, vf.vat_a.nrm_fmt().size()),
-                &vf.vat_a,
-            )
         } else {
-            [0.0, 0.0, 1.0]
+            ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
         };
 
         // Read color0
@@ -836,9 +850,22 @@ impl GraphicsProcessor {
         // Transform position and normal to view space (per-vertex matrix dependent)
         let normal_view = Vec3::from(normal).transform(&nrm_mtx).normalize();
         let pos_view = self.xf_transform_3x4(pos_mtx_base, position);
+        let binormal_view = Vec3::from(binormal).transform(&nrm_mtx);
+        let tangent_view = Vec3::from(tangent).transform(&nrm_mtx);
 
         let mut texcoords: [[f32; 3]; 8] = [[0.0, 0.0, 1.0]; 8];
-        self.apply_all_texgens(position, normal, &raw_texcoords, &tex_mtx_idx, &mut texcoords);
+        self.apply_all_texgens(
+            position,
+            normal,
+            tangent,
+            binormal,
+            [pos_view.0, pos_view.1, pos_view.2],
+            [tangent_view.0, tangent_view.1, tangent_view.2],
+            [binormal_view.0, binormal_view.1, binormal_view.2],
+            &raw_texcoords,
+            &tex_mtx_idx,
+            &mut texcoords,
+        );
 
         DrawVertex {
             position,
@@ -1043,6 +1070,20 @@ fn decode_position(data: &[u8], vat: &VatA) -> [f32; 3] {
     let num = vat.pos_cnt().components();
     let recip = 1.0f32 / ((1u32 << vat.pos_shift()) as f32);
     self::decode_components::<3>(data, num, vat.pos_fmt(), recip)
+}
+
+#[inline(always)]
+fn decode_nbt(data: &[u8], vat: &VatA) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let normal = decode_normal(data, vat);
+    if vat.nrm_cnt() != regs::NrmCount::Nbt {
+        return (normal, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    }
+    let step = vat.nrm_fmt().size() * 3;
+    let read = |i: usize| {
+        data.get(i * step..(i + 1) * step)
+            .map_or([0.0; 3], |slice| decode_normal(slice, vat))
+    };
+    (normal, read(1), read(2))
 }
 
 #[inline(always)]

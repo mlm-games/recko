@@ -55,9 +55,8 @@ unsafe impl Sync for RamStorage {}
 
 #[derive(Clone, Copy)]
 pub struct ExternalRange {
-    pub base: usize,
-    pub ptr: *const u8,
-    pub len: usize,
+    ptr: *const u8,
+    len: usize,
 }
 
 unsafe impl Send for ExternalRange {}
@@ -175,12 +174,6 @@ impl<'a> RamView<'a> {
         self.memory_page_generations.get(first..=last)?.iter().copied().max()
     }
 
-    pub fn external_tag(&self, host_addr: usize) -> Option<u32> {
-        self.external
-            .iter()
-            .position(|range| host_addr >= range.base && host_addr < range.base + range.len)
-            .map(|idx| (EXTERNAL_TAG_BASE + idx * EXTERNAL_TAG_STRIDE + (host_addr - self.external[idx].base)) as u32)
-    }
 }
 
 /// Mutable counterpart of `RamView`. Used by EFB writeback into RAM.
@@ -343,24 +336,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
     }
 
-    pub unsafe fn register_external_range(&mut self, base: usize, len: usize) -> Option<usize> {
-        if len == 0 {
-            return None;
+    pub(crate) unsafe fn bind_external_array(&mut self, slot: usize, base: usize, len: usize) -> u32 {
+        if self.external_ranges.is_empty() {
+            self.external_ranges.resize(EXTERNAL_TAG_MAX, ExternalRange { ptr: std::ptr::dangling(), len: 0 });
         }
-        if let Some(idx) = self.external_ranges.iter().position(|range| range.base == base) {
-            let range = &mut self.external_ranges[idx];
-            range.len = range.len.max(len);
-            return Some(idx);
-        }
-        if self.external_ranges.len() >= EXTERNAL_TAG_MAX {
-            return None;
-        }
-        self.external_ranges.push(ExternalRange {
-            base,
-            ptr: base as *const u8,
-            len,
-        });
-        Some(self.external_ranges.len() - 1)
+        self.external_ranges[slot] = ExternalRange { ptr: base as *const u8, len: len.min(EXTERNAL_TAG_STRIDE) };
+        (EXTERNAL_TAG_BASE + slot * EXTERNAL_TAG_STRIDE) as u32
     }
 
     pub fn alias_mem1(&mut self, base: *mut u8, len: usize) {

@@ -276,6 +276,7 @@ impl EfbCopyEntry {
     }
 }
 
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EfbCopyKey {
     pub dest_addr: Address,

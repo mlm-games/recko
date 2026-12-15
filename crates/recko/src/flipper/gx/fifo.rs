@@ -235,24 +235,18 @@ fn drain_buf<const SYSTEM: SystemId>(
                             break;
                         }
                         let idx = (sub & 0xF) as usize;
-                        let addr = u64::from_be_bytes([
-                            fifo[pos + 3],
-                            fifo[pos + 4],
-                            fifo[pos + 5],
-                            fifo[pos + 6],
-                            fifo[pos + 7],
-                            fifo[pos + 8],
-                            fifo[pos + 9],
-                            fifo[pos + 10],
-                        ]);
-                        let view = mmio.ram_view();
-                        let mem_len = view.mem1.len() as u64;
-                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
+                        let addr = u64::from_be_bytes(fifo[pos + 3..pos + 11].try_into().unwrap());
+                        let size = be32(pos + 11) as usize;
+                        let phys = if addr.wrapping_sub(ram_base) < mmio.ram.len() as u64 {
                             (addr - ram_base) as u32
-                        } else if let Some(tag) = view.external_tag(addr as usize) {
-                            tag
+                        } else if gp.aurora.as_ref().is_some_and(|s| s.host_pointers)
+                            && addr >= 0x10000 && size != 0
+                            && let Ok(ptr) = usize::try_from(addr)
+                            && ptr.checked_add(size).is_some()
+                        {
+                            unsafe { mmio.bind_external_array(idx, ptr, size) }
                         } else {
-                            gp.synth_copy_addr(addr)
+                            0x7000_0000
                         };
                         gp.cp_regs[ARRAY_BASE_REG + idx] = phys;
                         if fifo[pos + 15] != 0 {
@@ -275,91 +269,12 @@ fn drain_buf<const SYSTEM: SystemId>(
                     0x0021 => {
                         pos += 3;
                     }
-                    0x0030 => {
-                        if remaining < 37 {
+                    0x0030..=0x0037 => {
+                        let Some((packet, len)) = super::aurora::Packet::read(sub, &fifo[pos + 3..]) else {
                             break;
-                        }
-                        pos += 37;
-                    }
-                    0x0031 => {
-                        if remaining < 26 {
-                            break;
-                        }
-                        pos += 26;
-                    }
-                    0x0032 | 0x0033 => {
-                        if remaining < 7 {
-                            break;
-                        }
-                        pos += 7;
-                    }
-                    0x0034 => {
-                        if remaining < 11 {
-                            break;
-                        }
-                        let addr = u64::from_be_bytes([
-                            fifo[pos + 3],
-                            fifo[pos + 4],
-                            fifo[pos + 5],
-                            fifo[pos + 6],
-                            fifo[pos + 7],
-                            fifo[pos + 8],
-                            fifo[pos + 9],
-                            fifo[pos + 10],
-                        ]);
-                        let mem_len = mmio.ram_view().mem1.len() as u64;
-                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
-                            (addr - ram_base) as u32
-                        } else {
-                            gp.copy_addr_for(addr).unwrap_or(0)
                         };
-                        gp.forget_copy_addr(addr);
-                        if phys != 0 || (addr >= ram_base && addr < ram_base + mem_len) {
-                            renderer.exec(crate::host::GxAction::InvalidateEfbCopies { dest_addr: phys });
-                        }
-                        pos += 11;
-                    }
-                    0x0035 => {
-                        if remaining < 19 {
-                            break;
-                        }
-                        let (left, top, wd, ht) = (be32(pos + 3), be32(pos + 7), be32(pos + 11), be32(pos + 15));
-                        gp.bp_regs[BP_PE_COPY_SRC] = left | (top << 10);
-                        gp.bp_regs[BP_PE_COPY_DIMS] =
-                            wd.saturating_sub(1) | (ht.saturating_sub(1) << 10);
-                        pos += 19;
-                    }
-                    0x0036 => {
-                        if remaining < 15 {
-                            break;
-                        }
-                        let (wd, ht, _fmt) = (be32(pos + 3), be32(pos + 7), be32(pos + 11));
-                        gp.tex_copy_dst_w = wd;
-                        gp.tex_copy_dst_h = ht;
-                        pos += 15;
-                    }
-                    0x0037 => {
-                        if remaining < 11 {
-                            break;
-                        }
-                        let addr = u64::from_be_bytes([
-                            fifo[pos + 3],
-                            fifo[pos + 4],
-                            fifo[pos + 5],
-                            fifo[pos + 6],
-                            fifo[pos + 7],
-                            fifo[pos + 8],
-                            fifo[pos + 9],
-                            fifo[pos + 10],
-                        ]);
-                        let mem_len = mmio.ram_view().mem1.len() as u64;
-                        let phys = if addr >= ram_base && addr < ram_base + mem_len {
-                            (addr - ram_base) as u32
-                        } else {
-                            gp.synth_copy_addr(addr)
-                        };
-                        gp.bp_regs[BP_PE_COPY_DST] = (phys >> 5) & 0xFF_FFFF;
-                        pos += 11;
+                        gp.execute_packet(packet, &mmio.ram_view(), renderer);
+                        pos += 3 + len;
                     }
                     0x0038 => {
                         renderer.request_efb_depth_snapshot();
@@ -445,11 +360,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                         pos += total;
                     }
                     _ => {
-                        static AURORA_UNKNOWN_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                        let n = AURORA_UNKNOWN_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if n < 8 {
-                            eprintln!("recko-gx: unknown GX_AURORA subcommand {sub:#06x} at fifo pos {pos}");
-                        }
+                        tracing::warn!(sub, pos, "unknown Aurora command");
                         return pos;
                     }
                 }
@@ -462,26 +373,6 @@ fn drain_buf<const SYSTEM: SystemId>(
                 let count = u16::from_be_bytes([fifo[pos + 1], fifo[pos + 2]]) as usize;
                 let vertex_format_index = (cmd & 0b111) as usize;
                 let vertex_data_len = count * gp.vertex_stride(vertex_format_index);
-                if count > 20_000 {
-                    static ABSURD_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                    let n = ABSURD_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n < 8 {
-                        eprintln!(
-                            "recko-gx: absurd draw cmd={cmd:#04x} fmt={vertex_format_index} count={count} stride={} vcdlo={:#010x} vcdhi={:#010x} vatA={:#010x} vatB={:#010x} vatC={:#010x} pos={:#010x}",
-                            gp.vertex_stride(vertex_format_index),
-                            gp.cp_regs[super::constants::VCD_LO_REG],
-                            gp.cp_regs[super::constants::VCD_HI_REG],
-                            gp.cp_regs[super::constants::VATA_REG + vertex_format_index],
-                            gp.cp_regs[super::constants::VATB_REG + vertex_format_index],
-                            gp.cp_regs[super::constants::VATC_REG + vertex_format_index],
-                            pos,
-                        );
-                        let lo = pos.saturating_sub(24);
-                        let hi = (pos + 16).min(fifo.len());
-                        let ctx: Vec<String> = fifo[lo..hi].iter().map(|b| format!("{b:02x}")).collect();
-                        eprintln!("recko-gx: absurd context bytes[{lo}..{hi}] = {}", ctx.join(" "));
-                    }
-                }
                 let total = 3 + vertex_data_len;
                 if remaining < total {
                     break;
@@ -549,11 +440,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                 }
             }
             _ => {
-                static UNKNOWN_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = UNKNOWN_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 8 {
-                    eprintln!("recko-gx: unknown FIFO command {cmd:#04x} at fifo pos {pos}");
-                }
+                tracing::warn!(cmd, pos, "unknown FIFO command");
                 break;
             }
         }

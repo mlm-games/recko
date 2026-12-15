@@ -7,6 +7,11 @@ impl GraphicsProcessor {
         &self,
         position: [f32; 3],
         normal: [f32; 3],
+        tangent: [f32; 3],
+        binormal: [f32; 3],
+        pos_view: [f32; 3],
+        tangent_view: [f32; 3],
+        binormal_view: [f32; 3],
         raw_texcoords: &[Option<[f32; 2]>; 8],
         tex_mtx_indices: &[u8; 8],
         out_texcoords: &mut [[f32; 3]; 8],
@@ -14,7 +19,18 @@ impl GraphicsProcessor {
         let num_texgens = (self.xf_mem[XF_NUM_TEXGENS] as usize).min(8);
 
         for tg in 0..num_texgens {
-            out_texcoords[tg] = self.compute_texgen(tg, position, normal, raw_texcoords, tex_mtx_indices);
+            out_texcoords[tg] = self.compute_texgen(
+                tg,
+                position,
+                normal,
+                tangent,
+                binormal,
+                pos_view,
+                tangent_view,
+                binormal_view,
+                raw_texcoords,
+                tex_mtx_indices,
+            );
         }
 
         for tg in num_texgens..8 {
@@ -30,12 +46,29 @@ impl GraphicsProcessor {
         texgen_idx: usize,
         position: [f32; 3],
         normal: [f32; 3],
+        tangent: [f32; 3],
+        binormal: [f32; 3],
+        pos_view: [f32; 3],
+        tangent_view: [f32; 3],
+        binormal_view: [f32; 3],
         raw_texcoords: &[Option<[f32; 2]>; 8],
         tex_mtx_indices: &[u8; 8],
     ) -> [f32; 3] {
         let tg = TexGenReg::from_raw(self.xf_mem[XF_TEXGEN_BASE + texgen_idx]);
 
-        let src = self.select_texgen_source(&tg, position, normal, raw_texcoords);
+        if tg.texgen_type() == super::regs::TexGenType::EmbossMap {
+            let light_base = XF_LIGHT_BASE + tg.emboss_light() as usize * XF_LIGHT_STRIDE;
+            let light_pos: [f32; 3] = [XF_LIGHT_PX, XF_LIGHT_PX + 1, XF_LIGHT_PX + 2]
+                .map(|i| f32::from_bits(self.xf_mem[light_base + i]));
+            let ldir = [light_pos[0] - pos_view[0], light_pos[1] - pos_view[1], light_pos[2] - pos_view[2]];
+            let len = (ldir[0] * ldir[0] + ldir[1] * ldir[1] + ldir[2] * ldir[2]).sqrt();
+            let ldir = if len > 1e-10 { [ldir[0] / len, ldir[1] / len, ldir[2] / len] } else { [0.0; 3] };
+            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let src_tc = raw_texcoords[tg.emboss_source() as usize].unwrap_or([0.0, 0.0]);
+            return [src_tc[0] + dot(ldir, tangent_view), src_tc[1] + dot(ldir, binormal_view), 1.0];
+        }
+
+        let src = self.select_texgen_source(&tg, position, normal, tangent, binormal, raw_texcoords);
 
         let input = match tg.input_form() {
             super::regs::TexGenInputForm::Ab11 => [src[0], src[1], 1.0, 1.0],
@@ -72,11 +105,15 @@ impl GraphicsProcessor {
         tg: &TexGenReg,
         position: [f32; 3],
         normal: [f32; 3],
+        tangent: [f32; 3],
+        binormal: [f32; 3],
         raw_texcoords: &[Option<[f32; 2]>; 8],
     ) -> [f32; 3] {
         match tg.source_row() {
             super::regs::TexGenSrc::Pos => position,
             super::regs::TexGenSrc::Nrm => normal,
+            super::regs::TexGenSrc::BinNrm => binormal,
+            super::regs::TexGenSrc::Tangent => tangent,
             super::regs::TexGenSrc::Tex0 => {
                 let t = raw_texcoords[0].unwrap_or([0.0, 0.0]);
                 [t[0], t[1], 1.0]
@@ -146,5 +183,35 @@ impl GraphicsProcessor {
         let pq = m[8] * ns + m[9] * nt + m[10] * nq + m[11];
 
         (ps, pt, pq)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binrm_source_uses_binormal() {
+        let mut gp = GraphicsProcessor::new();
+        gp.xf_mem[XF_NUM_TEXGENS] = 1;
+        gp.xf_mem[XF_TEXGEN_BASE] = 3 << 7;
+        for base in [0, XF_POST_MTX_BASE] {
+            for i in 0..12 {
+                gp.xf_mem[base + i] = if i % 5 == 0 { 1.0f32.to_bits() } else { 0 };
+            }
+        }
+        let out = gp.compute_texgen(
+            0,
+            [0.0; 3],
+            [0.0; 3],
+            [9.0; 3],
+            [0.25, 0.5, 0.75],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            &[None; 8],
+            &[0; 8],
+        );
+        assert_eq!(out, [0.25, 0.5, 1.0]);
     }
 }

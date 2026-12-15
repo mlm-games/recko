@@ -169,6 +169,10 @@ impl GraphicsProcessor {
             return;
         };
 
+        if (ARRAY_BASE_REG..ARRAY_BASE_REG + 16).contains(&idx) {
+            self.array_le_mask &= !(1 << (idx - ARRAY_BASE_REG));
+        }
+
         #[cfg(all(
             feature = "jit",
             any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
