@@ -202,14 +202,11 @@ fn run_stage(
 
     var ras_color: vec4<f32>;
     switch ras_channel {
-        case 0u: { ras_color = color0; }
-        case 1u: { ras_color = in.color1; }
-        case 2u: { ras_color = vec4(color0.a, color0.a, color0.a, color0.a); }
-        case 3u: { ras_color = vec4(in.color1.a, in.color1.a, in.color1.a, in.color1.a); }
-        case 4u: { ras_color = color0; }
-        case 5u: { ras_color = in.color1; }
-        case 6u: { ras_color = vec4(0.0, 0.0, 0.0, 0.0); }
-        default: { ras_color = vec4(indirect.bump_alpha); }
+        case 0u, 2u, 4u: { ras_color = color0; }
+        case 1u, 3u: { ras_color = in.color1; }
+        case 5u: { ras_color = vec4(indirect.bump_alpha); }
+        case 6u: { ras_color = vec4(indirect.bump_alpha * (255.0 / 248.0)); }
+        default: { ras_color = vec4(0.0); }
     }
 
     var tex_color: vec4<f32>;

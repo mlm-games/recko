@@ -607,6 +607,40 @@ pub struct InlineSink {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl InlineSink {
+    pub fn present_frame(&mut self, width: u32, height: u32, previous: Option<wgpu::Texture>) -> wgpu::Texture {
+        let mut gx = self.gx.lock().unwrap();
+        gx.flush_pending_draws(&self.device, &self.queue);
+        self.scratch.truncate(gx.scratch_vertices.len());
+        let size = wgpu::Extent3d {
+            width: gx.scaled(width.clamp(1, crate::EFB_WIDTH)),
+            height: gx.scaled(height.clamp(1, crate::EFB_HEIGHT)),
+            depth_or_array_layers: 1,
+        };
+        let format = gx.efb_texture.format();
+        let frame = previous
+            .filter(|texture| texture.size() == size && texture.format() == format)
+            .unwrap_or_else(|| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("gx display"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[format.add_srgb_suffix()],
+                })
+            });
+        let mut encoder = gx.take_or_create_encoder(&self.device);
+        encoder.copy_texture_to_texture(gx.efb_texture.as_image_copy(), frame.as_image_copy(), size);
+        gx.current_encoder = Some(encoder);
+        gx.flush_frame(&self.device, &self.queue);
+        gx.efb_needs_clear = true;
+        frame
+    }
+
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,

@@ -381,21 +381,7 @@ impl GxRenderer {
                 view_formats: &[],
             });
             let color_view = color.create_view(&Default::default());
-            let color_msaa = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("offscreen_color_msaa"),
-                size: wgpu::Extent3d {
-                    width: scaled_w,
-                    height: scaled_h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: crate::EFB_SAMPLE_COUNT,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.surface_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let color_msaa_view = color_msaa.create_view(&Default::default());
+            let color_msaa_view = Self::color_attachment(device, &color);
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("offscreen_depth"),
                 size: wgpu::Extent3d {
@@ -416,7 +402,6 @@ impl GxRenderer {
                 crate::OffscreenTarget {
                     guest_w: width,
                     guest_h: height,
-                    _color_msaa: color_msaa,
                     color_msaa_view,
                     color,
                     color_view,

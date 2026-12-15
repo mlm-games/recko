@@ -246,7 +246,7 @@ pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem
 
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
-pub const EFB_SAMPLE_COUNT: u32 = 4;
+pub const EFB_SAMPLE_COUNT: u32 = if cfg!(target_os = "android") { 1 } else { 4 };
 pub const MAX_EFB_SCALE: u32 = 4;
 
 pub(crate) struct CachedTexture {
@@ -294,7 +294,6 @@ pub(crate) enum CopySourceKey {
 pub(crate) struct OffscreenTarget {
     pub guest_w: u32,
     pub guest_h: u32,
-    pub _color_msaa: wgpu::Texture,
     pub color_msaa_view: wgpu::TextureView,
     pub color: wgpu::Texture,
     pub color_view: wgpu::TextureView,
@@ -344,10 +343,7 @@ pub struct GxRenderer {
     // EFB: resolved (1x) color used for CopyXfb reads + texture binding.
     pub(crate) efb_texture: wgpu::Texture,
     pub(crate) efb_view: wgpu::TextureView,
-    // EFB: multisampled (4x) color, actual render target for draws.
-    pub(crate) _efb_msaa_texture: wgpu::Texture,
     pub(crate) efb_msaa_view: wgpu::TextureView,
-    // EFB: multisampled (4x) reversed depth (near = 1, far = 0).
     pub(crate) efb_depth_view: wgpu::TextureView,
     pub(crate) efb_needs_clear: bool,
     pub(crate) sampler_cache: FxHashMap<SamplerKey, wgpu::Sampler>,
@@ -546,10 +542,19 @@ impl GxRenderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/xfb_copy.wgsl").into()),
         });
         let pack_formats_wgsl = include_str!("shaders/efb_pack_formats.wgsl");
+        let depth_type = if EFB_SAMPLE_COUNT == 1 {
+            "texture_depth_2d"
+        } else {
+            "texture_depth_multisampled_2d"
+        };
         let efb_depth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("efb_depth_shader"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{}\n{}", include_str!("shaders/efb_depth.wgsl"), pack_formats_wgsl).into(),
+                format!(
+                    "@group(0) @binding(1) var efb_depth: {depth_type};\n{}\n{pack_formats_wgsl}",
+                    include_str!("shaders/efb_depth.wgsl")
+                )
+                .into(),
             ),
         });
         let efb_pack_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -684,8 +689,6 @@ impl GxRenderer {
             mapped_at_creation: false,
         });
 
-        // Create fixed-size EFB with 4x MSAA.
-        // Resolved (1x) color: CopyXfb reads from here.
         let efb_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("efb_color_resolved"),
             size: wgpu::Extent3d {
@@ -704,24 +707,8 @@ impl GxRenderer {
         });
         let efb_view = efb_texture.create_view(&Default::default());
 
-        // Multisampled (4x) color: actual render target for draws.
-        let efb_msaa_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("efb_color_msaa"),
-            size: wgpu::Extent3d {
-                width: efb_w,
-                height: efb_h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: EFB_SAMPLE_COUNT,
-            dimension: wgpu::TextureDimension::D2,
-            format: surface_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let efb_msaa_view = efb_msaa_texture.create_view(&Default::default());
+        let efb_msaa_view = Self::color_attachment(device, &efb_texture);
 
-        // Multisampled (4x) depth.
         let efb_depth_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("efb_depth"),
             size: wgpu::Extent3d {
@@ -891,7 +878,7 @@ impl GxRenderer {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        multisampled: true,
+                        multisampled: EFB_SAMPLE_COUNT > 1,
                         view_dimension: wgpu::TextureViewDimension::D2,
                         sample_type: wgpu::TextureSampleType::Depth,
                     },
@@ -1043,7 +1030,6 @@ impl GxRenderer {
             efb_scale,
             efb_texture,
             efb_view,
-            _efb_msaa_texture: efb_msaa_texture,
             efb_msaa_view,
             efb_depth_view,
             efb_needs_clear: true,
@@ -1193,6 +1179,22 @@ impl GxRenderer {
         );
 
         let _ = self.submit_pending(queue);
+    }
+
+    fn color_attachment(device: &wgpu::Device, color: &wgpu::Texture) -> wgpu::TextureView {
+        if EFB_SAMPLE_COUNT == 1 {
+            return color.create_view(&Default::default());
+        }
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gx_color_msaa"),
+            size: color.size(),
+            mip_level_count: 1,
+            sample_count: EFB_SAMPLE_COUNT,
+            dimension: wgpu::TextureDimension::D2,
+            format: color.format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        }).create_view(&Default::default())
     }
 
     pub fn efb_texture(&self) -> &wgpu::Texture {

@@ -80,6 +80,31 @@ pub extern "C" fn recko_gx_set_mem1_provider(provider: Mem1Provider) {
 }
 
 static EXTERNAL_DEVICE: Mutex<Option<(wgpu::Device, wgpu::Queue)>> = Mutex::new(None);
+static DISPLAY: Mutex<Option<wgpu::Texture>> = Mutex::new(None);
+static OUTPUT_SIZE: Mutex<(u32, u32)> = Mutex::new((0, 0));
+static LOGICAL_SIZE: Mutex<(u32, u32)> = Mutex::new((640, 480));
+
+pub fn recko_gx_set_output_size(width: u32, height: u32) {
+    *OUTPUT_SIZE.lock().unwrap() = (width, height);
+}
+
+pub fn recko_gx_display_texture() -> Option<wgpu::Texture> {
+    DISPLAY.lock().unwrap().clone()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recko_gx_present(width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    *LOGICAL_SIZE.lock().unwrap() = (width, height);
+    let mut g = gx();
+    with_sink(|backend| {
+        g.flush(&mut backend.sink);
+        let frame = backend.sink.present_frame(width, height, recko_gx_display_texture());
+        *DISPLAY.lock().unwrap() = Some(frame);
+    });
+}
 
 pub fn recko_gx_require_external_device() {
     SHARED_REQUIRED.store(true, Ordering::Relaxed);
@@ -132,20 +157,7 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
         unchanged
     };
     if unchanged {
-        let backend_matches = {
-            let backend = BACKEND.lock().unwrap();
-            match backend.as_ref() {
-                Some(existing) => existing.device == device && existing.queue == queue,
-                None => false,
-            }
-        };
-        if backend_matches {
-            return;
-        }
-        if !has_backend() {
-            let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
-            return;
-        }
+        return;
     }
     {
         let mut backend = BACKEND.lock().unwrap();
@@ -156,6 +168,7 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
             return;
         }
         *backend = None;
+        *DISPLAY.lock().unwrap() = None;
     }
     gx().reset_for_new_backend();
     let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
@@ -250,7 +263,7 @@ fn ensure_backend(efb_scale: u32) -> bool {
     device.on_uncaptured_error(std::sync::Arc::new(|err: wgpu::Error| {
         eprintln!("recko-gx: wgpu validation error (continuing): {err}");
     }));
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
     let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale.max(1).min(4));
     renderer.lock().unwrap().set_efb_writeback_enabled(false);
     let mut backend = BACKEND.lock().unwrap();
@@ -1781,7 +1794,11 @@ pub extern "C" fn GXSetCopyClear(color: u32, clear_z: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn AuroraGetRenderSize(width: *mut u32, height: *mut u32) {
-    let (w, h) = recko_gx_offscreen_size().unwrap_or((640, 480));
+    let (mut w, h) = *LOGICAL_SIZE.lock().unwrap();
+    let (screen_w, screen_h) = *OUTPUT_SIZE.lock().unwrap();
+    if !recko_gx_viewport_fit() && screen_w > 0 && screen_h > 0 {
+        w = (h as f64 * screen_w as f64 / screen_h as f64).round().max(1.0) as u32;
+    }
     unsafe {
         if !width.is_null() {
             *width = w;
