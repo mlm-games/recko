@@ -605,7 +605,7 @@ pub struct InlineSink {
 impl InlineSink {
     pub fn present_frame(&mut self, width: u32, height: u32, previous: Option<wgpu::Texture>) -> wgpu::Texture {
         let mut gx = self.gx.lock().unwrap();
-        gx.flush_pending_draws(&self.device, &self.queue);
+        gx.flush_pending_draws(&self.device);
         self.scratch.truncate(gx.scratch_vertices.len());
         let size = wgpu::Extent3d {
             width: gx.scaled(width.clamp(1, crate::EFB_WIDTH)),

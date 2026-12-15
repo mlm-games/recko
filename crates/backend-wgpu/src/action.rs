@@ -830,11 +830,11 @@ impl GxRenderer {
             }
 
             GxAction::BeginOffscreen { width, height } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.begin_offscreen(device, *width, *height);
             }
             GxAction::EndOffscreen => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.end_offscreen();
             }
             GxAction::RequestDepthSnapshot => {
@@ -844,12 +844,12 @@ impl GxRenderer {
                 self.flush_frame(device, queue);
             }
             GxAction::InvalidateEfbCopies { dest_addr } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 let _ = self.submit_pending(queue);
                 self.evict_efb_copies_for(*dest_addr);
             }
             GxAction::InvalidateTexRegion { addr, len } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 let _ = self.submit_pending(queue);
                 self.invalidate_tex_region(*addr, *len);
             }

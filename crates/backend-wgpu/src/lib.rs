@@ -1292,9 +1292,9 @@ impl GxRenderer {
         alpha_update: bool,
         z_update: bool,
     ) {
-        let scaled = [EFB_WIDTH, EFB_HEIGHT, x, y, w, h].map(|v| self.scaled(v));
         let mut encoder = self.take_or_create_encoder(device);
         let (guest_w, guest_h) = self.source_guest_size();
+        let scaled = [guest_w, guest_h, x, y, w, h].map(|v| self.scaled(v));
         let (msaa_view, resolve_view, depth_view) = match &self.current_offscreen {
             Some(offscreen) => (
                 offscreen.color_msaa_view.clone(),
@@ -1309,12 +1309,12 @@ impl GxRenderer {
             &msaa_view,
             &resolve_view,
             &depth_view,
-            self.scaled(guest_w),
-            self.scaled(guest_h),
-            self.scaled(x),
-            self.scaled(y),
-            self.scaled(w),
-            self.scaled(h),
+            scaled[0],
+            scaled[1],
+            scaled[2],
+            scaled[3],
+            scaled[4],
+            scaled[5],
             color,
             depth,
             color_update,

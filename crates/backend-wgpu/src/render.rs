@@ -491,7 +491,7 @@ impl GxRenderer {
     }
 
     pub(crate) fn flush_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device, queue);
+        self.flush_pending_draws(device);
         self.encode_depth_snapshot_if_requested(device, queue);
         let _ = self.submit_pending(queue);
         self.poll_depth_snapshot(device);
@@ -551,11 +551,11 @@ impl GxRenderer {
         }
         self.depth_snapshot_requested = false;
         self.next_depth_snapshot = now + std::time::Duration::from_millis(33);
-        self.flush_pending_draws(device, queue);
+        self.flush_pending_draws(device);
         let (source_w, source_h) = self.source_guest_size();
         let rect = [0, 0, source_w, source_h];
         let encoded = [source_w, source_h];
-        let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, encoded);
+        let (staging, capacity, stride) = self.encode_depth_readback(device, CopyFilter::IDENTITY, rect, encoded);
         let submission_index = self.submit_pending(queue);
         let _ = submission_index;
         let size = stride * encoded[1] as u64;
@@ -843,6 +843,7 @@ impl GxRenderer {
         height: u32,
         dst_w: u32,
         dst_h: u32,
+        half: bool,
         copy_format: CopyFormat,
         source: EfbCopySource,
         palette_source: Option<wgpu::Texture>,
@@ -1292,7 +1293,7 @@ impl GxRenderer {
             } else {
                 self.encode_depth_to_writeback_target(
                     device,
-                    queue,
+                    filter,
                     [src_x, src_y, width, height],
                     [readback_width, readback_height],
                 );
@@ -1321,6 +1322,7 @@ impl GxRenderer {
                 height,
                 readback_width,
                 readback_height,
+                mipmap,
                 copy_format_enum,
                 EfbCopySource::Depth,
                 palette_source,
@@ -1496,6 +1498,7 @@ impl GxRenderer {
             height,
             readback_width,
             readback_height,
+            mipmap,
             copy_format_enum,
             EfbCopySource::Color {
                 intensity: is_intensity,
@@ -1653,11 +1656,11 @@ impl GxRenderer {
     fn encode_depth_readback(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        filter: CopyFilter,
         rect: [u32; 4],
         [encode_w, encode_h]: [u32; 2],
     ) -> (wgpu::Buffer, u64, u64) {
-        self.encode_depth_to_writeback_target(device, queue, rect, [encode_w, encode_h]);
+        self.encode_depth_to_writeback_target(device, filter, rect, [encode_w, encode_h]);
 
         let bytes_per_row = align_up(encode_w as u64 * 4, 256);
         let staging_size = bytes_per_row * encode_h as u64;
