@@ -274,6 +274,8 @@ impl EfbCopyEntry {
     }
 }
 
+pub(crate) const COPY_UNIFORM_RING_LEN: usize = 16;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EfbCopyKey {
     pub dest_addr: Address,
@@ -453,6 +455,10 @@ pub struct GxRenderer {
     pub(crate) current_encoder: Option<wgpu::CommandEncoder>,
     pub(crate) draw_bufs_write_pending: bool,
     pub(crate) xfb_copy_uniform_write_pending: bool,
+    pub(crate) copy_uniform_ring: Vec<wgpu::Buffer>,
+    pub(crate) copy_uniform_ring_pending: [bool; COPY_UNIFORM_RING_LEN],
+    pub(crate) copy_uniform_ring_next: usize,
+    pub(crate) xfb_pack_bgs: FxHashMap<(CopySourceKey, u8), wgpu::BindGroup>,
     pub(crate) efb_color_readback_uniform_write_pending: bool,
     pub(crate) efb_clear_uniform_write_pending: bool,
     pub(crate) efb_depth_resolve_uniform_write_pending: bool,
@@ -1131,6 +1137,12 @@ impl GxRenderer {
             current_encoder: None,
             draw_bufs_write_pending: false,
             xfb_copy_uniform_write_pending: false,
+            copy_uniform_ring: (0..COPY_UNIFORM_RING_LEN)
+                .map(|i| make_copy_uniform_buffer(&format!("xfb_copy_uniforms_ring{i}")))
+                .collect(),
+            copy_uniform_ring_pending: [false; COPY_UNIFORM_RING_LEN],
+            copy_uniform_ring_next: 0,
+            xfb_pack_bgs: FxHashMap::default(),
             efb_color_readback_uniform_write_pending: false,
             efb_clear_uniform_write_pending: false,
             efb_depth_resolve_uniform_write_pending: false,
@@ -1266,6 +1278,7 @@ impl GxRenderer {
         self.efb_clear_uniform_write_pending = false;
         self.efb_depth_resolve_uniform_write_pending = false;
         self.efb_depth_cache_uniform_write_pending = false;
+        self.copy_uniform_ring_pending = [false; COPY_UNIFORM_RING_LEN];
 
         Some(submission_index)
     }

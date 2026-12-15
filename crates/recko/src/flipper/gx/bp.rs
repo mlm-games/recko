@@ -82,6 +82,15 @@ impl GraphicsProcessor {
 
         if let Some(slot) = texture_slot {
             self.tex_dirty |= 1 << slot;
+            if let Some(state) = self.aurora.as_mut()
+                && let Some((tex, _)) = &mut state.textures[slot]
+                && idx == tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)
+            {
+                let image = TxSetImage0::from_raw(val);
+                tex.width = u32::from(image.width()) + 1;
+                tex.height = u32::from(image.height()) + 1;
+                tex.format = val >> 20;
+            }
         }
 
         // TX_SETTLUT: per-texture-slot binding of the palette (tmem offset +
@@ -105,7 +114,7 @@ impl GraphicsProcessor {
         // TLUT0, stored pre-shifted by 5) into our palette TMEM. Any paletted
         // texture already bound is now looking at fresh palette bytes.
         // Palettes and preloaded textures share TMEM, so invalidate both.
-        if idx == BP_LOAD_TLUT1 {
+        if idx == BP_LOAD_TLUT1 && self.aurora.is_none() {
             self.load_tlut(&ram.as_view(), val);
             self.invalidate_tmem();
         }
@@ -339,10 +348,12 @@ impl GraphicsProcessor {
         let mode0 = TxSetMode0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE0_I0, BP_TX_SETMODE0_I4, slot)]);
         let mode1 = TxSetMode1::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE1_I0, BP_TX_SETMODE1_I4, slot)]);
 
-        let width = (image0.width() + 1) as u32;
-        let height = (image0.height() + 1) as u32;
-        let ram_addr = image3.ram_addr();
-        let format = image0.format();
+        let hosted = self.aurora.as_deref().and_then(|s| s.textures[slot]);
+        let (width, height, ram_addr, format) = if let Some((tex, addr)) = hosted {
+            (tex.width, tex.height, addr as usize, TxSetImage0::from_raw((tex.format & 15) << 20).format())
+        } else {
+            (u32::from(image0.width()) + 1, u32::from(image0.height()) + 1, image3.ram_addr(), image0.format())
+        };
 
         tracing::debug!(
             slot,
@@ -355,8 +366,12 @@ impl GraphicsProcessor {
             "texture descriptor updated"
         );
 
-        let tlut = self.cur_tluts[slot];
-        let palette = slot_palette(&self.tmem, tlut.tmem_offset);
+        let (tlut, palette) = hosted
+            .and_then(|(tex, _)| self.aurora.as_ref()?.palette(tex, format))
+            .unwrap_or_else(|| {
+                let tlut = self.cur_tluts[slot];
+                (tlut, slot_palette(&self.tmem, tlut.tmem_offset))
+            });
 
         // Cache id mixes a hash of the bound palette content + tlut identity
         // into the high 32 bits so each distinct palette state for a CI*
@@ -365,8 +380,12 @@ impl GraphicsProcessor {
         // tmem_offset would silently let the latest load clobber the earlier
         // ones, since bind groups are built lazily and resolve to whichever
         // GPU texture is current at render-pass time.
-        let mipmapped = mode0.min_filter().uses_mipmaps();
-        let mip_levels = texture::mip_level_count(width, height, mode0.min_filter(), mode1.max_lod());
+        let mipmapped = hosted.map_or_else(|| mode0.min_filter().uses_mipmaps(), |(tex, _)| tex.mipmap);
+        let mip_levels = match hosted {
+            Some(_) if !mipmapped => 1,
+            Some(_) => (1 + u32::from(mode1.max_lod() >> 4)).min(1 + width.max(height).ilog2()),
+            None => texture::mip_level_count(width, height, mode0.min_filter(), mode1.max_lod()),
+        };
         let lod_key = if mipmapped { mip_levels } else { 0 };
         let preloaded = self.texture_is_preloaded(slot);
         let mut cache_id = self::texture_cache_id(ram_addr, format, tlut, palette, lod_key);
@@ -376,8 +395,12 @@ impl GraphicsProcessor {
         // alone but skip the decode (the renderer will keep its previous
         // texture for this id).
         let raw_size = texture::mip_data_size(width, height, format, mip_levels);
+        let gpu_copy =
+            !preloaded && self.is_pending_gpu_copy(renderer, ram, ram_addr as u32, width, height, format, mip_levels);
         let tmem_bytes;
-        let (tex_slice, generation) = if preloaded {
+        let (tex_slice, generation) = if gpu_copy {
+            (None, 0)
+        } else if preloaded {
             let [even, odd] = self.texture_tmem_bases(slot);
             // Preloaded descriptors may leave IMAGE3 stale or share it among
             // unrelated textures. Keep these out of RAM/EFB cache entries.
@@ -385,6 +408,9 @@ impl GraphicsProcessor {
             cache_id.variant ^= (odd as u32).wrapping_mul(0x85eb_ca6b);
             tmem_bytes = self.preloaded_texture_bytes(slot, width, height, format, mip_levels);
             (tmem_bytes.as_deref(), self.tmem_generation)
+        } else if let (Some(state), Some((tex, _))) = (self.aurora.as_ref(), hosted) {
+            let generation = (u64::from(tex.object.id) << 32) | u64::from(tex.object.version);
+            (state.bytes(ram, tex.data, raw_size), generation)
         } else {
             let generation = if ram.externally_owned {
                 u64::MAX
@@ -401,8 +427,6 @@ impl GraphicsProcessor {
             rec.use_memory(ram, ram_addr as u32, raw_size, MemoryUpdateType::TextureMap);
         }
 
-        let gpu_copy =
-            !preloaded && self.is_pending_gpu_copy(renderer, ram, ram_addr as u32, width, height, format, mip_levels);
         let changed = !gpu_copy
             && match tex_slice {
                 Some(tex) => self::texture_data_changed(
@@ -412,6 +436,7 @@ impl GraphicsProcessor {
                     palette,
                     tlut,
                     generation,
+                    self.texture_hash_epoch,
                     (width, height, format, mip_levels),
                 ),
                 None => {
@@ -509,17 +534,20 @@ impl GraphicsProcessor {
         if mip_levels != 1 || self.recorder.is_some() || !renderer.has_pending_efb_texture(addr, width, height, format) {
             return false;
         }
+        if self.aurora.is_some() {
+            return true;
+        }
         // The pending GPU snapshot is only valid while the destination RAM
         // still holds exactly the bytes that were there at copy time. A
         // later texture reusing this address changes the content hash and
         // must fall back to a RAM decode.
         let raw_size = texture::mip_data_size(width, height, format, mip_levels);
         let Some(&stored) = self.efb_copy_hashes.get(&(addr, raw_size as u32)) else {
-            return (0x1000_0000..0x2000_0000).contains(&addr);
+            return false;
         };
         match ram.slice(addr as usize, raw_size) {
             Some(slice) => twox_hash::xxhash3_64::Hasher::oneshot(slice) == stored,
-            None => (0x1000_0000..0x2000_0000).contains(&addr),
+            None => false,
         }
     }
 
@@ -547,29 +575,20 @@ impl GraphicsProcessor {
         }
     }
 
-    /// Resolve every slot whose descriptor regs changed since the last
-    /// snapshot. Called right before each draw call, when SETMODE0 +
-    /// SETIMAGE0-3 + SETTLUT are guaranteed to describe one consistent
-    /// texture regardless of the order the game wrote them in.
     pub fn invalidate_all_textures(&mut self) {
         self.texture_hashes.clear();
         self.efb_copy_hashes.clear();
-        self.tex_dirty = self
-            .cur_textures
-            .iter()
-            .enumerate()
-            .fold(0u8, |dirty, (slot, tex)| if tex.is_some() { dirty | (1 << slot) } else { dirty });
+        self.invalidate_texture_hashes();
         self.frame_state_dirty = true;
     }
 
     pub fn invalidate_texture_hashes(&mut self) {
-        self.texture_hashes.clear();
-        self.tex_dirty = self
+        self.texture_hash_epoch = self.texture_hash_epoch.wrapping_add(1);
+        self.tex_dirty |= self
             .cur_textures
             .iter()
             .enumerate()
             .fold(0u8, |dirty, (slot, tex)| if tex.is_some() { dirty | (1 << slot) } else { dirty });
-        self.frame_state_dirty = true;
     }
 
     pub fn snapshot_dirty_textures(&mut self, renderer: &mut dyn RenderSink, ram: &RamView<'_>) {
@@ -587,6 +606,9 @@ impl GraphicsProcessor {
         mmio: &Mmio<SYSTEM>,
         renderer: &dyn RenderSink,
     ) -> bool {
+        if self.aurora.is_some() {
+            return false;
+        }
         let mut dirty = self.tex_dirty;
 
         while dirty != 0 {
@@ -695,17 +717,21 @@ impl GraphicsProcessor {
     fn efb_copy(&mut self, renderer: &mut dyn RenderSink, ram: &RamView<'_>, trigger: u32) {
         let src = EfbCopySrc::from_raw(self.bp_regs[BP_PE_COPY_SRC]);
         let dims = EfbCopyDims::from_raw(self.bp_regs[BP_PE_COPY_DIMS]);
-        let src_x = src.left() as u32;
-        let src_y = src.top() as u32;
-        let src_w = dims.width_minus1() as u32 + 1;
-        let src_h = dims.height_minus1() as u32 + 1;
-
-        let dest_addr = EfbCopyDst::from_raw(self.bp_regs[BP_PE_COPY_DST]).addr();
-        let dest_stride = EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
+        let hosted = self.aurora.as_ref();
+        let [src_x, src_y, src_w, src_h] = hosted.and_then(|s| s.copy_src).unwrap_or([
+            src.left() as u32,
+            src.top() as u32,
+            dims.width_minus1() as u32 + 1,
+            dims.height_minus1() as u32 + 1,
+        ]);
+        let dst = hosted.and_then(|s| s.copy_dst);
+        let dest_addr = hosted.and_then(|s| s.copy_dest)
+            .unwrap_or_else(|| EfbCopyDst::from_raw(self.bp_regs[BP_PE_COPY_DST]).addr());
+        let mut dest_stride = EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
         let cmd = PeCopyCmd::from_raw(trigger);
         let copy_to_xfb = cmd.copy_to_xfb();
         let clear = cmd.clear();
-        let half = cmd.half();
+        let half = dst.map_or_else(|| cmd.half(), |dst| dst.mipmap);
 
         let clear_ar = PeClearAr::from_raw(self.bp_regs[BP_PE_COPY_CLEAR_AR]);
         let clear_gb = PeClearGb::from_raw(self.bp_regs[BP_PE_COPY_CLEAR_GB]);
@@ -794,7 +820,7 @@ impl GraphicsProcessor {
                 alpha_supported: self.cur_pe_control.pixel_format().has_alpha(),
             });
         } else {
-            let copy_format = cmd.copy_format();
+            let copy_format = dst.map_or_else(|| cmd.copy_format(), |dst| dst.code());
             // Per Dolphin BPFunctions::ClearScreen: the `clear` bit only
             // affects channels whose write mask is currently enabled.
             // Carry the masks along so the backend can gate correctly.
@@ -802,7 +828,7 @@ impl GraphicsProcessor {
             let alpha_update = self.cur_blend_mode.alpha_update();
             let z_update = self.cur_zmode.update_enable();
 
-            let depth_copy = self.cur_pe_control.pixel_format().is_depth_only();
+            let depth_copy = dst.map_or_else(|| self.cur_pe_control.pixel_format().is_depth_only(), |dst| dst.depth());
 
             let resolved = if depth_copy {
                 texture::CopyFormat::from_u8_depth(copy_format)
@@ -810,8 +836,8 @@ impl GraphicsProcessor {
                 texture::CopyFormat::from_u8_color(copy_format)
             };
 
-            let (dst_w, dst_h) = if self.tex_copy_dst_w > 0 && self.tex_copy_dst_h > 0 {
-                (self.tex_copy_dst_w, self.tex_copy_dst_h)
+            let (dst_w, dst_h) = if let Some(dst) = dst {
+                (dst.width, dst.height)
             } else if half {
                 ((src_w / 2).max(1), (src_h / 2).max(1))
             } else {
@@ -823,7 +849,9 @@ impl GraphicsProcessor {
                 let row_bytes = texture::encoded_row_bytes(w, fmt);
                 let row_count = texture::encoded_row_count(h, fmt);
 
-                if row_count > 0 {
+                if hosted.is_some() {
+                    dest_stride = row_bytes as u32;
+                } else if row_count > 0 {
                     let len = (row_count - 1) * dest_stride as usize + row_bytes;
                     if let Some(dest_slice) = ram.slice(dest_addr as usize, len) {
                         let h = twox_hash::xxhash3_64::Hasher::oneshot(dest_slice);
@@ -864,6 +892,11 @@ impl GraphicsProcessor {
             // next snapshot at this address re decodes once the deferred
             // RAM writeback lands.
             self.texture_hashes.retain(|k, _| k.ram_addr != dest_addr);
+            for (i, texture) in self.cur_textures.iter().enumerate() {
+                if texture.as_ref().is_some_and(|t| t.ram_addr as u32 == dest_addr) {
+                    self.tex_dirty |= 1 << i;
+                }
+            }
         }
     }
 
@@ -974,6 +1007,7 @@ fn texture_data_changed(
     palette: &[u16],
     tlut: draw::TlutRef,
     memory_generation: u64,
+    epoch: u64,
     layout: (u32, u32, draw::TextureFormat, u32),
 ) -> bool {
     let format = layout.2;
@@ -988,6 +1022,7 @@ fn texture_data_changed(
         && memory_generation != u64::MAX
         && let Some(prev) = hashes.get(&cache_id)
         && prev.generation == memory_generation
+        && prev.epoch == epoch
         && prev.layout == layout
         && prev.palette_hash == palette_hash
     {
@@ -1003,10 +1038,11 @@ fn texture_data_changed(
             hash,
             palette_hash,
             generation: memory_generation,
+            epoch,
             layout,
         },
     );
-    prev.is_none_or(|prev| prev.hash != hash || prev.layout != layout)
+    prev.is_none_or(|prev| prev.layout != layout || prev.hash != hash)
 }
 
 impl GraphicsProcessor {

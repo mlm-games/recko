@@ -35,86 +35,30 @@ struct Backend {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Arc<Mutex<GxRenderer>>,
-    sink: CountingSink,
-}
-
-struct CountingSink {
-    inner: InlineSink,
-    draws: usize,
-    verts: usize,
-}
-
-impl RenderSink for CountingSink {
-    fn exec(&mut self, action: recko::host::GxAction) {
-        if let recko::host::GxAction::Draw(draw) = &action {
-            self.draws += 1;
-            for seg in &draw.segments {
-                self.verts += seg.vertex_count as usize;
-            }
-        }
-        self.inner.exec(action);
-    }
-
-    fn vertex_scratch(&mut self) -> &mut Vec<recko::host::DrawVertex> {
-        self.inner.vertex_scratch()
-    }
-
-    fn peek_efb_depth(&mut self, x: u32, y: u32) -> u32 {
-        self.inner.peek_efb_depth(x, y)
-    }
-
-    fn capture_efb_depth(&mut self) -> Option<Vec<u32>> {
-        self.inner.capture_efb_depth()
-    }
-
-    fn flush_efb_copies(&mut self, ram: &mut recko::mmio::RamViewMut<'_>) {
-        self.inner.flush_efb_copies(ram);
-    }
-
-    fn reset_efb(&mut self) {
-        self.inner.reset_efb();
-    }
-
-    fn take_draw_data(&mut self) -> Box<recko::host::DrawData> {
-        self.inner.take_draw_data()
-    }
-
-    fn has_pending_efb_texture(
-        &self,
-        addr: u32,
-        width: u32,
-        height: u32,
-        fmt: recko::flipper::gx::draw::TextureFormat,
-    ) -> bool {
-        self.inner.has_pending_efb_texture(addr, width, height, fmt)
-    }
-
-    fn request_efb_depth_snapshot(&mut self) {
-        self.inner.request_efb_depth_snapshot();
-    }
-
-    fn peek_efb_depth_snapshot(&mut self, x: u32, y: u32) -> u32 {
-        self.inner.peek_efb_depth_snapshot(x, y)
-    }
-
-    fn flush_frame(&mut self) {
-        self.inner.flush_frame();
-    }
+    sink: InlineSink,
 }
 
 static GX: OnceLock<Mutex<Gx>> = OnceLock::new();
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
-static MEM1_BASE: AtomicUsize = AtomicUsize::new(0);
+static FIFO_BASE: AtomicUsize = AtomicUsize::new(0);
+static FIFO_HANDLE: u8 = 0;
 static FIFO_SIZE: AtomicUsize = AtomicUsize::new(0);
 static SHARED_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static VIEWPORT_FIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn gx() -> std::sync::MutexGuard<'static, Gx> {
-    GX.get_or_init(|| Mutex::new(Gx::new())).lock().unwrap()
-}
-
-fn phys(ptr: *const c_void) -> u32 {
-    (ptr as usize).wrapping_sub(MEM1_BASE.load(Ordering::Relaxed)) as u32
+    let mut g = GX.get_or_init(|| {
+        let mut g = Gx::uninitialized();
+        unsafe { g.gp.enable_host_pointers() };
+        Mutex::new(g)
+    }).lock().unwrap();
+    if let Some(provider) = MEM1_PROVIDER.get() {
+        let info = provider();
+        if info.base != 0 && info.size != 0 && (g.aliased_base != info.base || g.mmio.ram.len() != info.size) {
+            g.alias_mem1(info.base as *mut u8, info.size);
+        }
+    }
+    g
 }
 
 #[repr(C)]
@@ -252,17 +196,6 @@ fn ensure_backend(efb_scale: u32) -> bool {
     if BACKEND.lock().unwrap().is_some() {
         return true;
     }
-    let (base, size) = match MEM1_PROVIDER.get() {
-        Some(provider) => {
-            let info = provider();
-            (info.base, info.size)
-        }
-        None => (0, 0),
-    };
-    if base != 0 && MEM1_BASE.load(Ordering::Relaxed) != base {
-        MEM1_BASE.store(base, Ordering::Relaxed);
-        gx().alias_mem1(base as *mut u8, size);
-    }
     let external = EXTERNAL_DEVICE.lock().unwrap().clone();
     if external.is_none() && SHARED_REQUIRED.load(Ordering::Relaxed) {
         return false;
@@ -296,13 +229,8 @@ fn ensure_backend(efb_scale: u32) -> bool {
         device,
         queue,
         renderer,
-        sink: CountingSink {
-            inner: sink,
-            draws: 0,
-            verts: 0,
-        },
+        sink,
     });
-    eprintln!("recko-gx: backend ready (mem1 base={base:#x} size={size})");
     true
 }
 
@@ -322,8 +250,6 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
         let renderer = renderer.lock().unwrap();
         renderer.efb_texture().clone()
     };
-    static PRESENT_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static PRESENT_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     static ASYNC_CAPTURE: std::sync::Mutex<backend_wgpu::capture::AsyncCapture> =
         std::sync::Mutex::new(backend_wgpu::capture::AsyncCapture::new());
     let mut ac = ASYNC_CAPTURE.lock().unwrap();
@@ -340,18 +266,9 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
                 std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), dst, need);
             }
             ac.begin(&device, &queue, &texture);
-            let n = PRESENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n > 0 && n % 300 == 0 {
-                let elapsed = PRESENT_T0.get().map(|t| t.elapsed()).unwrap_or_default();
-                eprintln!(
-                    "recko-gx: presents={n} fps={:.1}",
-                    n as f64 / elapsed.as_secs_f64().max(0.001)
-                );
-            }
             return 1;
         }
     }
-    let _ = PRESENT_T0.set(std::time::Instant::now());
     ac.begin(&device, &queue, &texture);
     0
 }
@@ -368,15 +285,17 @@ fn has_backend() -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInit(_base: *mut c_void, size: u32) -> *mut c_void {
+pub extern "C" fn GXInit(base: *mut c_void, size: u32) -> *mut c_void {
     ensure_backend(1);
-    FIFO_SIZE.store(size as usize, Ordering::Relaxed);
-    static mut DUMMY: u8 = 0;
-    std::ptr::addr_of_mut!(DUMMY) as *mut c_void
+    let handle = GXGetCPUFifo();
+    GXInitFifoBase(handle, base, size);
+    gx().initialize();
+    handle
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInitFifoBase(_fifo: *mut c_void, _base: *mut c_void, size: u32) {
+pub extern "C" fn GXInitFifoBase(_fifo: *mut c_void, base: *mut c_void, size: u32) {
+    FIFO_BASE.store(base as usize, Ordering::Relaxed);
     FIFO_SIZE.store(size as usize, Ordering::Relaxed);
 }
 
@@ -385,12 +304,12 @@ pub extern "C" fn GXInitFifoPtrs(_fifo: *mut c_void, _read: *mut c_void, _write:
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetCPUFifo() -> *mut c_void {
-    GXInit(std::ptr::null_mut(), 0)
+    std::ptr::addr_of!(FIFO_HANDLE).cast_mut().cast()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetFifoBase(_fifo: *const c_void) -> *mut c_void {
-    MEM1_BASE.load(Ordering::Relaxed) as *mut c_void
+    FIFO_BASE.load(Ordering::Relaxed) as *mut c_void
 }
 
 #[unsafe(no_mangle)]
@@ -412,15 +331,22 @@ pub extern "C" fn GXFlush() {
 }
 
 fn draw_done() {
-    if !has_backend() {
-        let _ = ensure_backend(1);
-    }
-    if has_backend() {
+    let ready = has_backend() || ensure_backend(1);
+    let callback = {
         let mut g = gx();
-        with_sink(|b| g.draw_done(&mut b.sink));
-        with_sink(|b| b.sink.flush_frame());
-    } else {
-        gx().draw_done_no_backend();
+        g.draw_done_reg();
+        if ready {
+            with_sink(|b| {
+                g.flush(&mut b.sink);
+                b.sink.flush_frame();
+            });
+        } else {
+            g.flush_fifo();
+        }
+        g.draw_done_cb
+    };
+    if let Some(callback) = callback {
+        callback();
     }
 }
 
@@ -431,41 +357,48 @@ pub extern "C" fn GXDrawDone() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDrawDone() {
-    gx().draw_done_reg();
+    draw_done();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXWaitDrawDone() {
-    draw_done();
+    GXFlush();
 }
 
-type DrawDoneCb = fn();
-type DrawSyncCb = fn(u16);
+type DrawDoneCb = Option<extern "C" fn()>;
+type DrawSyncCb = Option<extern "C" fn(u16)>;
 
-#[allow(improper_ctypes)]
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDrawDoneCallback(cb: DrawDoneCb) -> DrawDoneCb {
-    gx().set_draw_done_callback(Some(cb)).unwrap_or(|| {})
+    gx().set_draw_done_callback(cb)
 }
 
-#[allow(improper_ctypes)]
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDrawSyncCallback(cb: DrawSyncCb) -> DrawSyncCb {
-    gx().set_draw_sync_callback(Some(cb)).unwrap_or(|_| {})
+    gx().set_draw_sync_callback(cb)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetDrawSync(token: u16) {
     gx().set_draw_sync(token);
+    GXFlush();
+    let callback = gx().draw_sync_cb;
+    if let Some(callback) = callback {
+        callback(token);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXReadDrawSync() -> u16 {
-    0
+    gx().gp.pending_token
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetMisc(_token: u32, _val: u32) {}
+pub extern "C" fn GXSetMisc(token: u32, val: u32) {
+    if token == 2 {
+        gx().state.save_context = val != 0;
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXAbortFrame() {
@@ -516,6 +449,14 @@ pub extern "C" fn GXLoadPosMtxImm(mtx: *const f32, id: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn GXLoadPosMtxIndx(index: u16, id: u32) {
+    let mut g = gx();
+    g.w8(0x20);
+    g.w16(index);
+    g.w16(0xb000 | (id as u16 * 4));
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn GXLoadNrmMtxImm(mtx: *const f32, id: u32) {
     let m = unsafe { std::slice::from_raw_parts(mtx, 12) };
     let arr: &[f32; 12] = m.try_into().unwrap();
@@ -523,10 +464,21 @@ pub extern "C" fn GXLoadNrmMtxImm(mtx: *const f32, id: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn GXLoadNrmMtxIndx3x3(index: u16, id: u32) {
+    gx().load_nrm_mtx_indx(index, id);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXLoadTexMtxIndx(index: u16, id: u32) {
+    gx().load_tex_mtx_indx(index, id);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn GXLoadTexMtxImm(mtx: *const f32, id: u32, ty: u32) {
-    let m = unsafe { std::slice::from_raw_parts(mtx, 12) };
-    let arr: &[f32; 12] = m.try_into().unwrap();
-    gx().load_tex_mtx_imm(arr, id, ty);
+    let len = if id < 64 && ty == super::gx::MTX2X4 { 8 } else { 12 };
+    let mut values = [0.; 12];
+    values[..len].copy_from_slice(unsafe { std::slice::from_raw_parts(mtx, len) });
+    gx().load_tex_mtx_imm(&values, id, ty);
 }
 
 #[unsafe(no_mangle)]
@@ -950,17 +902,8 @@ pub extern "C" fn GXInitTexObj(
     wrap_t: u32,
     mipmap: u8,
 ) {
-    let guest = gx().guest_addr_for_ptr(data as usize);
-    gx().init_tex_obj(
-        unsafe { &mut *obj },
-        guest,
-        width,
-        height,
-        format,
-        wrap_s,
-        wrap_t,
-        mipmap != 0,
-    );
+    let texture = gx().texobj_common(data as usize, width, height, format, wrap_s, wrap_t, mipmap != 0, None);
+    unsafe { obj.write(texture) };
 }
 
 #[unsafe(no_mangle)]
@@ -975,18 +918,8 @@ pub extern "C" fn GXInitTexObjCI(
     mipmap: u8,
     tlut: u32,
 ) {
-    let guest = gx().guest_addr_for_ptr(data as usize);
-    gx().init_tex_obj_ci(
-        unsafe { &mut *obj },
-        guest,
-        width,
-        height,
-        format,
-        wrap_s,
-        wrap_t,
-        mipmap != 0,
-        tlut,
-    );
+    let texture = gx().texobj_common(data as usize, width, height, format, wrap_s, wrap_t, mipmap != 0, Some(tlut));
+    unsafe { obj.write(texture) };
 }
 
 #[unsafe(no_mangle)]
@@ -1016,8 +949,9 @@ pub extern "C" fn GXInitTexObjLOD(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjData(obj: *mut TexObj, data: *const c_void) {
-    let guest = gx().guest_addr_for_ptr(data as usize);
-    gx().init_tex_obj_data(unsafe { &mut *obj }, guest);
+    let obj = unsafe { &mut *obj };
+    obj.data = data as usize;
+    obj.object.version = obj.object.version.wrapping_add(1);
 }
 
 #[unsafe(no_mangle)]
@@ -1057,6 +991,11 @@ pub extern "C" fn GXInitTexObjBiasClamp(obj: *mut TexObj, bias_clamp: u8) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjEdgeLod(obj: *mut TexObj, edge_lod: u8) {
+    GXInitTexObjEdgeLOD(obj, edge_lod);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXInitTexObjEdgeLOD(obj: *mut TexObj, edge_lod: u8) {
     gx().init_tex_obj_edge_lod(unsafe { &mut *obj }, edge_lod != 0);
 }
 
@@ -1102,12 +1041,33 @@ pub extern "C" fn GXGetTexObjTlut(obj: *const TexObj) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetTexObjUserData(obj: *const TexObj) -> *mut c_void {
-    let _ = obj;
-    std::ptr::null_mut()
+    unsafe { (*obj).user_data as *mut c_void }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetTexObjUserData(_obj: *mut TexObj, _data: *mut c_void) {}
+pub extern "C" fn GXInitTexObjUserData(obj: *mut TexObj, data: *mut c_void) {
+    unsafe { (*obj).user_data = data as usize };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXSetTexObjUserData(obj: *mut TexObj, data: *mut c_void) {
+    GXInitTexObjUserData(obj, data);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetTexObjData(obj: *const TexObj) -> *mut c_void {
+    unsafe { (*obj).data as *mut c_void }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetTexObjFmt(obj: *const TexObj) -> u32 {
+    unsafe { (*obj).format }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetTexObjMipMap(obj: *const TexObj) -> u8 {
+    unsafe { ((*obj).flags & 1) as u8 }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetTexBufferSize(width: u16, height: u16, fmt: u32, mips: u8, max_lod: u8) -> u32 {
@@ -1116,12 +1076,15 @@ pub extern "C" fn GXGetTexBufferSize(width: u16, height: u16, fmt: u32, mips: u8
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTlutObj(obj: *mut TlutObj, data: *const c_void, format: u32, entries: u16) {
-    gx().init_tlut_obj(unsafe { &mut *obj }, phys(data), format, entries);
+    let palette = gx().tlut_obj(data as usize, format, entries);
+    unsafe { obj.write(palette) };
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTlutObjData(obj: *mut TlutObj, data: *const c_void) {
-    gx().init_tlut_obj_data(unsafe { &mut *obj }, phys(data));
+    let obj = unsafe { &mut *obj };
+    obj.data = data as usize;
+    obj.object.version = obj.object.version.wrapping_add(1);
 }
 
 #[unsafe(no_mangle)]
@@ -1159,6 +1122,16 @@ pub extern "C" fn GXSetTexCoordScaleManually(coord: u32, enable: u8, ss: u16, ts
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn GXSetTexCoordCylWrap(coord: u32, s: u8, t: u8) {
+    gx().set_tex_coord_flags(coord, 17, s != 0, t != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXSetTexCoordBias(coord: u32, s: u8, t: u8) {
+    gx().set_tex_coord_flags(coord, 16, s != 0, t != 0);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn GXSetTexCopySrc(left: u16, top: u16, wd: u16, ht: u16) {
     gx().set_tex_copy_src(left, top, wd, ht);
 }
@@ -1178,8 +1151,7 @@ pub extern "C" fn GXSetCopyFilter(_aa: u8, _pattern: *const u8, _vf: u8, _filter
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXCopyTex(dest: *mut c_void, clear: u8) {
-    let guest = gx().guest_addr_for_ptr(dest as usize);
-    gx().copy_tex(guest, clear != 0);
+    gx().copy_tex_host(dest as usize, clear != 0);
 }
 
 #[unsafe(no_mangle)]
@@ -1187,9 +1159,8 @@ pub extern "C" fn GXCopyDisp(_dest: *mut c_void, _clear: u8) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXDestroyCopyTex(dest: *mut c_void) {
-    if has_backend() {
-        let mut g = gx();
-        with_sink(|b| g.destroy_copy_tex(dest as usize, &mut b.sink));
+    if !dest.is_null() {
+        gx().destroy_copy_tex(dest as usize);
     }
 }
 
@@ -1227,6 +1198,34 @@ pub extern "C" fn GXSetVtxDescv(list: *const GXVtxDescList) {
 #[unsafe(no_mangle)]
 pub extern "C" fn GXClearVtxDesc() {
     gx().clear_vtx_desc();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetVtxDesc(attr: u32, ty: *mut u32) {
+    unsafe { *ty = gx().get_vtx_desc(attr) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetVtxDescv(list: *mut GXVtxDescList) {
+    let mut p = list;
+    for attr in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, crate::gx::VA_POS, crate::gx::VA_NRM, crate::gx::VA_CLR0, crate::gx::VA_CLR1, 13, 14, 15, 16, 17, 18, 19, 20, crate::gx::VA_NBT] {
+        unsafe {
+            (*p).attr = attr;
+            (*p).ty = gx().get_vtx_desc(attr);
+            p = p.add(1);
+        }
+    }
+    unsafe { (*p).attr = crate::gx::VA_NULL };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXGetVtxAttrFmt(fmt: u32, attr: u32, cnt: *mut u32, ty: *mut u32, shift: *mut u8) {
+    let (c, t, s) = gx().get_vtx_attr_fmt(fmt, attr);
+    unsafe {
+        *cnt = c;
+        *ty = t;
+        *shift = s;
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1284,14 +1283,16 @@ pub extern "C" fn GXBeginDisplayList(list: *mut c_void, size: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXEndDisplayList() -> u32 {
-    let bytes = gx().end_display_list();
-    let len = bytes.len() as u32;
-    len
+    gx().end_display_list().len() as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXCallDisplayList(list: *const c_void, size: u32) {
-    gx().call_display_list(phys(list), size);
+    if !list.is_null() && size != 0 {
+        let mut g = gx();
+        g.flush_tex_scales();
+        g.feed_bytes(unsafe { std::slice::from_raw_parts(list.cast(), size as usize) });
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1667,7 +1668,9 @@ pub extern "C" fn GXDecompressZ16(z16: u32, _zfmt: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetTexCoordScaleManuallyAll(_enable: u8) {}
+pub extern "C" fn GXSetTexCoordScaleManuallyAll(enable: u8) {
+    gx().set_tex_coord_scale_manually_all(enable != 0);
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn AuroraGXSync() {

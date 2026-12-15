@@ -284,6 +284,34 @@ impl GxRenderer {
         bind_group
     }
 
+    fn xfb_pack_bind_group_for(&mut self, device: &wgpu::Device, slot: u8) -> wgpu::BindGroup {
+        let key = (self.source_key(), slot);
+        if let Some(bind_group) = self.xfb_pack_bgs.get(&key) {
+            return bind_group.clone();
+        }
+        let view = self.source_color_view();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xfb_pack_bg"),
+            layout: &self.xfb_copy_bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.copy_uniform_ring[slot as usize].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.xfb_copy_sampler),
+                },
+            ],
+        });
+        self.xfb_pack_bgs.insert(key, bind_group.clone());
+        bind_group
+    }
+
     fn depth_bind_group_for(
         &mut self,
         device: &wgpu::Device,
@@ -812,14 +840,6 @@ impl GxRenderer {
         let (tex, view) =
             self.acquire_efb_copy_target(device, dest_addr, dst_w, dst_h, scaled_dst_w, scaled_dst_h, copy_format);
 
-        let write_pending = match source {
-            EfbCopySource::Color { .. } => self.xfb_copy_uniform_write_pending,
-            EfbCopySource::Depth => self.efb_depth_cache_uniform_write_pending,
-        };
-        if write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
         let uniforms = XfbCopyUniforms {
             src_rect: self.scaled_src_rect(src_x, src_y, width, height),
             dst_size: [scaled_dst_w as f32, scaled_dst_h as f32],
@@ -837,11 +857,26 @@ impl GxRenderer {
             )),
             _pad: [0; 3],
         };
-        let uniform_buffer = match source {
-            EfbCopySource::Color { .. } => &self.xfb_copy_uniform_buffer,
-            EfbCopySource::Depth => &self.efb_depth_cache_uniform_buffer,
+        let uniform_bytes = bytemuck::bytes_of(&uniforms);
+        let pack_slot = match source {
+            EfbCopySource::Color { .. } => {
+                let slot = self.copy_uniform_ring_next;
+                self.copy_uniform_ring_next = (slot + 1) % crate::COPY_UNIFORM_RING_LEN;
+                if self.copy_uniform_ring_pending[slot] {
+                    let _ = self.submit_pending(queue);
+                }
+                queue.write_buffer(&self.copy_uniform_ring[slot], 0, uniform_bytes);
+                self.copy_uniform_ring_pending[slot] = true;
+                Some(slot as u8)
+            }
+            EfbCopySource::Depth => {
+                if self.efb_depth_cache_uniform_write_pending {
+                    let _ = self.submit_pending(queue);
+                }
+                queue.write_buffer(&self.efb_depth_cache_uniform_buffer, 0, uniform_bytes);
+                None
+            }
         };
-        queue.write_buffer(uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         let kind = match source {
             EfbCopySource::Color { .. } => "CopyEfbToTexture",
@@ -871,7 +906,7 @@ impl GxRenderer {
             });
             let (pipeline, bind_group) = match source {
                 EfbCopySource::Color { intensity, .. } => {
-                    let bind_group = self.xfb_copy_bind_group_for(device);
+                    let bind_group = self.xfb_pack_bind_group_for(device, pack_slot.unwrap());
                     (self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(), bind_group)
                 }
                 EfbCopySource::Depth => {
@@ -922,6 +957,17 @@ impl GxRenderer {
         height: u32,
         copy_format: CopyFormat,
     ) -> (wgpu::Texture, wgpu::TextureView) {
+        if let Some(entry) = self.efb_copy_cache.iter().find_map(|(key, entry)| {
+            (key.dest_addr == dest_addr
+                && key.width == native_w
+                && key.height == native_h
+                && key.format == copy_format
+                && entry.texture.width() == width
+                && entry.texture.height() == height)
+                .then_some(entry)
+        }) {
+            return (entry.texture.clone(), entry.view.clone());
+        }
         let stale: Vec<crate::EfbCopyKey> = self
             .efb_copy_cache
             .keys()
@@ -929,7 +975,7 @@ impl GxRenderer {
                 key.dest_addr == dest_addr
                     && key.width == native_w
                     && key.height == native_h
-                    && key.format.base_texture_format() == copy_format.base_texture_format()
+                    && key.format == copy_format
             })
             .copied()
             .collect();

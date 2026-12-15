@@ -1,3 +1,4 @@
+pub mod aurora;
 mod bp;
 pub mod constants;
 pub mod depth;
@@ -64,10 +65,7 @@ pub struct GraphicsProcessor {
     draw_segments_scratch: Vec<crate::host::DrawSegment>,
     line_expand_scratch: Vec<crate::host::DrawVertex>,
     pub(crate) pending_efb_writeback_ranges: Vec<(u32, usize)>,
-    pub tex_copy_dst_w: u32,
-    pub tex_copy_dst_h: u32,
-    copy_id_map: FxHashMap<u64, u32>,
-    next_copy_id: u32,
+    aurora: Option<Box<aurora::State>>,
 
     // FIFO recording stuff
     pub recorder: Option<Box<recorder::FifoRecorder>>,
@@ -154,6 +152,7 @@ pub struct GraphicsProcessor {
     #[cfg(feature = "gx-stats")]
     pub(crate) stats: GxStats,
     pub texture_hashes: FxHashMap<TextureKey, texture::TextureHash>,
+    pub texture_hash_epoch: u64,
     pub execution_mode: ExecutionMode,
 }
 
@@ -209,26 +208,17 @@ pub(crate) struct GxStats {
 }
 
 impl GraphicsProcessor {
-    pub fn synth_copy_addr(&mut self, host_addr: u64) -> u32 {
-        if let Some(&addr) = self.copy_id_map.get(&host_addr) {
-            return addr;
-        }
-        if self.next_copy_id >= 0x1000 {
-            self.copy_id_map.clear();
-            self.next_copy_id = 0;
-        }
-        let addr = 0x1000_0000u32.wrapping_add(self.next_copy_id.wrapping_mul(0x1_0000));
-        self.next_copy_id = self.next_copy_id.wrapping_add(1);
-        self.copy_id_map.insert(host_addr, addr);
-        addr
-    }
-
-    pub fn forget_copy_addr(&mut self, host_addr: u64) {
-        self.copy_id_map.remove(&host_addr);
-    }
-
-    pub fn copy_addr_for(&self, host_addr: u64) -> Option<u32> {
-        self.copy_id_map.get(&host_addr).copied()
+    pub fn restore_render_state(&self, sink: &mut dyn crate::host::RenderSink) {
+        sink.exec(GxAction::SetProjection {
+            matrix: self.projection.0,
+            is_perspective: self.xf_mem[constants::XF_PROJECTION_END] == 0,
+        });
+        sink.exec(GxAction::SetViewport(self.cur_viewport));
+        sink.exec(GxAction::SetScissor(self.cur_scissor));
+        sink.exec(GxAction::SetDepthMode(self.cur_zmode));
+        sink.exec(GxAction::SetBlendMode(self.cur_blend_mode));
+        sink.exec(GxAction::SetAlphaCompare(self.cur_alpha_compare));
+        sink.exec(GxAction::SetCullMode(regs::GenMode::from_raw(self.bp_regs[constants::BP_GEN_MODE]).cull_mode()));
     }
 
     pub(crate) fn defer_pending_efb_writebacks<const SYSTEM: SystemId>(
@@ -272,10 +262,7 @@ impl GraphicsProcessor {
             draw_segments_scratch: Vec::with_capacity(32),
             line_expand_scratch: Vec::new(),
             pending_efb_writeback_ranges: Vec::new(),
-            tex_copy_dst_w: 0,
-            tex_copy_dst_h: 0,
-            copy_id_map: FxHashMap::default(),
-            next_copy_id: 0,
+            aurora: None,
             recorder: None,
             projection: Matrix4::default(),
             zfreeze_plane: depth::DepthPlane::default(),
@@ -340,6 +327,7 @@ impl GraphicsProcessor {
             #[cfg(feature = "gx-stats")]
             stats: GxStats::default(),
             texture_hashes: FxHashMap::default(),
+            texture_hash_epoch: 0,
             execution_mode: ExecutionMode::default(),
         }
     }

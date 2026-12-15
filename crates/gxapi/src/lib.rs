@@ -8,6 +8,7 @@
 //! the processor and any `RenderSink`.
 
 use recko::flipper::gx::GraphicsProcessor;
+use recko::flipper::gx::aurora::{CopyDst, Object, Packet, Palette, Texture};
 use recko::host::RenderSink;
 use recko::mmio::Mmio;
 use recko::system::GC;
@@ -157,8 +158,8 @@ pub mod gx {
     pub const TG_BINRM: u32 = 2;
     pub const TG_TANGENT: u32 = 3;
     pub const TG_TEX0: u32 = 4;
-    pub const TG_COLOR0: u32 = 20;
-    pub const TG_COLOR1: u32 = 21;
+    pub const TG_COLOR0: u32 = 19;
+    pub const TG_COLOR1: u32 = 20;
 
     pub const BM_NONE: u32 = 0;
     pub const BM_BLEND: u32 = 1;
@@ -345,27 +346,37 @@ const TEX_TLUT_IDS: [u8; 8] = [0x98, 0x99, 0x9A, 0x9B, 0xB8, 0xB9, 0xBA, 0xBB];
 const FILT_CONV: [u32; 6] = [0x00, 0x04, 0x01, 0x05, 0x02, 0x06];
 
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
+#[repr(C, packed(4))]
 pub struct TexObj {
     mode0: u32,
     mode1: u32,
     image0: u32,
-    addr: u32,
-    width: u16,
-    height: u16,
+    image3: u32,
+    user_data: usize,
+    data: usize,
+    width: u32,
+    height: u32,
     format: u32,
     tlut: u32,
+    object: Object,
     flags: u32,
 }
 
 #[derive(Clone, Copy, Default)]
-#[repr(C)]
+#[repr(C, packed(4))]
 pub struct TlutObj {
-    addr: u32,
-    #[allow(dead_code)]
-    format: u32,
+    tlut: u32,
+    load_tlut0: u32,
     num_entries: u16,
+    #[cfg(target_pointer_width = "64")]
+    padding: [u8; 6],
+    data: usize,
+    format: u32,
+    object: Object,
+    flags: u32,
 }
+
+const _: () = assert!(size_of::<TexObj>() <= 64 && size_of::<TlutObj>() <= 40);
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -405,10 +416,8 @@ impl Default for LightObj {
     }
 }
 
-pub struct Gx {
-    gp: GraphicsProcessor,
-    mmio: Mmio<GC>,
-    fifo: Vec<u8>,
+#[derive(Clone)]
+struct Registers {
     bp: [u32; 256],
     proj_vec: [f32; 6],
     proj_type: u32,
@@ -422,23 +431,16 @@ pub struct Gx {
     has_bi_nrms: bool,
     nrm_type: u32,
     vat: [[u32; 3]; 8],
-    copy_src: (u16, u16, u16, u16),
-    copy_dst: (u16, u16, u32, bool),
-    begin_auto: Option<(usize, u8)>,
-    draw_done_cb: Option<fn()>,
-    draw_sync_cb: Option<fn(u16)>,
-    capture: Option<Vec<u8>>,
-    capture_ptr: usize,
-    capture_capacity: usize,
     cp_shadow: [u32; 256],
+    manual_scale: u8,
+    scale_dirty: bool,
+    tev_maps: [u8; 16],
+    save_context: bool,
 }
 
-impl Gx {
-    pub fn new() -> Self {
+impl Default for Registers {
+    fn default() -> Self {
         Self {
-            gp: GraphicsProcessor::new(),
-            mmio: Mmio::new(),
-            fifo: Vec::new(),
             bp: [0; 256],
             proj_vec: [0.0; 6],
             proj_type: 0,
@@ -451,46 +453,153 @@ impl Gx {
             has_nrms: false,
             has_bi_nrms: false,
             nrm_type: 0,
-            vat: [[0; 3]; 8],
-            copy_src: (0, 0, 0, 0),
-            copy_dst: (0, 0, 0, false),
+            vat: [[1 << 30, 1 << 31, 0]; 8],
+            cp_shadow: [0; 256],
+            manual_scale: 0,
+            scale_dirty: false,
+            tev_maps: [0xFF; 16],
+            save_context: true,
+        }
+    }
+}
+
+pub struct Gx {
+    gp: GraphicsProcessor,
+    mmio: Mmio<GC>,
+    fifo: Vec<u8>,
+    state: Registers,
+    saved_state: Option<Box<Registers>>,
+    begin_auto: Option<(usize, u8)>,
+    draw_done_cb: Option<extern "C" fn()>,
+    draw_sync_cb: Option<extern "C" fn(u16)>,
+    capture: Option<Vec<u8>>,
+    capture_ptr: usize,
+    capture_capacity: usize,
+    aliased_base: usize,
+    restore_backend: bool,
+    next_object_id: u32,
+}
+
+impl Gx {
+    pub fn new() -> Self {
+        let mut gx = Self::uninitialized();
+        gx.initialize();
+        gx
+    }
+
+    fn uninitialized() -> Self {
+        Self {
+            gp: GraphicsProcessor::new_hosted(),
+            mmio: Mmio::new(),
+            fifo: Vec::new(),
+            state: Registers::default(),
+            saved_state: None,
             begin_auto: None,
             draw_done_cb: None,
             draw_sync_cb: None,
             capture: None,
             capture_ptr: 0,
             capture_capacity: 0,
-            cp_shadow: [0; 256],
+            aliased_base: 0,
+            restore_backend: false,
+            next_object_id: 1,
         }
+    }
+
+    fn initialize(&mut self) {
+        self.state = Registers::default();
+        self.saved_state = None;
+        self.capture = None;
+        self.begin_auto = None;
+        for i in 0..8 {
+            self.cp(0x80 + i, 1 << 31);
+        }
+        self.xf_reg(0x1000, 0x3f);
+        self.xf_reg(0x1012, 1);
+        self.bp_write_reg(0x58, 0xf);
+        self.set_copy_clear([64, 64, 64, 255], 0xffffff);
+        for i in 0..8 {
+            self.set_tex_coord_gen(i, gx::TG_MTX2X4, gx::TG_TEX0 + i, 60);
+            self.enable_tex_offsets(i, false, false);
+        }
+        self.set_num_tex_gens(1);
+        self.clear_vtx_desc();
+        self.invalidate_vtx_cache();
+        self.set_line_width(6, 0);
+        self.set_point_size(6, 0);
+        let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+        self.load_pos_mtx_imm(&identity, 0);
+        self.load_nrm_mtx_imm(&identity, 0);
+        self.set_current_mtx(0);
+        self.load_tex_mtx_imm(&identity, 60, gx::MTX3X4);
+        self.load_tex_mtx_imm(&identity, 125, gx::MTX3X4);
+        self.set_viewport(0., 0., 640., 480., 0., 1.);
+        self.set_co_planar(false);
+        self.set_cull_mode(gx::CULL_BACK);
+        self.set_clip_mode(0);
+        self.set_scissor(0, 0, 640, 480);
+        self.set_num_chans(0);
+        for chan in [gx::COLOR0A0, gx::COLOR1A1] {
+            self.set_chan_ctrl(chan, false, gx::SRC_REG, gx::SRC_VTX, 0, gx::DF_NONE, gx::AF_NONE);
+            self.set_chan_amb_color(chan, [0; 4]);
+            self.set_chan_mat_color(chan, [255; 4]);
+        }
+        self.set_num_tev_stages(1);
+        self.set_tev_op(0, gx::REPLACE);
+        self.set_alpha_compare(gx::ALWAYS, 0, gx::AOP_AND, gx::ALWAYS, 0);
+        for stage in 0..16 {
+            if stage < 8 {
+                self.set_tev_order(stage, stage, stage, gx::COLOR0A0);
+            } else {
+                self.set_tev_order(stage, gx::TEXCOORD_NULL, gx::TEXMAP_NULL, gx::COLOR_NULL);
+            }
+            self.set_tev_k_color_sel(stage, gx::KCSEL_2_8);
+            self.set_tev_k_alpha_sel(stage, gx::KCSEL_8_8);
+            self.set_tev_swap_mode(stage, 0, 0);
+            self.set_tev_direct(stage);
+        }
+        self.set_tev_swap_mode_table(0, 0, 1, 2, 3);
+        for i in 0..3 {
+            self.set_tev_swap_mode_table(i + 1, i, i, i, 3);
+        }
+        self.set_num_ind_stages(0);
+        for i in 0..4 {
+            self.set_ind_tex_coord_scale(i, 0, 0);
+        }
+        self.set_fog(gx::FOG_NONE, 0., 1., 0.1, 1., [0; 4]);
+        self.set_fog_range_adj(false, 0, &[0; 10]);
+        self.set_blend_mode(gx::BM_NONE, gx::BL_SRCALPHA, gx::BL_INVSRCALPHA, gx::LO_CLEAR);
+        self.set_color_update(true);
+        self.set_alpha_update(true);
+        self.set_z_mode(true, gx::LEQUAL, true);
+        self.set_z_comp_loc(true);
+        self.set_dither(true);
+        self.set_dst_alpha(false, 0);
+        self.set_pixel_fmt(gx::PF_RGB8_Z24, 0);
+        self.set_field_mask(true, true);
+        self.set_field_mode(false, false);
+        self.flush_tex_scales();
     }
 
     pub fn alias_mem1(&mut self, base: *mut u8, size: usize) {
         self.mmio.alias_mem1(base, size);
-    }
-
-    pub fn guest_addr_for_ptr(&mut self, ptr: usize) -> u32 {
-        let base = self.mmio.ram.as_ptr() as usize;
-        let len = self.mmio.ram.len();
-        if ptr >= base && ptr < base + len {
-            (ptr - base) as u32
-        } else {
-            self.gp.synth_copy_addr(ptr as u64)
-        }
+        self.aliased_base = base as usize;
     }
 
     pub fn reset_for_new_backend(&mut self) {
         self.gp.invalidate_all_textures();
+        self.restore_backend = true;
     }
 
     pub fn set_line_width(&mut self, width: u8, offs: u32) {
-        let reg = &mut self.bp[0x22];
+        let reg = &mut self.state.bp[0x22];
         setf(reg, 0, 8, width as u32);
         setf(reg, 16, 3, offs);
         self.bp(0x22);
     }
 
     pub fn set_point_size(&mut self, point_size: u8, tex_offsets: u32) {
-        let reg = &mut self.bp[0x22];
+        let reg = &mut self.state.bp[0x22];
         setf(reg, 8, 8, point_size as u32);
         setf(reg, 19, 3, tex_offsets);
         self.bp(0x22);
@@ -498,7 +607,7 @@ impl Gx {
 
     pub fn enable_tex_offsets(&mut self, coord: u32, line_enable: bool, point_enable: bool) {
         let reg = (0x30 + coord * 2) as u8;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 18, 1, line_enable as u32);
         setf(r, 19, 1, point_enable as u32);
         self.bp(reg);
@@ -509,25 +618,12 @@ impl Gx {
     }
 
     pub fn flush(&mut self, sink: &mut dyn RenderSink) {
-        if self.begin_auto.is_none() && !self.fifo.is_empty() {
-            self.gp.fifo.append(&mut self.fifo);
+        if self.restore_backend {
+            self.gp.restore_render_state(sink);
+            self.restore_backend = false;
         }
+        self.flush_fifo();
         self.gp.drain_fifo::<GC>(&mut self.mmio, sink);
-        static RESID_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if !self.gp.fifo.is_empty() {
-            let n = RESID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n < 10 {
-                let head: Vec<String> = self.gp.fifo[..self.gp.fifo.len().min(16)]
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                eprintln!(
-                    "recko-gx: WARN unconsumed fifo bytes {} head=[{}]",
-                    self.gp.fifo.len(),
-                    head.join(" ")
-                );
-            }
-        }
     }
 
     fn out(&mut self) -> &mut Vec<u8> {
@@ -539,38 +635,29 @@ impl Gx {
     }
 
     pub fn begin_display_list(&mut self) {
-        self.capture_ptr = 0;
-        self.capture_capacity = 0;
-        self.capture = Some(Vec::new());
+        self.begin_display_list_to(0, 0);
     }
 
     pub fn begin_display_list_to(&mut self, ptr: usize, capacity: usize) {
+        self.flush_tex_scales();
+        self.saved_state = self.state.save_context.then(|| Box::new(self.state.clone()));
         self.capture_ptr = ptr;
         self.capture_capacity = capacity;
         self.capture = Some(Vec::new());
     }
 
     pub fn end_display_list(&mut self) -> Vec<u8> {
-        let bytes = self.capture.take().unwrap_or_default();
+        self.flush_tex_scales();
+        let mut bytes = self.capture.take().unwrap_or_default();
+        if let Some(state) = self.saved_state.take() {
+            self.state = *state;
+        }
+        bytes.resize(bytes.len().next_multiple_of(32), 0);
         if self.capture_ptr != 0 {
-            let mut n = bytes.len();
-            if self.capture_capacity > 0 && n > self.capture_capacity {
-                static DL_OVERFLOW_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let k = DL_OVERFLOW_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if k < 12 {
-                    eprintln!(
-                        "recko-gx: DL OVERFLOW captured={} capacity={} ptr={:#x}",
-                        n, self.capture_capacity, self.capture_ptr
-                    );
-                }
-                n = self.capture_capacity;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    self.capture_ptr as *mut u8,
-                    n,
-                );
+            if bytes.len() > self.capture_capacity {
+                bytes.clear();
+            } else {
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.capture_ptr as *mut u8, bytes.len()) };
             }
             self.capture_ptr = 0;
             self.capture_capacity = 0;
@@ -597,7 +684,7 @@ impl Gx {
     }
 
     fn bp(&mut self, reg: u8) {
-        let val = self.bp[reg as usize];
+        let val = self.state.bp[reg as usize];
         self.w8(0x61);
         self.w8(reg);
         let b = val.to_be_bytes();
@@ -605,15 +692,15 @@ impl Gx {
     }
 
     fn bp_field(&mut self, reg: u8, shift: u32, bits: u32, val: u32) {
-        let cur = self.bp[reg as usize];
+        let cur = self.state.bp[reg as usize];
         let mut next = cur;
         setf(&mut next, shift, bits, val);
-        self.bp[reg as usize] = next;
+        self.state.bp[reg as usize] = next;
         self.bp(reg);
     }
 
     fn cp(&mut self, reg: u8, val: u32) {
-        self.cp_shadow[reg as usize] = val;
+        self.state.cp_shadow[reg as usize] = val;
         self.w8(0x08);
         self.w8(reg);
         self.w32(val);
@@ -642,17 +729,18 @@ impl Gx {
     }
 
     fn write_gen_mode(&mut self) {
+        self.state.scale_dirty = true;
         self.bp(0x00);
     }
 
     fn write_mat_idx(&mut self) {
-        self.xf_reg(0x1018, self.mat_idx_a);
-        self.xf_reg(0x1019, self.mat_idx_b);
+        self.xf_reg(0x1018, self.state.mat_idx_a);
+        self.xf_reg(0x1019, self.state.mat_idx_b);
     }
 
     pub fn set_projection(&mut self, mtx: &[[f32; 4]; 4], proj_type: u32) {
         let ortho = proj_type == gx::ORTHOGRAPHIC;
-        self.proj_vec = [
+        self.state.proj_vec = [
             mtx[0][0],
             if ortho { mtx[0][3] } else { mtx[0][2] },
             mtx[1][1],
@@ -660,23 +748,23 @@ impl Gx {
             mtx[2][2],
             mtx[2][3],
         ];
-        self.proj_type = proj_type;
-        let mut vals: Vec<u32> = self.proj_vec.iter().map(|v| v.to_bits()).collect();
+        self.state.proj_type = proj_type;
+        let mut vals: Vec<u32> = self.state.proj_vec.iter().map(|v| v.to_bits()).collect();
         vals.push(proj_type);
         self.xf(0x1020, &vals);
     }
 
     pub fn set_projectionv(&mut self, p: &[f32; 7]) {
-        self.proj_type = if p[0] == 0.0 { gx::PERSPECTIVE } else { gx::ORTHOGRAPHIC };
-        self.proj_vec = [p[1], p[2], p[3], p[4], p[5], p[6]];
-        let mut vals: Vec<u32> = self.proj_vec.iter().map(|v| v.to_bits()).collect();
-        vals.push(self.proj_type);
+        self.state.proj_type = if p[0] == 0.0 { gx::PERSPECTIVE } else { gx::ORTHOGRAPHIC };
+        self.state.proj_vec = [p[1], p[2], p[3], p[4], p[5], p[6]];
+        let mut vals: Vec<u32> = self.state.proj_vec.iter().map(|v| v.to_bits()).collect();
+        vals.push(self.state.proj_type);
         self.xf(0x1020, &vals);
     }
 
     pub fn get_projectionv(&self, p: &mut [f32; 7]) {
-        p[0] = if self.proj_type == gx::PERSPECTIVE { 0.0 } else { 1.0 };
-        p[1..7].copy_from_slice(&self.proj_vec);
+        p[0] = if self.state.proj_type == gx::PERSPECTIVE { 0.0 } else { 1.0 };
+        p[1..7].copy_from_slice(&self.state.proj_vec);
     }
 
     pub fn load_pos_mtx_imm(&mut self, mtx: &[f32; 12], id: u32) {
@@ -700,12 +788,27 @@ impl Gx {
     }
 
     pub fn set_current_mtx(&mut self, id: u32) {
-        setf(&mut self.mat_idx_a, 0, 6, id);
+        setf(&mut self.state.mat_idx_a, 0, 6, id);
         self.write_mat_idx();
     }
 
+    pub fn load_indx(&mut self, cmd: u8, index: u16, descriptor: u16) {
+        self.w8(cmd);
+        self.w16(index);
+        self.w16(descriptor);
+    }
+
+    pub fn load_nrm_mtx_indx(&mut self, index: u16, id: u32) {
+        self.load_indx(0x28, index, 0x8000 | (id as u16 * 3));
+    }
+
+    pub fn load_tex_mtx_indx(&mut self, index: u16, id: u32) {
+        let addr = if id >= 64 { 0x500 + (id - 64) * 4 } else { id * 4 };
+        self.load_indx(0x30, index, 0xb000 | addr as u16);
+    }
+
     pub fn set_viewport(&mut self, left: f32, top: f32, width: f32, height: f32, near: f32, far: f32) {
-        self.vp = [left, top, width, height, near, far];
+        self.state.vp = [left, top, width, height, near, far];
         let sx = width / 2.0;
         let sy = -height / 2.0;
         let sz = 1.6777215e7 * (far - near);
@@ -730,11 +833,11 @@ impl Gx {
     }
 
     pub fn get_viewportv(&self, vp: &mut [f32; 6]) {
-        vp.copy_from_slice(&self.vp);
+        vp.copy_from_slice(&self.state.vp);
     }
 
     pub fn set_scissor(&mut self, left: u32, top: u32, width: u32, height: u32) {
-        self.scissor = (left, top, width, height);
+        self.state.scissor = (left, top, width, height);
         let tp = top + 342;
         let lf = left + 342;
         let bm = tp + height.saturating_sub(1);
@@ -742,17 +845,17 @@ impl Gx {
         let mut r0 = 0u32;
         setf(&mut r0, 0, 11, tp);
         setf(&mut r0, 12, 11, lf);
-        self.bp[0x20] = r0;
+        self.state.bp[0x20] = r0;
         let mut r1 = 0u32;
         setf(&mut r1, 0, 11, bm);
         setf(&mut r1, 12, 11, rt);
-        self.bp[0x21] = r1;
+        self.state.bp[0x21] = r1;
         self.bp(0x20);
         self.bp(0x21);
     }
 
     pub fn get_scissor(&self) -> (u32, u32, u32, u32) {
-        self.scissor
+        self.state.scissor
     }
 
     pub fn set_clip_mode(&mut self, mode: u32) {
@@ -760,24 +863,24 @@ impl Gx {
     }
 
     pub fn set_num_chans(&mut self, num: u8) {
-        setf(&mut self.bp[0x00], 4, 3, num as u32);
+        setf(&mut self.state.bp[0x00], 4, 3, num as u32);
         self.write_gen_mode();
         self.xf_reg(0x1009, num as u32);
     }
 
     pub fn set_num_tex_gens(&mut self, num: u8) {
-        setf(&mut self.bp[0x00], 0, 4, num as u32);
+        setf(&mut self.state.bp[0x00], 0, 4, num as u32);
         self.write_gen_mode();
         self.xf_reg(0x103F, num as u32);
     }
 
     pub fn set_num_tev_stages(&mut self, num: u8) {
-        setf(&mut self.bp[0x00], 10, 4, num.saturating_sub(1) as u32);
+        setf(&mut self.state.bp[0x00], 10, 4, num.saturating_sub(1) as u32);
         self.write_gen_mode();
     }
 
     pub fn set_num_ind_stages(&mut self, num: u8) {
-        setf(&mut self.bp[0x00], 16, 3, num as u32);
+        setf(&mut self.state.bp[0x00], 16, 3, num as u32);
         self.write_gen_mode();
     }
 
@@ -787,12 +890,12 @@ impl Gx {
             gx::CULL_BACK => gx::CULL_FRONT,
             other => other,
         };
-        setf(&mut self.bp[0x00], 14, 2, hw);
+        setf(&mut self.state.bp[0x00], 14, 2, hw);
         self.write_gen_mode();
     }
 
     pub fn set_co_planar(&mut self, enable: bool) {
-        setf(&mut self.bp[0x00], 19, 1, enable as u32);
+        setf(&mut self.state.bp[0x00], 19, 1, enable as u32);
         self.write_gen_mode();
     }
 
@@ -1006,7 +1109,7 @@ impl Gx {
     }
 
     pub fn set_blend_mode(&mut self, mode: u32, src: u32, dst: u32, op: u32) {
-        let reg = &mut self.bp[0x41];
+        let reg = &mut self.state.bp[0x41];
         setf(reg, 0, 1, (mode == gx::BM_BLEND || mode == gx::BM_SUBTRACT) as u32);
         setf(reg, 11, 1, (mode == gx::BM_SUBTRACT) as u32);
         setf(reg, 1, 1, (mode == gx::BM_LOGIC) as u32);
@@ -1029,7 +1132,7 @@ impl Gx {
     }
 
     pub fn set_z_mode(&mut self, compare_enable: bool, func: u32, update_enable: bool) {
-        let reg = &mut self.bp[0x40];
+        let reg = &mut self.state.bp[0x40];
         setf(reg, 0, 1, compare_enable as u32);
         setf(reg, 1, 3, func);
         setf(reg, 4, 1, update_enable as u32);
@@ -1049,11 +1152,11 @@ impl Gx {
             gx::PF_Y8 | gx::PF_U8 | gx::PF_V8 => 4,
             _ => 5,
         };
-        let reg = &mut self.bp[0x43];
+        let reg = &mut self.state.bp[0x43];
         setf(reg, 0, 3, hw);
         setf(reg, 3, 3, z_fmt);
         self.bp(0x43);
-        setf(&mut self.bp[0x00], 9, 1, (pix_fmt == gx::PF_RGB565_Z16) as u32);
+        setf(&mut self.state.bp[0x00], 9, 1, (pix_fmt == gx::PF_RGB565_Z16) as u32);
         self.write_gen_mode();
         if hw == 4 {
             self.bp_field(0x42, 9, 2, (pix_fmt.wrapping_sub(gx::PF_Y8)) & 0x3);
@@ -1061,7 +1164,7 @@ impl Gx {
     }
 
     pub fn set_dst_alpha(&mut self, enabled: bool, value: u8) {
-        let reg = &mut self.bp[0x42];
+        let reg = &mut self.state.bp[0x42];
         setf(reg, 0, 8, value as u32);
         setf(reg, 8, 1, enabled as u32);
         self.bp(0x42);
@@ -1071,14 +1174,14 @@ impl Gx {
         let mut reg = 0u32;
         setf(&mut reg, 0, 1, even_mask as u32);
         setf(&mut reg, 1, 1, odd_mask as u32);
-        self.bp[0x44] = reg;
+        self.state.bp[0x44] = reg;
         self.bp(0x44);
     }
 
     pub fn set_field_mode(&mut self, field_mode: bool, half_aspect: bool) {
-        setf(&mut self.bp[0x00], 22, 1, half_aspect as u32);
+        setf(&mut self.state.bp[0x00], 22, 1, half_aspect as u32);
         self.write_gen_mode();
-        self.bp[0x68] = field_mode as u32;
+        self.state.bp[0x68] = field_mode as u32;
         self.bp(0x68);
     }
 
@@ -1089,7 +1192,7 @@ impl Gx {
         setf(&mut reg, 16, 3, comp0);
         setf(&mut reg, 19, 3, comp1);
         setf(&mut reg, 22, 2, op);
-        self.bp[0xF3] = reg;
+        self.state.bp[0xF3] = reg;
         self.bp(0xF3);
     }
 
@@ -1158,7 +1261,7 @@ impl Gx {
 
     fn bp_write_raw(&mut self, value_with_idx: u32) {
         let reg = (value_with_idx >> 24) as u8;
-        self.bp[reg as usize] = value_with_idx & 0x00FF_FFFF;
+        self.state.bp[reg as usize] = value_with_idx & 0x00FF_FFFF;
         self.w8(0x61);
         let b = value_with_idx.to_be_bytes();
         self.out().extend_from_slice(&b);
@@ -1187,7 +1290,7 @@ impl Gx {
 
     pub fn set_tev_color_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
         let reg = 0xC0 + stage * 2;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 12, 4, a);
         setf(r, 8, 4, b);
         setf(r, 4, 4, c);
@@ -1197,7 +1300,7 @@ impl Gx {
 
     pub fn set_tev_alpha_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
         let reg = 0xC1 + stage * 2;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 13, 3, a);
         setf(r, 10, 3, b);
         setf(r, 7, 3, c);
@@ -1207,7 +1310,7 @@ impl Gx {
 
     fn tev_op(&mut self, stage: u32, alpha: bool, op: u32, bias: u32, scale: u32, clamp: bool, out: u32) {
         let reg = if alpha { 0xC1 + stage * 2 } else { 0xC0 + stage * 2 };
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 18, 1, op & 1);
         if op <= 1 {
             setf(r, 20, 2, scale);
@@ -1265,12 +1368,12 @@ impl Gx {
         let mut ra = 0u32;
         setf(&mut ra, 0, 11, color[0] as u32);
         setf(&mut ra, 12, 11, color[3] as u32);
-        self.bp[0xE0 + id as usize * 2] = ra;
+        self.state.bp[0xE0 + id as usize * 2] = ra;
         self.bp((0xE0 + id * 2) as u8);
         let mut bg = 0u32;
         setf(&mut bg, 0, 11, color[2] as u32);
         setf(&mut bg, 12, 11, color[1] as u32);
-        self.bp[0xE1 + id as usize * 2] = bg;
+        self.state.bp[0xE1 + id as usize * 2] = bg;
         self.bp((0xE1 + id * 2) as u8);
     }
 
@@ -1291,13 +1394,13 @@ impl Gx {
         setf(&mut ra, 0, 8, color[0] as u32);
         setf(&mut ra, 12, 8, color[3] as u32);
         setf(&mut ra, 20, 4, 8);
-        self.bp[0xE0 + id as usize * 2] = ra;
+        self.state.bp[0xE0 + id as usize * 2] = ra;
         self.bp((0xE0 + id * 2) as u8);
         let mut bg = 0u32;
         setf(&mut bg, 0, 8, color[2] as u32);
         setf(&mut bg, 12, 8, color[1] as u32);
         setf(&mut bg, 20, 4, 8);
-        self.bp[0xE1 + id as usize * 2] = bg;
+        self.state.bp[0xE1 + id as usize * 2] = bg;
         self.bp((0xE1 + id * 2) as u8);
     }
 
@@ -1321,7 +1424,7 @@ impl Gx {
 
     pub fn set_tev_swap_mode(&mut self, stage: u32, ras_sel: u32, tex_sel: u32) {
         let reg = 0xC1 + stage * 2;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 0, 2, ras_sel);
         setf(r, 2, 2, tex_sel);
         self.bp(reg as u8);
@@ -1329,12 +1432,12 @@ impl Gx {
 
     pub fn set_tev_swap_mode_table(&mut self, id: u32, red: u32, green: u32, blue: u32, alpha: u32) {
         let r0 = (0xF6 + id * 2) as u8;
-        let reg = &mut self.bp[r0 as usize];
+        let reg = &mut self.state.bp[r0 as usize];
         setf(reg, 0, 2, red);
         setf(reg, 2, 2, green);
         self.bp(r0);
         let r1 = r0 + 1;
-        let reg = &mut self.bp[r1 as usize];
+        let reg = &mut self.state.bp[r1 as usize];
         setf(reg, 0, 2, blue);
         setf(reg, 2, 2, alpha);
         self.bp(r1);
@@ -1342,12 +1445,14 @@ impl Gx {
 
     pub fn set_tev_order(&mut self, stage: u32, coord: u32, map: u32, chan: u32) {
         const C2R: [u32; 9] = [0, 1, 0, 1, 0, 1, 7, 5, 6];
+        self.state.tev_maps[stage as usize] = map as u8;
+        self.state.scale_dirty = true;
         let tmap = if map & !0x100 >= 8 { 0 } else { map & !0x100 };
         let tcoord = if coord >= 8 { 0 } else { coord };
         let chan_hw = if chan == gx::COLOR_NULL { 7 } else { C2R[chan as usize] };
         let reg = (0x28 + stage / 2) as u8;
         let tenable = (map != gx::TEXMAP_NULL && (map & 0x100) == 0) as u32;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         if stage & 1 == 1 {
             setf(r, 12, 3, tmap);
             setf(r, 15, 3, tcoord);
@@ -1376,7 +1481,7 @@ impl Gx {
         add_prev: bool,
     ) {
         let reg = (0x10 + tev_stage) as u8;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, 0, 2, ind_stage);
         setf(r, 2, 2, fmt);
         setf(r, 4, 3, bias_sel);
@@ -1405,9 +1510,10 @@ impl Gx {
     }
 
     pub fn set_ind_tex_order(&mut self, ind_stage: u32, coord: u32, map: u32) {
+        self.state.scale_dirty = true;
         let reg = 0x27u8;
         let base = ind_stage * 6;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, base, 3, map);
         setf(r, base + 3, 3, coord);
         self.bp(reg);
@@ -1416,7 +1522,7 @@ impl Gx {
     pub fn set_ind_tex_coord_scale(&mut self, ind_stage: u32, scale_s: u32, scale_t: u32) {
         let reg = if ind_stage < 2 { 0x25u8 } else { 0x26u8 };
         let base = (ind_stage % 2) * 8;
-        let r = &mut self.bp[reg as usize];
+        let r = &mut self.state.bp[reg as usize];
         setf(r, base, 4, scale_s);
         setf(r, base + 4, 4, scale_t);
         self.bp(reg);
@@ -1436,7 +1542,7 @@ impl Gx {
             setf(&mut r, 0, 11, ((mtx[*a] * 1024.0) as i32 & 0x7FF) as u32);
             setf(&mut r, 11, 11, ((mtx[*b] * 1024.0) as i32 & 0x7FF) as u32);
             setf(&mut r, 22, 2, *sh);
-            self.bp[reg as usize] = r;
+            self.state.bp[reg as usize] = r;
             self.bp(reg);
         }
     }
@@ -1488,51 +1594,65 @@ impl Gx {
         setf(&mut post, 8, 1, normalize as u32);
         self.xf_reg((0x1050 + dst) as u16, post);
         match dst {
-            0 => setf(&mut self.mat_idx_a, 6, 6, mtx),
-            1 => setf(&mut self.mat_idx_a, 12, 6, mtx),
-            2 => setf(&mut self.mat_idx_a, 18, 6, mtx),
-            3 => setf(&mut self.mat_idx_a, 24, 6, mtx),
-            4 => setf(&mut self.mat_idx_b, 0, 6, mtx),
-            5 => setf(&mut self.mat_idx_b, 6, 6, mtx),
-            6 => setf(&mut self.mat_idx_b, 12, 6, mtx),
-            _ => setf(&mut self.mat_idx_b, 18, 6, mtx),
+            0 => setf(&mut self.state.mat_idx_a, 6, 6, mtx),
+            1 => setf(&mut self.state.mat_idx_a, 12, 6, mtx),
+            2 => setf(&mut self.state.mat_idx_a, 18, 6, mtx),
+            3 => setf(&mut self.state.mat_idx_a, 24, 6, mtx),
+            4 => setf(&mut self.state.mat_idx_b, 0, 6, mtx),
+            5 => setf(&mut self.state.mat_idx_b, 6, 6, mtx),
+            6 => setf(&mut self.state.mat_idx_b, 12, 6, mtx),
+            _ => setf(&mut self.state.mat_idx_b, 18, 6, mtx),
         }
         self.write_mat_idx();
     }
 
+    fn mem1_ptr(&self, offset: u32) -> usize {
+        self.mmio.ram.as_ptr().wrapping_add(offset as usize) as usize
+    }
+
+    fn next_object(&mut self) -> Object {
+        let id = self.next_object_id;
+        self.next_object_id = id.wrapping_add(1).max(1);
+        Object { id, version: 1 }
+    }
+
     fn texobj_common(
         &mut self,
-        obj: &mut TexObj,
-        addr: u32,
+        data: usize,
         width: u16,
         height: u16,
         format: u32,
         wrap_s: u32,
         wrap_t: u32,
         mipmap: bool,
-    ) {
-        *obj = TexObj::default();
-        obj.addr = addr;
-        obj.width = width;
-        obj.height = height;
-        obj.format = format;
-        obj.tlut = 0;
-        obj.flags = 2;
+        tlut: Option<u32>,
+    ) -> TexObj {
+        let mut obj = TexObj {
+            data,
+            width: width.into(),
+            height: height.into(),
+            format,
+            tlut: tlut.unwrap_or(0),
+            object: self.next_object(),
+            flags: if tlut.is_some() { 0 } else { 2 },
+            ..Default::default()
+        };
         setf(&mut obj.mode0, 0, 2, wrap_s);
         setf(&mut obj.mode0, 2, 2, wrap_t);
         setf(&mut obj.mode0, 4, 1, 1);
         if mipmap {
             obj.flags |= 1;
             obj.mode0 = (obj.mode0 & !0xE0) | 0xC0;
-            let max_dim = width.max(height) as u32;
+            let max_dim = width.max(height).max(1) as u32;
             let lmax = 16 * (31 - max_dim.leading_zeros());
             setf(&mut obj.mode1, 8, 8, lmax);
         } else {
             obj.mode0 = (obj.mode0 & !0xE0) | 0x80;
         }
-        setf(&mut obj.image0, 0, 10, (width - 1) as u32);
-        setf(&mut obj.image0, 10, 10, (height - 1) as u32);
+        setf(&mut obj.image0, 0, 10, width.wrapping_sub(1) as u32);
+        setf(&mut obj.image0, 10, 10, height.wrapping_sub(1) as u32);
         setf(&mut obj.image0, 20, 4, format & 0xF);
+        obj
     }
 
     pub fn init_tex_obj(
@@ -1546,7 +1666,7 @@ impl Gx {
         wrap_t: u32,
         mipmap: bool,
     ) {
-        self.texobj_common(obj, addr, width, height, format, wrap_s, wrap_t, mipmap);
+        *obj = self.texobj_common(self.mem1_ptr(addr), width, height, format, wrap_s, wrap_t, mipmap, None);
     }
 
     pub fn init_tex_obj_ci(
@@ -1561,9 +1681,7 @@ impl Gx {
         mipmap: bool,
         tlut: u32,
     ) {
-        self.texobj_common(obj, addr, width, height, format, wrap_s, wrap_t, mipmap);
-        obj.tlut = tlut;
-        obj.flags &= !2;
+        *obj = self.texobj_common(self.mem1_ptr(addr), width, height, format, wrap_s, wrap_t, mipmap, Some(tlut));
     }
 
     pub fn init_tex_obj_lod(
@@ -1592,7 +1710,8 @@ impl Gx {
     }
 
     pub fn init_tex_obj_data(&mut self, obj: &mut TexObj, addr: u32) {
-        obj.addr = addr;
+        obj.data = self.mem1_ptr(addr);
+        obj.object.version = obj.object.version.wrapping_add(1);
     }
 
     pub fn init_tex_obj_wrap_mode(&mut self, obj: &mut TexObj, wrap_s: u32, wrap_t: u32) {
@@ -1635,29 +1754,29 @@ impl Gx {
 
     pub fn load_tex_obj(&mut self, obj: &TexObj, map: u32) {
         let map = (map.min(7)) as usize;
-        let mut mode0 = obj.mode0;
-        setf(&mut mode0, 24, 8, TEX_MODE0_IDS[map] as u32);
-        let mut mode1 = obj.mode1;
-        setf(&mut mode1, 24, 8, TEX_MODE1_IDS[map] as u32);
-        let mut image0 = obj.image0;
-        setf(&mut image0, 24, 8, TEX_IMAGE0_IDS[map] as u32);
-        let mut image3 = (obj.addr >> 5) & 0xFF_FFFF;
-        setf(&mut image3, 24, 8, TEX_IMAGE3_IDS[map] as u32);
-        self.bp_write_reg(TEX_MODE0_IDS[map], mode0 & 0xFF_FFFF);
-        self.bp_write_reg(TEX_MODE1_IDS[map], mode1 & 0xFF_FFFF);
-        self.bp_write_reg(TEX_IMAGE0_IDS[map], image0 & 0xFF_FFFF);
+        self.bp_write_reg(TEX_MODE0_IDS[map], obj.mode0);
+        self.bp_write_reg(TEX_MODE1_IDS[map], obj.mode1);
+        self.bp_write_reg(TEX_IMAGE0_IDS[map], obj.image0);
         self.bp_write_reg(TEX_IMAGE1_IDS[map], 0);
         self.bp_write_reg(TEX_IMAGE2_IDS[map], 0);
-        self.bp_write_reg(TEX_IMAGE3_IDS[map], image3 & 0xFF_FFFF);
+        self.bp_write_reg(TEX_IMAGE3_IDS[map], obj.image3);
         if obj.flags & 2 == 0 {
-            let mut tlut = 0u32;
-            setf(&mut tlut, 0, 10, obj.tlut);
-            self.bp_write_reg(TEX_TLUT_IDS[map], tlut);
+            self.bp_write_reg(TEX_TLUT_IDS[map], obj.tlut & 0x3ff);
         }
+        self.state.scale_dirty = true;
+        Packet::LoadTexture(map as u8, Texture {
+            data: obj.data as u64,
+            width: obj.width,
+            height: obj.height,
+            format: obj.format,
+            tlut: obj.tlut,
+            mipmap: obj.flags & 1 != 0,
+            object: obj.object,
+        }).write(self.out());
     }
 
     fn bp_write_reg(&mut self, reg: u8, val24: u32) {
-        self.bp[reg as usize] = val24 & 0x00FF_FFFF;
+        self.state.bp[reg as usize] = val24 & 0x00FF_FFFF;
         self.w8(0x61);
         self.w8(reg);
         let b = (val24 & 0xFF_FFFF).to_be_bytes();
@@ -1665,11 +1784,11 @@ impl Gx {
     }
 
     pub fn get_tex_obj_width(&self, obj: &TexObj) -> u16 {
-        obj.width
+        obj.width as u16
     }
 
     pub fn get_tex_obj_height(&self, obj: &TexObj) -> u16 {
-        obj.height
+        obj.height as u16
     }
 
     pub fn get_tex_obj_wrap_s(&self, obj: &TexObj) -> u32 {
@@ -1684,7 +1803,11 @@ impl Gx {
         obj.tlut
     }
 
-    pub fn destroy_tex_obj(&mut self, _obj: &mut TexObj) {}
+    pub fn destroy_tex_obj(&mut self, obj: &mut TexObj) {
+        if obj.object.id != 0 {
+            Packet::DestroyTexture(std::mem::take(&mut obj.object.id)).write(self.out());
+        }
+    }
 
     pub fn get_tex_buffer_size(width_in: u16, height_in: u16, fmt: u32, mips: bool, max_lod_in: u8) -> u32 {
         let (shift_x, shift_y): (i32, i32) = match fmt {
@@ -1695,43 +1818,57 @@ impl Gx {
         let bit_size: u32 = if fmt == gx::TF_RGBA8 || fmt == 0x16 { 64 } else { 32 };
         let mut width = width_in as u32;
         let mut height = height_in as u32;
-        let mut max_lod = max_lod_in as u32;
         let mut buf_len = 0u32;
-        loop {
+        for _ in 0..if mips { max_lod_in } else { 1 } {
             let tile_x = (width + (1 << shift_x) - 1) >> shift_x;
             let tile_y = (height + (1 << shift_y) - 1) >> shift_y;
             buf_len += bit_size * tile_x * tile_y;
-            if !mips || max_lod == 0 || (width == 1 && height == 1) {
+            if width == 1 && height == 1 {
                 break;
             }
             width = (width / 2).max(1);
             height = (height / 2).max(1);
-            max_lod -= 1;
         }
         buf_len
     }
 
     pub fn init_tlut_obj(&mut self, obj: &mut TlutObj, addr: u32, format: u32, entries: u16) {
-        *obj = TlutObj {
-            addr,
+        *obj = self.tlut_obj(self.mem1_ptr(addr), format, entries);
+    }
+
+    fn tlut_obj(&mut self, data: usize, format: u32, entries: u16) -> TlutObj {
+        TlutObj {
+            tlut: (format & 3) << 10,
+            load_tlut0: 0x6400_0000,
+            data,
             format,
             num_entries: entries,
-        };
+            object: self.next_object(),
+            ..Default::default()
+        }
     }
 
     pub fn init_tlut_obj_data(&mut self, obj: &mut TlutObj, addr: u32) {
-        obj.addr = addr;
+        obj.data = self.mem1_ptr(addr);
+        obj.object.version = obj.object.version.wrapping_add(1);
     }
 
     pub fn load_tlut(&mut self, obj: &TlutObj, idx: u32) {
-        self.bp_write_reg(0x64, (obj.addr >> 5) & 0xFF_FFFF);
-        let mut reg = 0u32;
-        setf(&mut reg, 0, 10, idx);
-        setf(&mut reg, 10, 11, (obj.num_entries / 16) as u32);
-        self.bp_write_reg(0x65, reg);
+        self.bp_write_reg(0x64, obj.load_tlut0);
+        self.bp_write_reg(0x65, (idx & 0x3ff) | (((obj.num_entries.wrapping_sub(1) as u32) & 0x3ff) << 10));
+        Packet::LoadPalette(idx as u8, Palette {
+            data: obj.data as u64,
+            format: obj.format,
+            entries: obj.num_entries,
+            object: obj.object,
+        }).write(self.out());
     }
 
-    pub fn destroy_tlut_obj(&mut self, _obj: &mut TlutObj) {}
+    pub fn destroy_tlut_obj(&mut self, obj: &mut TlutObj) {
+        if obj.object.id != 0 {
+            Packet::DestroyPalette(std::mem::take(&mut obj.object.id)).write(self.out());
+        }
+    }
 
     pub fn invalidate_all_textures_only(&mut self) {
         self.gp.invalidate_texture_hashes();
@@ -1763,11 +1900,62 @@ impl Gx {
     }
 
     pub fn set_tex_coord_scale_manually(&mut self, coord: u32, enable: bool, ss: u16, ts: u16) {
+        if coord >= 8 {
+            return;
+        }
         if enable {
+            self.state.manual_scale |= 1 << coord;
             let r0 = (0x30 + coord * 2) as u8;
-            let r1 = r0 + 1;
-            self.bp_write_reg(r0, ss.saturating_sub(1) as u32);
-            self.bp_write_reg(r1, ts.saturating_sub(1) as u32);
+            self.bp_field(r0, 0, 16, ss.wrapping_sub(1) as u32);
+            self.bp_field(r0 + 1, 0, 16, ts.wrapping_sub(1) as u32);
+        } else {
+            self.state.manual_scale &= !(1 << coord);
+            self.state.scale_dirty = true;
+        }
+    }
+
+    fn set_tex_coord_flags(&mut self, coord: u32, bit: u32, s: bool, t: bool) {
+        if coord >= 8 {
+            return;
+        }
+        for (axis, flag) in [s, t].into_iter().enumerate() {
+            let reg = 0x30 + coord as usize * 2 + axis;
+            setf(&mut self.state.bp[reg], bit, 1, flag as u32);
+            if self.state.manual_scale & (1 << coord) != 0 {
+                self.bp(reg as u8);
+            }
+        }
+    }
+
+    fn flush_tex_scales(&mut self) {
+        if !std::mem::take(&mut self.state.scale_dirty) || self.state.manual_scale == 0xff {
+            return;
+        }
+        let gen_mode = self.state.bp[0];
+        let mut maps = [None; 8];
+        for i in 0..((gen_mode >> 16) & 7).min(4) {
+            let order = self.state.bp[0x27] >> (6 * i);
+            maps[((order >> 3) & 7) as usize] = Some((order & 7) as usize);
+        }
+        for i in 0..=((gen_mode as usize >> 10) & 15) {
+            let map = self.state.tev_maps[i];
+            if map < 8 {
+                let order = self.state.bp[0x28 + i / 2] >> ((i % 2) * 12);
+                maps[((order >> 3) & 7) as usize] = Some(map as usize);
+            }
+        }
+        for (coord, map) in maps.into_iter().enumerate() {
+            let Some(map) = map else { continue };
+            if self.state.manual_scale & (1 << coord) != 0 {
+                continue;
+            }
+            let image = self.state.bp[TEX_IMAGE0_IDS[map] as usize];
+            let mode = self.state.bp[TEX_MODE0_IDS[map] as usize];
+            for axis in 0..2 {
+                let size = (image >> (axis * 10)) & 0x3ff;
+                let bias = ((mode >> (axis * 2)) & 3 == 1) as u32;
+                self.bp_field((0x30 + coord * 2 + axis) as u8, 0, 17, size | (bias << 16));
+            }
         }
     }
 
@@ -1787,110 +1975,78 @@ impl Gx {
     }
 
     pub fn set_tex_copy_src(&mut self, left: u16, top: u16, wd: u16, ht: u16) {
-        self.copy_src = (left, top, wd, ht);
+        Packet::CopySrc([left.into(), top.into(), wd.into(), ht.into()]).write(self.out());
     }
 
-    pub fn set_tex_copy_dst(&mut self, wd: u16, ht: u16, fmt: u32, mipmap: bool) {
-        self.copy_dst = (wd, ht, fmt, mipmap);
+    pub fn set_tex_copy_dst(&mut self, wd: u16, ht: u16, format: u32, mipmap: bool) {
+        Packet::CopyDst(CopyDst { width: wd.into(), height: ht.into(), format, mipmap }).write(self.out());
     }
 
     pub fn set_copy_clamp(&mut self, _clamp: u32) {}
 
     pub fn copy_tex(&mut self, dest: u32, clear: bool) {
-        let (left, top, wd, ht) = self.copy_src;
-        let (dwd, dht, fmt, mipmap) = self.copy_dst;
-        if dwd > 0 && dht > 0 {
-            self.w8(0x50);
-            self.w16(0x0036);
-            self.w32(dwd as u32);
-            self.w32(dht as u32);
-            self.w32(fmt);
-        }
-        let pitch_w = if dwd > 0 {
-            dwd
-        } else if mipmap {
-            (wd / 2).max(1)
-        } else {
-            wd
-        };
-        let copy_code = match fmt {
-            8 => 0,
-            9 => 1,
-            _ => fmt,
-        };
-        let stride = recko::flipper::gx::texture::CopyFormat::from_u8_color(copy_code as u8)
-            .map(|f| recko::flipper::gx::texture::encoded_row_bytes(pitch_w as u32, f) as u32)
-            .unwrap_or_else(|| Self::get_tex_buffer_size(pitch_w, 1, fmt, false, 0));
-        self.bp_write_reg(0x49, left as u32 | ((top as u32) << 10));
-        self.bp_write_reg(
-            0x4A,
-            (wd.saturating_sub(1)) as u32 | ((ht.saturating_sub(1) as u32) << 10),
-        );
-        self.bp_write_reg(0x4B, (dest >> 5) & 0xFF_FFFF);
-        self.bp_write_reg(0x4D, (stride >> 5) & 0x3FF);
-        self.bp_write_reg(0x4E, 0x100);
-        let mut cmd = 0u32;
-        setf(&mut cmd, 4, 3, copy_code & 7);
-        setf(&mut cmd, 3, 1, (copy_code >> 3) & 1);
-        setf(&mut cmd, 9, 1, mipmap as u32);
-        setf(&mut cmd, 11, 1, clear as u32);
-        self.bp_write_reg(0x52, cmd);
+        self.copy_tex_host(self.mem1_ptr(dest), clear);
+    }
+
+    fn copy_tex_host(&mut self, dest: usize, clear: bool) {
+        Packet::CopyDest(dest as u64).write(self.out());
+        self.bp_write_reg(0x52, (clear as u32) << 11);
     }
 
     pub fn copy_disp(&mut self, _dest: u32, _clear: bool) {}
 
     pub fn set_vtx_desc(&mut self, attr: u32, attr_type: u32) {
         self.vcd_set(attr, attr_type);
-        let nrm = if self.has_nrms || self.has_bi_nrms {
-            self.nrm_type
+        let nrm = if self.state.has_nrms || self.state.has_bi_nrms {
+            self.state.nrm_type
         } else {
             0
         };
-        setf(&mut self.vcd_lo, 11, 2, nrm);
-        self.cp(0x50, self.vcd_lo);
-        self.cp(0x60, self.vcd_hi);
+        setf(&mut self.state.vcd_lo, 11, 2, nrm);
+        self.cp(0x50, self.state.vcd_lo);
+        self.cp(0x60, self.state.vcd_hi);
     }
 
     fn vcd_set(&mut self, attr: u32, attr_type: u32) {
         match attr {
-            0..=8 => setf(&mut self.vcd_lo, attr, 1, attr_type),
-            gx::VA_POS => setf(&mut self.vcd_lo, 9, 2, attr_type),
+            0..=8 => setf(&mut self.state.vcd_lo, attr, 1, attr_type),
+            gx::VA_POS => setf(&mut self.state.vcd_lo, 9, 2, attr_type),
             gx::VA_NRM => {
-                self.has_nrms = attr_type != 0;
+                self.state.has_nrms = attr_type != 0;
                 if attr_type != gx::NONE {
-                    self.nrm_type = attr_type;
+                    self.state.nrm_type = attr_type;
                 }
             }
             gx::VA_NBT => {
-                self.has_bi_nrms = attr_type != 0;
+                self.state.has_bi_nrms = attr_type != 0;
                 if attr_type != gx::NONE {
-                    self.nrm_type = attr_type;
+                    self.state.nrm_type = attr_type;
                 }
             }
-            gx::VA_CLR0 => setf(&mut self.vcd_lo, 13, 2, attr_type),
-            gx::VA_CLR1 => setf(&mut self.vcd_lo, 15, 2, attr_type),
+            gx::VA_CLR0 => setf(&mut self.state.vcd_lo, 13, 2, attr_type),
+            gx::VA_CLR1 => setf(&mut self.state.vcd_lo, 15, 2, attr_type),
             13..=20 => {
                 let i = attr - gx::VA_TEX0;
-                setf(&mut self.vcd_hi, i * 2, 2, attr_type);
+                setf(&mut self.state.vcd_hi, i * 2, 2, attr_type);
             }
             _ => {}
         }
     }
 
     pub fn clear_vtx_desc(&mut self) {
-        self.vcd_lo = 0;
-        self.vcd_hi = 0;
-        self.has_nrms = false;
-        self.has_bi_nrms = false;
-        self.cp(0x50, 0);
+        self.state.vcd_lo = gx::DIRECT << 9;
+        self.state.vcd_hi = 0;
+        self.state.has_nrms = false;
+        self.state.has_bi_nrms = false;
+        self.cp(0x50, self.state.vcd_lo);
         self.cp(0x60, 0);
     }
 
     pub fn set_vtx_attr_fmt(&mut self, fmt: u32, attr: u32, cnt: u32, comp_type: u32, frac: u8) {
         let f = fmt.min(7) as usize;
-        let mut a = self.vat[f][0];
-        let mut b = self.vat[f][1];
-        let mut c = self.vat[f][2];
+        let mut a = self.state.vat[f][0];
+        let mut b = self.state.vat[f][1];
+        let mut c = self.state.vat[f][2];
         match attr {
             gx::VA_POS => {
                 setf(&mut a, 0, 1, cnt);
@@ -1957,10 +2113,70 @@ impl Gx {
             }
             _ => {}
         }
-        self.vat[f] = [a, b, c];
+        self.state.vat[f] = [a, b, c];
         self.cp((0x70 + f) as u8, a);
         self.cp((0x80 + f) as u8, b);
         self.cp((0x90 + f) as u8, c);
+    }
+
+    pub fn get_vtx_desc(&self, attr: u32) -> u32 {
+        let lo = self.state.vcd_lo;
+        match attr {
+            0 => lo & 1,
+            1..=8 => (lo >> attr) & 1,
+            gx::VA_POS => (lo >> 9) & 3,
+            gx::VA_NRM => {
+                if self.state.has_nrms || self.state.has_bi_nrms {
+                    self.state.nrm_type
+                } else {
+                    (lo >> 11) & 3
+                }
+            }
+            gx::VA_CLR0 => (lo >> 13) & 3,
+            gx::VA_CLR1 => (lo >> 15) & 3,
+            13..=20 => (self.state.vcd_hi >> ((attr - 13) * 2)) & 3,
+            gx::VA_NBT => {
+                if self.state.has_bi_nrms {
+                    self.state.nrm_type
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn get_vtx_attr_fmt(&self, fmt: u32, attr: u32) -> (u32, u32, u8) {
+        let [a, b, c] = self.state.vat[(fmt.min(7)) as usize];
+        let field = |reg: u32, shift: u32, bits: u32| (reg >> shift) & ((1 << bits) - 1);
+        match attr {
+            gx::VA_POS => (field(a, 0, 1), field(a, 1, 3), field(a, 4, 5) as u8),
+            gx::VA_NRM | gx::VA_NBT => (
+                if a >> 31 & 1 != 0 {
+                    gx::NRM_NBT3
+                } else {
+                    field(a, 9, 1)
+                },
+                field(a, 10, 3),
+                0,
+            ),
+            gx::VA_CLR0 => (field(a, 13, 1), field(a, 14, 3), 0),
+            gx::VA_CLR1 => (field(a, 17, 1), field(a, 18, 3), 0),
+            gx::VA_TEX0 => (field(a, 21, 1), field(a, 22, 3), field(a, 25, 5) as u8),
+            14 => (field(b, 0, 1), field(b, 1, 3), field(b, 4, 5) as u8),
+            15 => (field(b, 9, 1), field(b, 10, 3), field(b, 13, 5) as u8),
+            16 => (field(b, 18, 1), field(b, 19, 3), field(b, 22, 5) as u8),
+            17 => (field(b, 27, 1), field(b, 28, 3), field(c, 0, 5) as u8),
+            18 => (field(c, 5, 1), field(c, 6, 3), field(c, 9, 5) as u8),
+            19 => (field(c, 14, 1), field(c, 15, 3), field(c, 18, 5) as u8),
+            20 => (field(c, 23, 1), field(c, 24, 3), field(c, 27, 5) as u8),
+            _ => (0, 0, 0),
+        }
+    }
+
+    pub fn set_tex_coord_scale_manually_all(&mut self, enable: bool) {
+        self.state.manual_scale = if enable { 0xff } else { 0 };
+        self.state.scale_dirty = true;
     }
 
     pub fn set_array(&mut self, attr: u32, host_addr: u64, size: u32, stride: u32, little_endian: bool) {
@@ -1975,11 +2191,6 @@ impl Gx {
     }
 
     pub fn set_array_host(&mut self, attr: u32, raw: usize, size: u32, stride: u32, little_endian: bool) {
-        let base = self.mmio.ram.as_ptr() as usize;
-        let len = self.mmio.ram.len();
-        if raw < base || raw >= base + len {
-            let _ = unsafe { self.mmio.register_external_range(raw, size as usize) };
-        }
         self.set_array(attr, raw as u64, size, stride, little_endian);
     }
 
@@ -1995,26 +2206,12 @@ impl Gx {
         self.w16(0x003A);
     }
 
-    pub fn destroy_copy_tex(&mut self, raw: usize, sink: &mut dyn RenderSink) {
-        let base = self.mmio.ram.as_ptr() as usize;
-        let len = self.mmio.ram.len();
-        let guest = if raw >= base && raw < base + len {
-            (raw - base) as u32
-        } else {
-            match self.gp.copy_addr_for(raw as u64) {
-                Some(addr) => addr,
-                None => 0,
-            }
-        };
-        if guest == 0 && !(raw >= base && raw < base + len) {
-            return;
-        }
-        self.gp.forget_copy_addr(raw as u64);
-        self.flush(sink);
-        sink.exec(recko::host::GxAction::InvalidateEfbCopies { dest_addr: guest });
+    pub fn destroy_copy_tex(&mut self, raw: usize) {
+        Packet::DestroyCopy(raw as u64).write(self.out());
     }
 
     pub fn begin(&mut self, primitive: u32, fmt: u32, nverts: u16) {
+        self.flush_tex_scales();
         let cmd = (primitive as u8) | (fmt as u8);
         self.w8(cmd);
         let count_offset = self.out().len();
@@ -2028,7 +2225,7 @@ impl Gx {
 
     pub fn end(&mut self) {
         if let Some((offset, fmt)) = self.begin_auto.take() {
-            let stride = recko::flipper::gx::vertex_stride_from_cp(&self.cp_shadow, fmt as usize);
+            let stride = recko::flipper::gx::vertex_stride_from_cp(&self.state.cp_shadow, fmt as usize);
             let data_start = offset + 2;
             let bytes = self.out().len() - data_start;
             let count = if stride > 0 { (bytes / stride) as u16 } else { 0 };
@@ -2196,6 +2393,7 @@ impl Gx {
     }
 
     pub fn call_display_list(&mut self, addr: u32, size: u32) {
+        self.flush_tex_scales();
         self.w8(0x40);
         self.w32(addr);
         self.w32(size);
@@ -2205,6 +2403,7 @@ impl Gx {
         if self.begin_auto.is_some() {
             return;
         }
+        self.flush_tex_scales();
         if self.capture.is_none() && !self.fifo.is_empty() {
             self.gp.fifo.append(&mut self.fifo);
         }
@@ -2242,11 +2441,11 @@ impl Gx {
         }
     }
 
-    pub fn set_draw_done_callback(&mut self, cb: Option<fn()>) -> Option<fn()> {
+    pub fn set_draw_done_callback(&mut self, cb: Option<extern "C" fn()>) -> Option<extern "C" fn()> {
         std::mem::replace(&mut self.draw_done_cb, cb)
     }
 
-    pub fn set_draw_sync_callback(&mut self, cb: Option<fn(u16)>) -> Option<fn(u16)> {
+    pub fn set_draw_sync_callback(&mut self, cb: Option<extern "C" fn(u16)>) -> Option<extern "C" fn(u16)> {
         std::mem::replace(&mut self.draw_sync_cb, cb)
     }
 
@@ -2261,7 +2460,7 @@ impl Gx {
     }
 
     pub fn pix_mode_sync(&mut self) {
-        self.bp(0x44);
+        self.bp(0x43);
     }
 
     pub fn tex_mode_sync(&mut self) {
@@ -2546,5 +2745,26 @@ mod tests {
             "expected the texobj to upload, got {} texture actions",
             sink.textures
         );
+    }
+
+    #[test]
+    fn init_defaults_and_palette_format() {
+        let mut gx = Gx::new();
+        let mut sink = CountingSink::default();
+        gx.flush(&mut sink);
+        assert_eq!(gx.state.bp[0] & 0xf, 1);
+        assert_eq!((gx.state.bp[0] >> 10) & 0xf, 0);
+
+        let mut pal = TlutObj::default();
+        gx.init_tlut_obj(&mut pal, 0x2000, 1, 16);
+        gx.load_tlut(&pal, 0);
+        let mut tex = TexObj::default();
+        gx.init_tex_obj_ci(&mut tex, 0x1000, 4, 4, gx::TF_C8, gx::CLAMP, gx::CLAMP, false, 0);
+        gx.load_tex_obj(&tex, 0);
+        gx.flush(&mut sink);
+
+        let state = gx.gp.aurora_state().unwrap();
+        assert_eq!(state.palettes[0].as_ref().unwrap().0.format, 1);
+        assert_eq!(state.textures[0].unwrap().0.tlut, 0);
     }
 }

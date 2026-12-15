@@ -169,6 +169,10 @@ impl GraphicsProcessor {
             return;
         };
 
+        if (ARRAY_BASE_REG..ARRAY_BASE_REG + 16).contains(&idx) {
+            self.array_le_mask &= !(1 << (idx - ARRAY_BASE_REG));
+        }
+
         #[cfg(feature = "jit")]
         let changed = *register != val;
         *register = val;

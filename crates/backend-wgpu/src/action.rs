@@ -570,6 +570,7 @@ impl GxRenderer {
                     self.current_specialization_key =
                         ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key);
                     self.current_active_texture_mask = draw_active_slot_mask(state);
+
                 }
 
                 for (segment_index, draw) in draw.segments.iter().enumerate() {
@@ -642,6 +643,7 @@ impl GxRenderer {
                                 .fetch_add(shader_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
                         }
                         tracing::info!(?shader_key, "compiled specialized shader variant");
+
                     }
 
                     let mut pipeline_key = self.current_pipeline_key(per_pixel_depth);
