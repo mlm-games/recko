@@ -36,6 +36,7 @@ struct Backend {
     queue: wgpu::Queue,
     renderer: Arc<Mutex<GxRenderer>>,
     sink: InlineSink,
+    efb_scale: u32,
 }
 
 static GX: OnceLock<Mutex<Gx>> = OnceLock::new();
@@ -45,6 +46,8 @@ static FIFO_HANDLE: u8 = 0;
 static FIFO_SIZE: AtomicUsize = AtomicUsize::new(0);
 static SHARED_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static VIEWPORT_FIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static VIEWPORT_OVERRIDE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static EFB_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 fn gx() -> std::sync::MutexGuard<'static, Gx> {
     let mut g = GX.get_or_init(|| {
@@ -87,7 +90,36 @@ pub fn recko_gx_has_external_device() -> bool {
 }
 
 pub fn recko_gx_viewport_fit() -> bool {
-    VIEWPORT_FIT.load(Ordering::Relaxed)
+    match VIEWPORT_OVERRIDE.load(Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => VIEWPORT_FIT.load(Ordering::Relaxed),
+    }
+}
+
+pub fn recko_gx_set_viewport_fit_override(fit: Option<bool>) {
+    VIEWPORT_OVERRIDE.store(
+        match fit {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub fn recko_gx_set_efb_scale(scale: u32) {
+    let scale = scale.clamp(1, 4);
+    EFB_SCALE.store(scale, Ordering::Relaxed);
+    let recreate = {
+        let backend = BACKEND.lock().unwrap();
+        backend.as_ref().is_some_and(|b| b.efb_scale != scale)
+    };
+    if recreate {
+        *BACKEND.lock().unwrap() = None;
+        gx().reset_for_new_backend();
+        let _ = ensure_backend(scale);
+    }
 }
 
 pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
@@ -111,7 +143,7 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
             return;
         }
         if !has_backend() {
-            let _ = ensure_backend(1);
+            let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
             return;
         }
     }
@@ -126,14 +158,14 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
         *backend = None;
     }
     gx().reset_for_new_backend();
-    let _ = ensure_backend(1);
+    let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
 }
 
 /// The renderer's EFB color texture, for hosts sharing the device via
 /// [`recko_gx_set_external_device`]. Dimensions are the scaled EFB size.
 pub fn recko_gx_efb_texture() -> Option<(wgpu::Texture, u32, u32)> {
     if !has_backend() {
-        let _ = ensure_backend(1);
+        let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
     }
     let backend = BACKEND.lock().unwrap();
     let backend = backend.as_ref()?;
@@ -230,13 +262,14 @@ fn ensure_backend(efb_scale: u32) -> bool {
         queue,
         renderer,
         sink,
+        efb_scale: efb_scale.max(1).min(4),
     });
     true
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *mut u32, out_h: *mut u32) -> i32 {
-    if !ensure_backend(1) {
+    if !ensure_backend(EFB_SCALE.load(Ordering::Relaxed)) {
         return 0;
     }
     let (device, queue, renderer) = {
@@ -286,7 +319,7 @@ fn has_backend() -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInit(base: *mut c_void, size: u32) -> *mut c_void {
-    ensure_backend(1);
+    ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
     let handle = GXGetCPUFifo();
     GXInitFifoBase(handle, base, size);
     gx().initialize();
@@ -320,7 +353,7 @@ pub extern "C" fn GXGetFifoSize(_fifo: *const c_void) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn GXFlush() {
     if !has_backend() {
-        let _ = ensure_backend(1);
+        let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
     }
     if has_backend() {
         let mut g = gx();
@@ -331,7 +364,7 @@ pub extern "C" fn GXFlush() {
 }
 
 fn draw_done() {
-    let ready = has_backend() || ensure_backend(1);
+    let ready = has_backend() || ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
     let callback = {
         let mut g = gx();
         g.draw_done_reg();

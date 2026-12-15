@@ -17,7 +17,7 @@ pub mod cabi;
 
 pub use cabi::{
     recko_gx_copy_efb_to_texture, recko_gx_efb_texture, recko_gx_has_external_device, recko_gx_require_external_device,
-    recko_gx_set_external_device, recko_gx_viewport_fit,
+    recko_gx_set_efb_scale, recko_gx_set_external_device, recko_gx_set_viewport_fit_override, recko_gx_viewport_fit,
 };
 
 pub mod gx {
