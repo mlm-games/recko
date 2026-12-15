@@ -303,12 +303,6 @@ fn drain_buf<const SYSTEM: SystemId>(
                         if remaining < 11 {
                             break;
                         }
-                        pos += 11;
-                    }
-                    0x0034 => {
-                        if remaining < 11 {
-                            break;
-                        }
                         let addr = u64::from_be_bytes([
                             fifo[pos + 3],
                             fifo[pos + 4],
@@ -342,13 +336,13 @@ fn drain_buf<const SYSTEM: SystemId>(
                         pos += 19;
                     }
                     0x0036 => {
-                        if remaining < 16 {
+                        if remaining < 15 {
                             break;
                         }
                         let (wd, ht, _fmt) = (be32(pos + 3), be32(pos + 7), be32(pos + 11));
                         gp.tex_copy_dst_w = wd;
                         gp.tex_copy_dst_h = ht;
-                        pos += 16;
+                        pos += 15;
                     }
                     0x0037 => {
                         if remaining < 11 {
