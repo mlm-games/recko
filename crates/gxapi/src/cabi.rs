@@ -1217,7 +1217,9 @@ pub extern "C" fn GXSetCopyClamp(clamp: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetCopyFilter(_aa: u8, _pattern: *const u8, _vf: u8, _filter: *const u8) {}
+pub extern "C" fn GXSetCopyFilter(aa: u8, pattern: *const u8, vf: u8, filter: *const u8) {
+    gx().set_copy_filter(aa, pattern, vf, filter);
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXCopyTex(dest: *mut c_void, clear: u8) {

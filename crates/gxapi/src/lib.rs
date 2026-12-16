@@ -479,6 +479,7 @@ pub struct Gx {
     capture_ptr: usize,
     capture_capacity: usize,
     aliased_base: usize,
+    copy_clamp: u32,
     restore_backend: bool,
     next_object_id: u32,
 }
@@ -504,6 +505,7 @@ impl Gx {
             capture_ptr: 0,
             capture_capacity: 0,
             aliased_base: 0,
+            copy_clamp: 0,
             restore_backend: false,
             next_object_id: 1,
         }
@@ -1971,6 +1973,37 @@ impl Gx {
         self.w8(t as u8);
     }
 
+    pub fn set_copy_filter(&mut self, aa: u8, pattern: *const u8, vf: u8, filter: *const u8) {
+        if aa != 0 && !pattern.is_null() {
+            let p = unsafe { std::slice::from_raw_parts(pattern, 24) };
+            for i in 0..4u8 {
+                let mut v = 0u32;
+                for j in 0..6 {
+                    v |= ((p[i as usize * 6 + j] as u32) & 0xF) << (j * 4);
+                }
+                self.bp_write_reg(1 + i, v);
+            }
+        } else {
+            for i in 0..4u8 {
+                self.bp_write_reg(1 + i, 0x666666);
+            }
+        }
+        let (coeff0, coeff1) = if vf != 0 && !filter.is_null() {
+            let f = unsafe { std::slice::from_raw_parts(filter, 7) };
+            (
+                (f[0] as u32 & 0x3F)
+                    | ((f[1] as u32 & 0x3F) << 6)
+                    | ((f[2] as u32 & 0x3F) << 12)
+                    | ((f[3] as u32 & 0x3F) << 18),
+                (f[4] as u32 & 0x3F) | ((f[5] as u32 & 0x3F) << 6) | ((f[6] as u32 & 0x3F) << 12),
+            )
+        } else {
+            ((21u32 << 12) | (22u32 << 18), 21u32)
+        };
+        self.bp_write_reg(0x53, coeff0);
+        self.bp_write_reg(0x54, coeff1);
+    }
+
     pub fn set_copy_clear(&mut self, color: [u8; 4], clear_z: u32) {
         self.bp_write_reg(0x4F, color[0] as u32 | ((color[3] as u32) << 8));
         self.bp_write_reg(0x50, color[2] as u32 | ((color[1] as u32) << 8));
@@ -1985,7 +2018,9 @@ impl Gx {
         Packet::CopyDst(CopyDst { width: wd.into(), height: ht.into(), format, mipmap }).write(self.out());
     }
 
-    pub fn set_copy_clamp(&mut self, _clamp: u32) {}
+    pub fn set_copy_clamp(&mut self, clamp: u32) {
+        self.copy_clamp = clamp & 3;
+    }
 
     pub fn copy_tex(&mut self, dest: u32, clear: bool) {
         self.copy_tex_host(self.mem1_ptr(dest), clear);
@@ -1993,7 +2028,7 @@ impl Gx {
 
     fn copy_tex_host(&mut self, dest: usize, clear: bool) {
         Packet::CopyDest(dest as u64).write(self.out());
-        self.bp_write_reg(0x52, (clear as u32) << 11);
+        self.bp_write_reg(0x52, ((clear as u32) << 11) | self.copy_clamp);
     }
 
     pub fn copy_disp(&mut self, _dest: u32, _clear: bool) {}
