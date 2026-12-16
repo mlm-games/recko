@@ -16,6 +16,7 @@ use frontend::{ParserState, VertexFrontend};
 
 pub const RESOLVED_ARRAY_COUNT: usize = 12;
 pub const TEXGEN_COUNT: usize = 8;
+pub const VEC_OVERREAD_BYTES: usize = 16;
 
 const TEXGEN_FIELDS: u32 = TexGenReg::PROJECTION_MASK | TexGenReg::TEXGEN_INPUT_FORM_MASK | TexGenReg::SOURCE_ROW_MASK;
 const DUAL_TEXGEN_FIELDS: u32 = DualTexGenReg::POST_MTX_IDX_MASK | DualTexGenReg::NORMALIZE_MASK;

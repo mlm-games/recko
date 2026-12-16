@@ -1,6 +1,7 @@
 use super::constants::{CACHED_ALIAS, MEM2_BASE, MEM2_END, RAM_END, UNCACHED_ALIAS};
 use super::{
     CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, FASTMEM_PAGE_BYTES, FASTMEM_PAGE_SHIFT, Memory, Mmio, PHYS_MASK,
+    RamStorage,
 };
 use crate::system::SystemId;
 
@@ -144,9 +145,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         };
 
         #[cfg(feature = "jit")]
-        if self.fastmem.is_some() {
+        if self.fastmem.is_some()
+            && let RamStorage::Owned(ram) = &self.ram
+        {
             let mapping = super::fastmem::Fastmem::new(
-                &self.ram,
+                ram,
                 &self.mem2,
                 &self.lcache,
                 Some((&cache.mem1.data, &cache.mem2.data)),
