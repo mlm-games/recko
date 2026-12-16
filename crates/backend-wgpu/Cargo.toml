@@ -11,7 +11,7 @@ dump-wgsl = []
 gx-stats = ["recko/gx-stats"]
 
 [dependencies]
-wgpu = "30"
+wgpu = "31"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 recko = { path = "../recko", default-features = false }
 chapa = "0.11.0"

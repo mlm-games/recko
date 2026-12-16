@@ -358,6 +358,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, name: &str, levels: &[Rgba
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     for (level, image) in levels.iter().enumerate() {

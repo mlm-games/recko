@@ -422,6 +422,7 @@ impl GxRenderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let color_view = color.create_view(&Default::default());
             let color_msaa_view = Self::color_attachment(device, &color);
@@ -438,6 +439,7 @@ impl GxRenderer {
                 format: wgpu::TextureFormat::Depth24Plus,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let depth_view = depth.create_view(&Default::default());
             self.offscreen_cache.insert(
@@ -741,6 +743,7 @@ impl GxRenderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&Default::default());
             (tex, view)
@@ -765,6 +768,7 @@ impl GxRenderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
 
             let view = tex.create_view(&Default::default());
@@ -1101,6 +1105,7 @@ impl GxRenderer {
                         | wgpu::TextureUsages::COPY_DST
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&Default::default());
                 (texture, view)
@@ -1161,6 +1166,7 @@ impl GxRenderer {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.xfb_view = self.xfb_texture.create_view(&Default::default());
     }
@@ -1667,6 +1673,7 @@ impl GxRenderer {
                     format,
                     usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             });
         encoder.copy_texture_to_texture(src, texture.as_image_copy(), texture.size());
@@ -1897,6 +1904,7 @@ impl GxRenderer {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&Default::default());
         *slot = Some((tex, view));

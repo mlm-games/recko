@@ -651,6 +651,7 @@ impl GxRenderer {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             fallback_texture.as_image_copy(),
@@ -697,6 +698,11 @@ impl GxRenderer {
             mapped_at_creation: false,
         });
 
+        let efb_texture_view_formats: &[wgpu::TextureFormat] = match surface_format {
+            wgpu::TextureFormat::Rgba8Unorm => &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            wgpu::TextureFormat::Bgra8Unorm => &[wgpu::TextureFormat::Bgra8UnormSrgb],
+            _ => &[],
+        };
         let efb_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("efb_color_resolved"),
             size: wgpu::Extent3d {
@@ -711,7 +717,8 @@ impl GxRenderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+            view_formats: efb_texture_view_formats,
+            texture_binding_view_dimension: None,
         });
         let efb_view = efb_texture.create_view(&Default::default());
 
@@ -730,6 +737,7 @@ impl GxRenderer {
             format: wgpu::TextureFormat::Depth24Plus,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let efb_depth_view = efb_depth_texture.create_view(&Default::default());
 
@@ -750,6 +758,7 @@ impl GxRenderer {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let xfb_view = xfb_texture.create_view(&Default::default());
 
@@ -1191,6 +1200,7 @@ impl GxRenderer {
             format: color.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }).create_view(&Default::default())
     }
 
@@ -1374,18 +1384,44 @@ impl GxRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_compiled_pipelines(&mut self) {
         while let Some(result) = self.pipeline_compiler.try_recv() {
-            if result.generation != self.pipeline_generation {
-                continue;
+            self.accept_pipeline(result);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn accept_pipeline(&mut self, result: pipeline::PipelineCompileResult) {
+        if result.generation != self.pipeline_generation {
+            return;
+        }
+        match result.outcome {
+            pipeline::CompileOutcome::Specialized(key) => {
+                self.pending_pipeline_keys.remove(&key);
+                self.pipeline_cache.insert(key, result.pipeline);
             }
-            match result.outcome {
-                pipeline::CompileOutcome::Specialized(key) => {
-                    self.pending_pipeline_keys.remove(&key);
-                    self.pipeline_cache.insert(key, result.pipeline);
+            pipeline::CompileOutcome::Uber(key) => {
+                self.pending_uber_keys.remove(&key);
+                self.uber_pipeline_cache.insert(key, result.pipeline);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_draw_pipelines(&mut self, device: &wgpu::Device) {
+        while !self.pending_uber_keys.is_empty() {
+            if let Some(result) = self.pipeline_compiler.recv() {
+                self.accept_pipeline(result);
+            } else {
+                for key in self.pending_uber_keys.drain() {
+                    let pipeline = pipeline::create_uber_pipeline(
+                        device,
+                        &self.pipeline_layout,
+                        self.surface_format,
+                        &self.shader_cache[&key.shader],
+                        &key,
+                    );
+                    self.uber_pipeline_cache.insert(key, pipeline);
                 }
-                pipeline::CompileOutcome::Uber(key) => {
-                    self.pending_uber_keys.remove(&key);
-                    self.uber_pipeline_cache.insert(key, result.pipeline);
-                }
+                self.pending_pipeline_keys.clear();
             }
         }
     }
@@ -1412,19 +1448,9 @@ impl GxRenderer {
     pub(crate) fn request_specialized_pipeline(&mut self, _key: FullPipelineKey) {}
 
     pub(crate) fn resolve_pipeline(&self, key: &FullPipelineKey) -> &wgpu::RenderPipeline {
-        if let Some(pipeline) = self.pipeline_cache.get(key) {
-            return pipeline;
-        }
-        let uber_key = UberPipelineKey::from(*key);
-        if let Some(pipeline) = self.uber_pipeline_cache.get(&uber_key) {
-            return pipeline;
-        }
-        self.uber_pipeline_cache
-            .iter()
-            .find(|(k, _)| k.shader == key.shader)
-            .map(|(_, pipeline)| pipeline)
-            .or_else(|| self.uber_pipeline_cache.values().next())
-            .expect("gx pipeline: no fallback pipeline for shader")
+        self.pipeline_cache
+            .get(key)
+            .unwrap_or_else(|| &self.uber_pipeline_cache[&UberPipelineKey::from(*key)])
     }
 
     #[cfg(not(target_arch = "wasm32"))]

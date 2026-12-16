@@ -15,4 +15,4 @@ gx-stats = ["backend-wgpu/gx-stats", "recko/gx-stats"]
 recko = { path = "../recko", default-features = false }
 backend-wgpu = { path = "../backend-wgpu" }
 pollster = "0.4"
-wgpu = "30"
+wgpu = "31"

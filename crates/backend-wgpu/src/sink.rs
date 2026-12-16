@@ -636,6 +636,7 @@ impl InlineSink {
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[format.add_srgb_suffix()],
+                    texture_binding_view_dimension: None,
                 })
             });
         let mut encoder = gx.take_or_create_encoder(&self.device);

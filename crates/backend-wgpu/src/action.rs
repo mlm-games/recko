@@ -160,8 +160,7 @@ impl GxRenderer {
 
         if !self.uber_pipeline_cache.contains_key(&uber_key) {
             #[cfg(not(target_arch = "wasm32"))]
-            let queued = self.uber_pipeline_cache.keys().any(|k| k.shader == key.shader)
-                && self.request_uber_pipeline(uber_key);
+            let queued = self.request_uber_pipeline(uber_key);
             #[cfg(target_arch = "wasm32")]
             let queued = false;
             if !queued {
@@ -418,6 +417,7 @@ impl GxRenderer {
                                 format: wgpu::TextureFormat::Rgba8Unorm,
                                 usage: crate::LOAD_TEXTURE_USAGE,
                                 view_formats: &[],
+                                texture_binding_view_dimension: None,
                             })
                         });
 
@@ -510,6 +510,7 @@ impl GxRenderer {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: crate::LOAD_TEXTURE_USAGE | wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let view = texture.create_view(&Default::default());
                     (texture, view)
@@ -1082,6 +1083,8 @@ impl GxRenderer {
             }
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_draw_pipelines(device);
         let mut encoder = self.take_or_create_encoder(device);
         #[cfg(feature = "renderdoc-capture")]
         let group_label = format!(

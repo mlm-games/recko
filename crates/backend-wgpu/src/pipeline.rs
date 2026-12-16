@@ -505,6 +505,7 @@ fn create_pipeline(
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PipelineCompiler {
     request_tx: crossbeam_channel::Sender<PipelineCompileRequest>,
+    urgent_tx: crossbeam_channel::Sender<PipelineCompileRequest>,
     result_rx: crossbeam_channel::Receiver<PipelineCompileResult>,
     shutdown_tx: crossbeam_channel::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -540,41 +541,34 @@ impl PipelineCompiler {
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let (request_tx, request_rx) = crossbeam_channel::bounded::<PipelineCompileRequest>(Self::QUEUE_LIMIT);
+        let (urgent_tx, urgent_rx) = crossbeam_channel::bounded::<PipelineCompileRequest>(Self::QUEUE_LIMIT);
         let (result_tx, result_rx) = crossbeam_channel::unbounded::<PipelineCompileResult>();
         let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded::<()>(1);
         let thread = std::thread::Builder::new()
             .name("gx pipeline compiler".into())
             .spawn(move || {
                 loop {
-                    crossbeam_channel::select_biased! {
+                    let request = crossbeam_channel::select_biased! {
                         recv(shutdown_rx) -> _ => break,
-                        recv(request_rx) -> request => {
-                            let Ok(request) = request else { break };
-                            let pipeline = match &request.outcome {
-                                CompileOutcome::Specialized(key) => create_specialized_pipeline(
-                                    &device,
-                                    &pipeline_layout,
-                                    surface_format,
-                                    &request.shader,
-                                    key,
-                                ),
-                                CompileOutcome::Uber(key) => create_uber_pipeline(
-                                    &device,
-                                    &pipeline_layout,
-                                    surface_format,
-                                    &request.shader,
-                                    key,
-                                ),
-                            };
-                            let result = PipelineCompileResult {
-                                generation: request.generation,
-                                outcome: request.outcome,
-                                pipeline,
-                            };
-                            if result_tx.send(result).is_err() {
-                                break;
-                            }
+                        recv(urgent_rx) -> request => request,
+                        recv(request_rx) -> request => request,
+                    };
+                    let Ok(request) = request else { break };
+                    let pipeline = match &request.outcome {
+                        CompileOutcome::Specialized(key) => {
+                            create_specialized_pipeline(&device, &pipeline_layout, surface_format, &request.shader, key)
                         }
+                        CompileOutcome::Uber(key) => {
+                            create_uber_pipeline(&device, &pipeline_layout, surface_format, &request.shader, key)
+                        }
+                    };
+                    let result = PipelineCompileResult {
+                        generation: request.generation,
+                        outcome: request.outcome,
+                        pipeline,
+                    };
+                    if result_tx.send(result).is_err() {
+                        break;
                     }
                 }
             })
@@ -582,29 +576,32 @@ impl PipelineCompiler {
 
         Self {
             request_tx,
+            urgent_tx,
             result_rx,
             shutdown_tx,
             thread: Some(thread),
         }
     }
 
-    pub(crate) fn request(
-        &self,
-        generation: u64,
-        outcome: CompileOutcome,
-        shader: wgpu::ShaderModule,
-    ) -> bool {
-        self.request_tx
-            .try_send(PipelineCompileRequest {
-                generation,
-                outcome,
-                shader,
-            })
-            .is_ok()
+    pub(crate) fn request(&self, generation: u64, outcome: CompileOutcome, shader: wgpu::ShaderModule) -> bool {
+        let tx = match &outcome {
+            CompileOutcome::Uber(_) => &self.urgent_tx,
+            CompileOutcome::Specialized(_) => &self.request_tx,
+        };
+        tx.try_send(PipelineCompileRequest {
+            generation,
+            outcome,
+            shader,
+        })
+        .is_ok()
     }
 
     pub(crate) fn try_recv(&self) -> Option<PipelineCompileResult> {
         self.result_rx.try_recv().ok()
+    }
+
+    pub(crate) fn recv(&self) -> Option<PipelineCompileResult> {
+        self.result_rx.recv().ok()
     }
 }
 

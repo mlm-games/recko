@@ -67,6 +67,7 @@ impl PaletteConverter {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             palette_texture.as_image_copy(),
