@@ -110,10 +110,19 @@ pub extern "C" fn recko_gx_present(width: u32, height: u32) {
             static FIFO_N: AtomicU64 = AtomicU64::new(0);
             FIFO_NS.fetch_add(fifo_t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             if FIFO_N.fetch_add(1, Ordering::Relaxed) % 60 == 59 {
+                static GP_PREV: std::sync::Mutex<[u64; 4]> = std::sync::Mutex::new([0; 4]);
+                let s = g.gp.gx_stats();
+                let cur = [s.draw_calls, s.vertices, s.fifo_bytes, s.texture_loads];
+                let mut prev = GP_PREV.lock().unwrap();
                 eprintln!(
-                    "recko-perf fifo_flush_ms={:.2}",
-                    FIFO_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0
+                    "recko-perf fifo_flush_ms={:.2} gp_draws={} gp_verts={} gp_fifoKB={} gp_texloads={}",
+                    FIFO_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0,
+                    (cur[0] - prev[0]) / 60,
+                    (cur[1] - prev[1]) / 60,
+                    (cur[2] - prev[2]) / 1024 / 60,
+                    (cur[3] - prev[3]) / 60,
                 );
+                *prev = cur;
             }
         }
         let frame = backend.sink.present_frame(width, height, recko_gx_display_texture());

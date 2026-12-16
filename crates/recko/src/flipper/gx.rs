@@ -235,7 +235,7 @@ fn cpu_written_xfb_base(
 
 #[cfg(feature = "gx-stats")]
 #[derive(Default, Clone)]
-pub(crate) struct GxStats {
+pub struct GxStats {
     pub draw_calls: u64,
     pub vertices: u64,
     pub fifo_bytes: u64,
@@ -248,6 +248,11 @@ pub(crate) struct GxStats {
 }
 
 impl GraphicsProcessor {
+    #[cfg(feature = "gx-stats")]
+    pub fn gx_stats(&self) -> &GxStats {
+        &self.stats
+    }
+
     pub fn restore_render_state(&self, sink: &mut dyn crate::host::RenderSink) {
         sink.exec(GxAction::SetProjection {
             matrix: self.projection.0,
