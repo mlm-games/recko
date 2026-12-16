@@ -157,12 +157,13 @@ pub(crate) fn compute_draw_buffer_layout(
     }
 }
 
-type SamplerKey = (WrapMode, WrapMode, MagFilter, MinFilter, u8, u8);
+type SamplerKey = (WrapMode, WrapMode, MagFilter, MinFilter, u8, u8, u8);
 const DEFAULT_SAMPLER_KEY: SamplerKey = (
     WrapMode::Clamp,
     WrapMode::Clamp,
     MagFilter::Linear,
     MinFilter::Linear,
+    0,
     0,
     0,
 );

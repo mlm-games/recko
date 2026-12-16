@@ -552,7 +552,7 @@ impl GxRenderer {
             } => {
                 self.current_texture_ids[*slot] = Some(*id);
                 self.current_lod_bias[*slot] = f32::from(lod.bias) / 32.0;
-                let sampler_key: SamplerKey = (*wrap_s, *wrap_t, *mag_filter, *min_filter, lod.min, lod.max);
+                let sampler_key: SamplerKey = (*wrap_s, *wrap_t, *mag_filter, *min_filter, lod.min, lod.max, lod.aniso);
                 self.current_sampler_keys[*slot] = Some(sampler_key);
                 self.ensure_sampler(device, &sampler_key);
             }
@@ -1470,6 +1470,7 @@ impl GxRenderer {
                 mipmap_filter: helpers::map_mipmap_filter(key.3),
                 lod_min_clamp: f32::from(key.4) / 16.0,
                 lod_max_clamp: f32::from(key.5) / 16.0,
+                anisotropy_clamp: match key.6 { 0 => 1, 1 => 2, 2 => 4, _ => 8 },
                 ..Default::default()
             })
         });

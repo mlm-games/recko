@@ -66,6 +66,7 @@ pub struct TextureLod {
     pub min: u8,
     pub max: u8,
     pub bias: i8,
+    pub aniso: u8,
 }
 
 #[derive(Debug)]

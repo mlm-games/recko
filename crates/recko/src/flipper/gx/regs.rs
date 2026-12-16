@@ -799,6 +799,9 @@ pub struct TxSetMode0 {
 
     #[bits(9..=16)]
     pub lod_bias: u8,
+
+    #[bits(19..=20)]
+    pub max_aniso: u8,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]

@@ -514,6 +514,7 @@ impl GraphicsProcessor {
                     min: mode1.min_lod().min(mode1.max_lod()),
                     max: mode1.max_lod(),
                     bias: mode0.lod_bias() as i8,
+                    aniso: mode0.max_aniso(),
                 }
             } else {
                 TextureLod::default()
