@@ -339,6 +339,7 @@ pub struct GxRenderer {
     pub(crate) pipeline_compiler: pipeline::PipelineCompiler,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_pipeline_keys: FxHashSet<FullPipelineKey>,
+    pub(crate) pending_uber_keys: FxHashSet<pipeline::UberPipelineKey>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pipeline_generation: u64,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
@@ -1023,6 +1024,7 @@ impl GxRenderer {
             pipeline_compiler,
             #[cfg(not(target_arch = "wasm32"))]
             pending_pipeline_keys: FxHashSet::default(),
+            pending_uber_keys: FxHashSet::default(),
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_generation: 0,
             pipeline_layout,
@@ -1375,8 +1377,16 @@ impl GxRenderer {
             if result.generation != self.pipeline_generation {
                 continue;
             }
-            self.pending_pipeline_keys.remove(&result.key);
-            self.pipeline_cache.insert(result.key, result.pipeline);
+            match result.outcome {
+                pipeline::CompileOutcome::Specialized(key) => {
+                    self.pending_pipeline_keys.remove(&key);
+                    self.pipeline_cache.insert(key, result.pipeline);
+                }
+                pipeline::CompileOutcome::Uber(key) => {
+                    self.pending_uber_keys.remove(&key);
+                    self.uber_pipeline_cache.insert(key, result.pipeline);
+                }
+            }
         }
     }
 
@@ -1389,7 +1399,11 @@ impl GxRenderer {
             return;
         }
         let shader = self.shader_cache[&key.shader].clone();
-        if self.pipeline_compiler.request(self.pipeline_generation, key, shader) {
+        if self.pipeline_compiler.request(
+            self.pipeline_generation,
+            pipeline::CompileOutcome::Specialized(key),
+            shader,
+        ) {
             self.pending_pipeline_keys.insert(key);
         }
     }
@@ -1398,9 +1412,37 @@ impl GxRenderer {
     pub(crate) fn request_specialized_pipeline(&mut self, _key: FullPipelineKey) {}
 
     pub(crate) fn resolve_pipeline(&self, key: &FullPipelineKey) -> &wgpu::RenderPipeline {
-        self.pipeline_cache
-            .get(key)
-            .unwrap_or_else(|| &self.uber_pipeline_cache[&UberPipelineKey::from(*key)])
+        if let Some(pipeline) = self.pipeline_cache.get(key) {
+            return pipeline;
+        }
+        let uber_key = UberPipelineKey::from(*key);
+        if let Some(pipeline) = self.uber_pipeline_cache.get(&uber_key) {
+            return pipeline;
+        }
+        self.uber_pipeline_cache
+            .iter()
+            .find(|(k, _)| k.shader == key.shader)
+            .map(|(_, pipeline)| pipeline)
+            .or_else(|| self.uber_pipeline_cache.values().next())
+            .expect("gx pipeline: no fallback pipeline for shader")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn request_uber_pipeline(&mut self, key: UberPipelineKey) -> bool {
+        if self.uber_pipeline_cache.contains_key(&key) || self.pending_uber_keys.contains(&key) {
+            return true;
+        }
+        let shader = self.shader_cache[&key.shader].clone();
+        if self.pipeline_compiler.request(
+            self.pipeline_generation,
+            pipeline::CompileOutcome::Uber(key),
+            shader,
+        ) {
+            self.pending_uber_keys.insert(key);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn invalidate_pipeline_caches(&mut self) {
@@ -1410,6 +1452,7 @@ impl GxRenderer {
         {
             self.pipeline_generation = self.pipeline_generation.wrapping_add(1);
             self.pending_pipeline_keys.clear();
+            self.pending_uber_keys.clear();
         }
     }
 

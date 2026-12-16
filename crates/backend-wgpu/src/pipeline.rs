@@ -511,16 +511,22 @@ pub(crate) struct PipelineCompiler {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum CompileOutcome {
+    Specialized(FullPipelineKey),
+    Uber(UberPipelineKey),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct PipelineCompileRequest {
     generation: u64,
-    key: FullPipelineKey,
+    outcome: CompileOutcome,
     shader: wgpu::ShaderModule,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PipelineCompileResult {
     pub generation: u64,
-    pub key: FullPipelineKey,
+    pub outcome: CompileOutcome,
     pub pipeline: wgpu::RenderPipeline,
 }
 
@@ -544,16 +550,25 @@ impl PipelineCompiler {
                         recv(shutdown_rx) -> _ => break,
                         recv(request_rx) -> request => {
                             let Ok(request) = request else { break };
-                            let pipeline = create_specialized_pipeline(
-                                &device,
-                                &pipeline_layout,
-                                surface_format,
-                                &request.shader,
-                                &request.key,
-                            );
+                            let pipeline = match &request.outcome {
+                                CompileOutcome::Specialized(key) => create_specialized_pipeline(
+                                    &device,
+                                    &pipeline_layout,
+                                    surface_format,
+                                    &request.shader,
+                                    key,
+                                ),
+                                CompileOutcome::Uber(key) => create_uber_pipeline(
+                                    &device,
+                                    &pipeline_layout,
+                                    surface_format,
+                                    &request.shader,
+                                    key,
+                                ),
+                            };
                             let result = PipelineCompileResult {
                                 generation: request.generation,
-                                key: request.key,
+                                outcome: request.outcome,
                                 pipeline,
                             };
                             if result_tx.send(result).is_err() {
@@ -573,11 +588,16 @@ impl PipelineCompiler {
         }
     }
 
-    pub(crate) fn request(&self, generation: u64, key: FullPipelineKey, shader: wgpu::ShaderModule) -> bool {
+    pub(crate) fn request(
+        &self,
+        generation: u64,
+        outcome: CompileOutcome,
+        shader: wgpu::ShaderModule,
+    ) -> bool {
         self.request_tx
             .try_send(PipelineCompileRequest {
                 generation,
-                key,
+                outcome,
                 shader,
             })
             .is_ok()

@@ -159,23 +159,30 @@ impl GxRenderer {
         let uber_key = UberPipelineKey::from(key);
 
         if !self.uber_pipeline_cache.contains_key(&uber_key) {
-            #[cfg(feature = "gx-stats")]
-            let pipeline_started = std::time::Instant::now();
-            let module = &self.shader_cache[&key.shader];
-            let pipeline = crate::pipeline::create_uber_pipeline(
-                device,
-                &self.pipeline_layout,
-                self.surface_format,
-                module,
-                &uber_key,
-            );
-            self.uber_pipeline_cache.insert(uber_key, pipeline);
-            #[cfg(feature = "gx-stats")]
-            {
-                self.stats.pipelines_created.fetch_add(1, Ordering::Relaxed);
-                self.stats
-                    .pipeline_create_cpu_ns
-                    .fetch_add(pipeline_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            #[cfg(not(target_arch = "wasm32"))]
+            let queued = self.uber_pipeline_cache.keys().any(|k| k.shader == key.shader)
+                && self.request_uber_pipeline(uber_key);
+            #[cfg(target_arch = "wasm32")]
+            let queued = false;
+            if !queued {
+                #[cfg(feature = "gx-stats")]
+                let pipeline_started = std::time::Instant::now();
+                let module = &self.shader_cache[&key.shader];
+                let pipeline = crate::pipeline::create_uber_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    self.surface_format,
+                    module,
+                    &uber_key,
+                );
+                self.uber_pipeline_cache.insert(uber_key, pipeline);
+                #[cfg(feature = "gx-stats")]
+                {
+                    self.stats.pipelines_created.fetch_add(1, Ordering::Relaxed);
+                    self.stats
+                        .pipeline_create_cpu_ns
+                        .fetch_add(pipeline_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
             }
         }
 
