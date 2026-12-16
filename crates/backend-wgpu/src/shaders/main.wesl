@@ -153,10 +153,13 @@ fn vs_main(in: VsIn) -> VsOut {
 }
 
 struct TevState {
-    regs: array<vec4<f32>, 4>,
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+    r3: vec4<f32>,
     running_uv: vec2<f32>,
-    last_color_dest: u32,
-    last_alpha_dest: u32,
+    last_color: vec4<f32>,
+    last_alpha: f32,
     // Raw (pre-swap-table) texel of the last TEV stage that sampled a
     // texture. Feeds the Z-texture value in fs_main_depth (hardware: the
     // PE's RawTexColor latch).
@@ -176,6 +179,33 @@ fn specialized_tev_ksel(idx: u32) -> u32 {
         default: { specialized = gx_tev_ksel_7; }
     }
     return shader_state(specialized, frame.tev_ksel[idx / 4u][idx % 4u]);
+}
+
+fn read_reg(state: ptr<function, TevState>, idx: u32) -> vec4<f32> {
+    switch idx {
+        case 0u: { return (*state).r0; }
+        case 1u: { return (*state).r1; }
+        case 2u: { return (*state).r2; }
+        default: { return (*state).r3; }
+    }
+}
+
+fn write_reg_rgb(state: ptr<function, TevState>, idx: u32, rgb: vec3<f32>) {
+    switch idx {
+        case 0u: { (*state).r0 = vec4<f32>(rgb, (*state).r0.a); }
+        case 1u: { (*state).r1 = vec4<f32>(rgb, (*state).r1.a); }
+        case 2u: { (*state).r2 = vec4<f32>(rgb, (*state).r2.a); }
+        default: { (*state).r3 = vec4<f32>(rgb, (*state).r3.a); }
+    }
+}
+
+fn write_reg_alpha(state: ptr<function, TevState>, idx: u32, alpha: f32) {
+    switch idx {
+        case 0u: { (*state).r0 = vec4<f32>((*state).r0.rgb, alpha); }
+        case 1u: { (*state).r1 = vec4<f32>((*state).r1.rgb, alpha); }
+        case 2u: { (*state).r2 = vec4<f32>((*state).r2.rgb, alpha); }
+        default: { (*state).r3 = vec4<f32>((*state).r3.rgb, alpha); }
+    }
 }
 
 fn run_stage(
@@ -242,14 +272,16 @@ fn run_stage(
     let c_dest = extract_bits(cenv, 22u, 2u);
 
     let konst_color = frame.tev_konst_colors[stage];
+    let regs_now = array<vec4<f32>, 4>((*state).r0, (*state).r1, (*state).r2, (*state).r3);
 
-    let in_a = tev_wrap_rgb(tev_color_in(c_a, tex_color, ras_color, (*state).regs, konst_color));
-    let in_b = tev_wrap_rgb(tev_color_in(c_b, tex_color, ras_color, (*state).regs, konst_color));
-    let in_c = tev_wrap_rgb(tev_color_in(c_c, tex_color, ras_color, (*state).regs, konst_color));
-    let in_d = tev_color_in(c_d, tex_color, ras_color, (*state).regs, konst_color);
+    let in_a = tev_wrap_rgb(tev_color_in(c_a, tex_color, ras_color, regs_now, konst_color));
+    let in_b = tev_wrap_rgb(tev_color_in(c_b, tex_color, ras_color, regs_now, konst_color));
+    let in_c = tev_wrap_rgb(tev_color_in(c_c, tex_color, ras_color, regs_now, konst_color));
+    let in_d = tev_color_in(c_d, tex_color, ras_color, regs_now, konst_color);
 
     let color_result = tev_combine_color(in_a, in_b, in_c, in_d, c_bias, c_sub, c_scale, c_clamp);
-    (*state).regs[c_dest] = vec4(color_result, (*state).regs[c_dest].a);
+    write_reg_rgb(state, c_dest, color_result);
+    (*state).last_color = read_reg(state, c_dest);
 
     let a_d = extract_bits(aenv, 4u, 3u);
     let a_c = extract_bits(aenv, 7u, 3u);
@@ -261,16 +293,14 @@ fn run_stage(
     let a_scale = extract_bits(aenv, 20u, 2u);
     let a_dest = extract_bits(aenv, 22u, 2u);
 
-    let ain_a = tev_wrap_alpha(tev_alpha_in(a_a, tex_color, ras_color, (*state).regs, konst_color));
-    let ain_b = tev_wrap_alpha(tev_alpha_in(a_b, tex_color, ras_color, (*state).regs, konst_color));
-    let ain_c = tev_wrap_alpha(tev_alpha_in(a_c, tex_color, ras_color, (*state).regs, konst_color));
-    let ain_d = tev_alpha_in(a_d, tex_color, ras_color, (*state).regs, konst_color);
+    let ain_a = tev_wrap_alpha(tev_alpha_in(a_a, tex_color, ras_color, regs_now, konst_color));
+    let ain_b = tev_wrap_alpha(tev_alpha_in(a_b, tex_color, ras_color, regs_now, konst_color));
+    let ain_c = tev_wrap_alpha(tev_alpha_in(a_c, tex_color, ras_color, regs_now, konst_color));
+    let ain_d = tev_alpha_in(a_d, tex_color, ras_color, regs_now, konst_color);
 
     let alpha_result = tev_combine_alpha(ain_a, ain_b, ain_c, ain_d, in_a, in_b, a_bias, a_sub, a_scale, a_clamp);
-    (*state).regs[a_dest] = vec4((*state).regs[a_dest].rgb, alpha_result);
-
-    (*state).last_color_dest = c_dest;
-    (*state).last_alpha_dest = a_dest;
+    write_reg_alpha(state, a_dest, alpha_result);
+    (*state).last_alpha = alpha_result;
 }
 
 struct TevResult {
@@ -280,13 +310,13 @@ struct TevResult {
 
 fn run_tev(in: VsOut) -> TevResult {
     var state: TevState;
-    state.regs[0] = frame.tev_color_reg0;
-    state.regs[1] = frame.tev_color_reg1;
-    state.regs[2] = frame.tev_color_reg2;
-    state.regs[3] = frame.tev_color_reg3;
+    state.r0 = frame.tev_color_reg0;
+    state.r1 = frame.tev_color_reg1;
+    state.r2 = frame.tev_color_reg2;
+    state.r3 = frame.tev_color_reg3;
     state.running_uv = vec2<f32>(0.0, 0.0);
-    state.last_color_dest = 0u;
-    state.last_alpha_dest = 0u;
+    state.last_color = frame.tev_color_reg0;
+    state.last_alpha = frame.tev_color_reg0.a;
     state.last_raw_tex = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 
     let color0 = in.color;
@@ -310,8 +340,8 @@ fn run_tev(in: VsOut) -> TevResult {
     @if(TEV_STAGE_16_ENABLED) { run_stage(15u, shader_state(gx_tev_order_15, dynamic_tev_order(15u)), shader_state(gx_tev_color_env_15, dynamic_tev_color_env(15u)), shader_state(gx_tev_alpha_env_15, dynamic_tev_alpha_env(15u)), shader_state(gx_tev_indirect_15, dynamic_tev_indirect(15u)), in, color0, presampled, &state); }
 
     var color = vec4<f32>(
-        tev_wrap_rgb(state.regs[state.last_color_dest].rgb),
-        tev_wrap_alpha(state.regs[state.last_alpha_dest].a),
+        tev_wrap_rgb(state.last_color.rgb),
+        tev_wrap_alpha(state.last_alpha),
     );
 
     if (frame.fog_type != 0u) {
