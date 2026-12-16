@@ -67,7 +67,7 @@ pub(super) fn cp_implemented(reg: usize) -> bool {
 }
 
 pub(super) fn xf_implemented(reg: usize) -> bool {
-    reg < dff::XF_MEM_SIZE
+    reg < console_formats::gc::dff::XF_MEM_SIZE
         || matches!(
             reg,
             XF_MATRIX_INDEX_A | XF_MATRIX_INDEX_B | XF_DUAL_TEX_ENABLE | XF_NUM_TEXGENS

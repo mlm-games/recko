@@ -2,8 +2,8 @@ use super::GraphicsProcessor;
 use super::constants::{BP_REG_SIZE, CP_REG_SIZE};
 use crate::mmio::RamView;
 use crate::mmio::constants::MEM2_BASE;
-pub use dff::MemoryUpdateType;
-use dff::{DffFile, Frame, MemoryUpdate};
+pub use console_formats::gc::dff::MemoryUpdateType;
+use console_formats::gc::dff::{DffFile, Frame, MemoryUpdate};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RecorderState {
@@ -190,8 +190,8 @@ impl FifoRecorder {
         self.file.is_wii = is_wii;
         self.file.bp_mem[..BP_REG_SIZE].copy_from_slice(&gp.bp_regs[..BP_REG_SIZE]);
         self.file.cp_mem[..CP_REG_SIZE].copy_from_slice(&gp.cp_regs[..CP_REG_SIZE]);
-        self.file.xf_mem.copy_from_slice(&gp.xf_mem[..dff::XF_MEM_SIZE]);
-        let regs = &gp.xf_mem[dff::XF_MEM_SIZE..dff::XF_MEM_SIZE + dff::XF_REGS_SIZE];
+        self.file.xf_mem.copy_from_slice(&gp.xf_mem[..console_formats::gc::dff::XF_MEM_SIZE]);
+        let regs = &gp.xf_mem[console_formats::gc::dff::XF_MEM_SIZE..console_formats::gc::dff::XF_MEM_SIZE + console_formats::gc::dff::XF_REGS_SIZE];
         self.file.xf_regs.copy_from_slice(regs);
 
         for (i, entry) in gp.tmem.iter().enumerate() {

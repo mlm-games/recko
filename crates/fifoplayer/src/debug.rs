@@ -90,7 +90,7 @@ impl Breakpoints {
 }
 
 pub struct DebugSession<const SYSTEM: SystemId> {
-    pub file: dff::DffFile,
+    pub file: console_formats::gc::dff::DffFile,
     pub path: PathBuf,
     pub start: usize,
     pub end: usize,
@@ -116,7 +116,7 @@ pub struct DebugSession<const SYSTEM: SystemId> {
 }
 
 impl<const SYSTEM: SystemId> DebugSession<SYSTEM> {
-    pub fn new(file: dff::DffFile, path: PathBuf, start: usize, end: usize, mut sink: PlayerSink) -> Self {
+    pub fn new(file: console_formats::gc::dff::DffFile, path: PathBuf, start: usize, end: usize, mut sink: PlayerSink) -> Self {
         sink.inspection = Some(geometry::GeometryCapture::default());
 
         let mut playback = Playback::<SYSTEM>::new();
@@ -442,7 +442,7 @@ impl<const SYSTEM: SystemId> DebugSession<SYSTEM> {
         }
     }
 
-    pub fn save_dff(&self) -> Result<PathBuf, dff::DffError> {
+    pub fn save_dff(&self) -> Result<PathBuf, console_formats::gc::dff::DffError> {
         let mut path = self.path.clone();
         let stem = path
             .file_stem()

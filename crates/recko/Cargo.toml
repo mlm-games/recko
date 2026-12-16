@@ -43,7 +43,7 @@ aes = "0.8.4"
 cbc = "0.1.2"
 chapa = "0.11.0"
 chipi-macros = "1.1.0"
-dff = { path = "../dff" }
+console-formats = { git = "https://github.com/mlm-games/console-formats", rev = "83317ebb7fa7a6da21ac91e7ff43b011d15355c4" }
 tracing = "0.1.44"
 image = { path = "../image", default-features = false }
 disasm = { path = "../disasm" }

@@ -68,7 +68,7 @@ pub struct CommandIndex {
 
 pub struct RamOverlay<'a> {
     pub ram: RamView<'a>,
-    pub updates: &'a [dff::MemoryUpdate],
+    pub updates: &'a [console_formats::gc::dff::MemoryUpdate],
 }
 
 impl RamOverlay<'_> {

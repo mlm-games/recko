@@ -115,7 +115,7 @@ pub const BP_PRELOAD_ADDR: usize = 0x60;
 pub const BP_PRELOAD_TMEM_EVEN: usize = 0x61;
 pub const BP_PRELOAD_TMEM_ODD: usize = 0x62;
 pub const BP_PRELOAD_MODE: usize = 0x63;
-pub const TMEM_SIZE: usize = dff::TEX_MEM_SIZE;
+pub const TMEM_SIZE: usize = console_formats::gc::dff::TEX_MEM_SIZE;
 pub const TMEM_LINE_SIZE: usize = 32;
 
 // Palette TMEM layout: tmem_offset is in 256-entry (512-byte) units.

@@ -39,7 +39,7 @@ impl EditModel {
         self.frames.values().any(|fe| !fe.is_empty())
     }
 
-    pub fn save_to_dff(&self, file: &dff::DffFile, path: &Path) -> Result<(), dff::DffError> {
+    pub fn save_to_dff(&self, file: &console_formats::gc::dff::DffFile, path: &Path) -> Result<(), console_formats::gc::dff::DffError> {
         let mut out = file.clone();
 
         for (idx, frame) in out.frames.iter_mut().enumerate() {
@@ -56,13 +56,13 @@ impl EditModel {
 
 pub struct EffectiveFrame {
     pub fifo: Vec<u8>,
-    pub updates: Vec<dff::MemoryUpdate>,
+    pub updates: Vec<console_formats::gc::dff::MemoryUpdate>,
     pub disabled: HashSet<usize>,
     pub orig_of: BTreeMap<usize, (usize, usize)>,
 }
 
 impl EffectiveFrame {
-    pub fn build(frame: &dff::Frame, fe: Option<&FrameEdits>) -> Self {
+    pub fn build(frame: &console_formats::gc::dff::Frame, fe: Option<&FrameEdits>) -> Self {
         let Some(fe) = fe.filter(|fe| !fe.is_empty()) else {
             return EffectiveFrame {
                 fifo: frame.fifo_data.clone(),

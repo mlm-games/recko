@@ -65,7 +65,7 @@ fn main() {
 
     let args = Args::parse();
 
-    let mut file = dff::DffFile::load(&args.file).unwrap_or_else(|e| {
+    let mut file = console_formats::gc::dff::DffFile::load(&args.file).unwrap_or_else(|e| {
         eprintln!("failed to load {}: {e}", args.file.display());
         std::process::exit(1);
     });
@@ -95,7 +95,7 @@ fn main() {
     }
 }
 
-fn run<const SYSTEM: recko::SystemId>(file: dff::DffFile, args: Args) {
+fn run<const SYSTEM: recko::SystemId>(file: console_formats::gc::dff::DffFile, args: Args) {
     let last = file.frames.len() - 1;
     let start = args.start.min(last);
     let end = args.end.unwrap_or(last).clamp(start, last);
@@ -134,7 +134,7 @@ pub(crate) fn init_wgpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu:
 }
 
 fn run_headless<const SYSTEM: recko::SystemId>(
-    file: &dff::DffFile,
+    file: &console_formats::gc::dff::DffFile,
     start: usize,
     end: usize,
     out: &PathBuf,
@@ -178,7 +178,7 @@ fn run_headless<const SYSTEM: recko::SystemId>(
 }
 
 struct WindowedApp<const SYSTEM: recko::SystemId> {
-    file: dff::DffFile,
+    file: console_formats::gc::dff::DffFile,
     playback: Playback<SYSTEM>,
     sink: PlayerSink,
     start: usize,
@@ -307,7 +307,7 @@ impl<const SYSTEM: recko::SystemId> ApplicationHandler for WindowedApp<SYSTEM> {
 }
 
 fn run_windowed<const SYSTEM: recko::SystemId>(
-    file: dff::DffFile,
+    file: console_formats::gc::dff::DffFile,
     start: usize,
     end: usize,
     once: bool,

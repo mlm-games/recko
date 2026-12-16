@@ -126,7 +126,7 @@ impl<const SYSTEM: SystemId> Playback<SYSTEM> {
         }
     }
 
-    pub fn load_state(&mut self, file: &dff::DffFile, sink: &mut PlayerSink) {
+    pub fn load_state(&mut self, file: &console_formats::gc::dff::DffFile, sink: &mut PlayerSink) {
         self.gx.load_tmem(&file.tex_mem);
 
         let mut stream: Vec<u8> = Vec::with_capacity(32 * 1024);
@@ -170,7 +170,7 @@ impl<const SYSTEM: SystemId> Playback<SYSTEM> {
         self.gx.drain_fifo(&mut self.mmio, sink);
     }
 
-    pub fn play_frame(&mut self, frame: &dff::Frame, sink: &mut PlayerSink) -> bool {
+    pub fn play_frame(&mut self, frame: &console_formats::gc::dff::Frame, sink: &mut PlayerSink) -> bool {
         let fifo_data = &frame.fifo_data;
         let mut pos = 0usize;
 
@@ -191,7 +191,7 @@ impl<const SYSTEM: SystemId> Playback<SYSTEM> {
         self.present(sink)
     }
 
-    pub fn apply_update(&mut self, update: &dff::MemoryUpdate, sink: &mut PlayerSink) {
+    pub fn apply_update(&mut self, update: &console_formats::gc::dff::MemoryUpdate, sink: &mut PlayerSink) {
         {
             let mut ram = self.mmio.ram_view_mut();
             match ram.slice_mut(update.address as usize, update.data.len()) {
@@ -207,13 +207,13 @@ impl<const SYSTEM: SystemId> Playback<SYSTEM> {
             }
         }
 
-        if update.kind == dff::MemoryUpdateType::TextureMap && self.update_overlaps_bound_texture(update) {
+        if update.kind == console_formats::gc::dff::MemoryUpdateType::TextureMap && self.update_overlaps_bound_texture(update) {
             let view = self.mmio.ram_view();
             self.gx.refresh_bound_textures(sink, &view);
         }
     }
 
-    fn update_overlaps_bound_texture(&self, update: &dff::MemoryUpdate) -> bool {
+    fn update_overlaps_bound_texture(&self, update: &console_formats::gc::dff::MemoryUpdate) -> bool {
         let a = update.address as usize;
         let a_end = a + update.data.len();
 

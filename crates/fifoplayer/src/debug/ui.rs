@@ -66,7 +66,7 @@ enum UiAction {
     Save,
 }
 
-pub fn run_debug<const SYSTEM: SystemId>(file: dff::DffFile, path: PathBuf, start: usize, end: usize) {
+pub fn run_debug<const SYSTEM: SystemId>(file: console_formats::gc::dff::DffFile, path: PathBuf, start: usize, end: usize) {
     let (instance, adapter, device, queue) = crate::init_wgpu();
 
     let (gx, sink) = InlineSink::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
@@ -128,7 +128,7 @@ pub fn run_debug<const SYSTEM: SystemId>(file: dff::DffFile, path: PathBuf, star
 }
 
 pub fn run_headless<const SYSTEM: SystemId>(
-    file: dff::DffFile,
+    file: console_formats::gc::dff::DffFile,
     path: PathBuf,
     start: usize,
     end: usize,

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-dff = { path = "../dff" }
+console-formats = { git = "https://github.com/mlm-games/console-formats", rev = "83317ebb7fa7a6da21ac91e7ff43b011d15355c4" }
 recko = { path = "../recko" }
 backend-wgpu = { path = "../backend-wgpu" }
 clap = { version = "4.6.1", features = ["derive"] }
