@@ -99,8 +99,23 @@ pub extern "C" fn recko_gx_present(width: u32, height: u32) {
     }
     *LOGICAL_SIZE.lock().unwrap() = (width, height);
     let mut g = gx();
+    #[cfg(feature = "gx-stats")]
+    let fifo_t0 = std::time::Instant::now();
     with_sink(|backend| {
         g.flush(&mut backend.sink);
+        #[cfg(feature = "gx-stats")]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static FIFO_NS: AtomicU64 = AtomicU64::new(0);
+            static FIFO_N: AtomicU64 = AtomicU64::new(0);
+            FIFO_NS.fetch_add(fifo_t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if FIFO_N.fetch_add(1, Ordering::Relaxed) % 60 == 59 {
+                eprintln!(
+                    "recko-perf fifo_flush_ms={:.2}",
+                    FIFO_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0
+                );
+            }
+        }
         let frame = backend.sink.present_frame(width, height, recko_gx_display_texture());
         *DISPLAY.lock().unwrap() = Some(frame);
     });

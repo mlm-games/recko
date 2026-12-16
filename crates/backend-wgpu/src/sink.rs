@@ -604,8 +604,17 @@ pub struct InlineSink {
 #[cfg(not(target_arch = "wasm32"))]
 impl InlineSink {
     pub fn present_frame(&mut self, width: u32, height: u32, previous: Option<wgpu::Texture>) -> wgpu::Texture {
+        #[cfg(feature = "gx-stats")]
+        let perf_t0 = std::time::Instant::now();
+        #[cfg(feature = "gx-stats")]
+        let (perf_draws, perf_verts) = {
+            let gx = self.gx.lock().unwrap();
+            (gx.scratch_draws.len() as u64, gx.scratch_vertices.len() as u64)
+        };
         let mut gx = self.gx.lock().unwrap();
         gx.flush_pending_draws(&self.device);
+        #[cfg(feature = "gx-stats")]
+        let perf_flush_ns = perf_t0.elapsed().as_nanos() as u64;
         self.scratch.truncate(gx.scratch_vertices.len());
         let size = wgpu::Extent3d {
             width: gx.scaled(width.clamp(1, crate::EFB_WIDTH)),
@@ -632,8 +641,99 @@ impl InlineSink {
         let mut encoder = gx.take_or_create_encoder(&self.device);
         encoder.copy_texture_to_texture(gx.efb_texture.as_image_copy(), frame.as_image_copy(), size);
         gx.current_encoder = Some(encoder);
+        #[cfg(feature = "gx-stats")]
+        let perf_t1 = std::time::Instant::now();
         gx.flush_frame(&self.device, &self.queue);
         gx.efb_needs_clear = true;
+        #[cfg(feature = "gx-stats")]
+        {
+            use std::sync::OnceLock;
+            struct Perf {
+                presents: u64,
+                flush_ns: u64,
+                frame_ns: u64,
+                draws: u64,
+                verts: u64,
+                prev: [u64; 19],
+            }
+            static PERF: OnceLock<std::sync::Mutex<Perf>> = OnceLock::new();
+            let perf = PERF.get_or_init(|| {
+                std::sync::Mutex::new(Perf {
+                    presents: 0,
+                    flush_ns: 0,
+                    frame_ns: 0,
+                    draws: 0,
+                    verts: 0,
+                    prev: [0; 19],
+                })
+            });
+            let mut p = perf.lock().unwrap();
+            p.presents += 1;
+            p.flush_ns += perf_flush_ns;
+            p.frame_ns += perf_t1.elapsed().as_nanos() as u64;
+            p.draws += perf_draws;
+            p.verts += perf_verts;
+            if p.presents % 60 == 0 {
+                let s = gx.stats.snapshot(0, 0);
+                let cur = [
+                    s.draws_encoded,
+                    s.draw_render_passes,
+                    s.queue_submits,
+                    s.command_buffers_submitted,
+                    s.bind_groups_created,
+                    s.pipelines_created,
+                    s.queue_submit_cpu_ns,
+                    s.draw_pass_encode_ns,
+                    s.efb_writebacks,
+                    s.pipeline_changes,
+                    gx.stats.draws_specialized.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.draws_uber.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.pack_copies.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.pack_pixels.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.submit_write_ns.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.submit_belt_ns.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.submit_queue_ns.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.staging_bytes.load(std::sync::atomic::Ordering::Relaxed),
+                    gx.stats.staging_calls.load(std::sync::atomic::Ordering::Relaxed),
+                ];
+                let d = |i: usize| cur[i].saturating_sub(p.prev[i]);
+                eprintln!(
+                    "recko-perf presents={} draws={} verts={} encoded={} passes={} submits={} cmdbufs={} binds={} pipes={} submitcpu_ms={:.2} encode_ms={:.2} writebacks={} pipechanges={} flush_ms={:.2} frame_ms={:.2} cache_spec={} cache_uber={} pending={} spec={} uber={} pack={} packMpx={:.2} write_ms={:.2} belt_ms={:.2} queue_ms={:.2} stagingMB={:.2} stagingcalls={}",
+                    p.presents,
+                    p.draws / 60,
+                    p.verts / 60,
+                    d(0) / 60,
+                    d(1) / 60,
+                    d(2) / 60,
+                    d(3) / 60,
+                    d(4) / 60,
+                    d(5),
+                    d(6) as f64 / 1e6 / 60.0,
+                    d(7) as f64 / 1e6 / 60.0,
+                    d(8) / 60,
+                    d(9) / 60,
+                    p.flush_ns as f64 / 1e6 / 60.0,
+                    p.frame_ns as f64 / 1e6 / 60.0,
+                    gx.pipeline_cache.len(),
+                    gx.uber_pipeline_cache.len(),
+                    gx.pending_pipeline_keys.len(),
+                    d(10) / 60,
+                    d(11) / 60,
+                    d(12) / 60,
+                    d(13) as f64 / 1e6 / 60.0,
+                    d(14) as f64 / 1e6 / 60.0,
+                    d(15) as f64 / 1e6 / 60.0,
+                    d(16) as f64 / 1e6 / 60.0,
+                    d(17) as f64 / 1e6 / 60.0,
+                    d(18) / 60,
+                );
+                p.prev = cur;
+                p.flush_ns = 0;
+                p.frame_ns = 0;
+                p.draws = 0;
+                p.verts = 0;
+            }
+        }
         frame
     }
 

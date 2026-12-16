@@ -978,6 +978,10 @@ impl GxRenderer {
         let mut vertex_stride_changes = 0u64;
         #[cfg(feature = "gx-stats")]
         let mut potential_merged_draws = 0u64;
+        #[cfg(feature = "gx-stats")]
+        let mut draws_specialized = 0u64;
+        #[cfg(feature = "gx-stats")]
+        let mut draws_uber = 0u64;
 
         let (target_width, target_height) = match &self.current_offscreen {
             Some(offscreen) => (self.scaled(offscreen.guest_w), self.scaled(offscreen.guest_h)),
@@ -1211,6 +1215,12 @@ impl GxRenderer {
                     rpass.push_debug_group(&draw_label);
                 }
                 let full_key = &self.draw_pipeline_keys[index];
+                #[cfg(feature = "gx-stats")]
+                if self.pipeline_cache.contains_key(full_key) {
+                    draws_specialized += 1;
+                } else {
+                    draws_uber += 1;
+                }
                 let pipeline = self.resolve_pipeline(full_key);
                 let pipeline_ptr = pipeline as *const wgpu::RenderPipeline;
                 if pipeline_ptr != last_pipeline_ptr {
@@ -1413,6 +1423,8 @@ impl GxRenderer {
         {
             self.stats.draws_encoded.fetch_add(draws_encoded, Ordering::Relaxed);
             self.stats.draw_render_passes.fetch_add(1, Ordering::Relaxed);
+            self.stats.draws_specialized.fetch_add(draws_specialized, Ordering::Relaxed);
+            self.stats.draws_uber.fetch_add(draws_uber, Ordering::Relaxed);
             self.stats
                 .pipeline_changes
                 .fetch_add(pipeline_changes, Ordering::Relaxed);

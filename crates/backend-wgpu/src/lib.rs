@@ -68,6 +68,15 @@ pub(crate) struct RendererStats {
     pub(crate) queue_submits: AtomicU64,
     pub(crate) command_buffers_submitted: AtomicU64,
     pub(crate) queue_submit_cpu_ns: AtomicU64,
+    pub(crate) draws_specialized: AtomicU64,
+    pub(crate) draws_uber: AtomicU64,
+    pub(crate) pack_copies: AtomicU64,
+    pub(crate) pack_pixels: AtomicU64,
+    pub(crate) submit_write_ns: AtomicU64,
+    pub(crate) submit_belt_ns: AtomicU64,
+    pub(crate) submit_queue_ns: AtomicU64,
+    pub(crate) staging_bytes: AtomicU64,
+    pub(crate) staging_calls: AtomicU64,
 }
 
 #[cfg(feature = "gx-stats")]
@@ -1222,6 +1231,8 @@ impl GxRenderer {
         if !self.texture_staging_scratch.is_empty()
             && let Some(size) = std::num::NonZeroU64::new(self.texture_staging_scratch.len() as u64)
         {
+            #[cfg(feature = "gx-stats")]
+            let write_started = std::time::Instant::now();
             match queue.write_buffer_with(&self.texture_staging_buffer, 0, size) {
                 Some(mut view) => {
                     view.copy_from_slice(&self.texture_staging_scratch);
@@ -1230,6 +1241,14 @@ impl GxRenderer {
                 None => {
                     eprintln!("recko-gx: texture staging write skipped (buffer too small or device lost)");
                 }
+            }
+            #[cfg(feature = "gx-stats")]
+            {
+                self.stats
+                    .submit_write_ns
+                    .fetch_add(write_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                self.stats.staging_bytes.fetch_add(size.get(), Ordering::Relaxed);
+                self.stats.staging_calls.fetch_add(1, Ordering::Relaxed);
             }
             self.texture_staging_scratch.clear();
         }
@@ -1247,10 +1266,18 @@ impl GxRenderer {
         let submit_started = std::time::Instant::now();
 
         self.upload_belt.finish();
+        #[cfg(feature = "gx-stats")]
+        let belt_elapsed = submit_started.elapsed().as_nanos() as u64;
+        #[cfg(feature = "gx-stats")]
+        let queue_started = std::time::Instant::now();
         let submission_index = queue.submit(self.pending_command_buffers.drain(..));
 
         #[cfg(feature = "gx-stats")]
         {
+            self.stats.submit_belt_ns.fetch_add(belt_elapsed, Ordering::Relaxed);
+            self.stats
+                .submit_queue_ns
+                .fetch_add(queue_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.stats.queue_submits.fetch_add(1, Ordering::Relaxed);
             self.stats
                 .command_buffers_submitted

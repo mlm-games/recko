@@ -8,6 +8,9 @@ description = "Source-level GX API shim packing hardware FIFO for recko's Graphi
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[features]
+gx-stats = ["backend-wgpu/gx-stats", "recko/gx-stats"]
+
 [dependencies]
 recko = { path = "../recko", default-features = false }
 backend-wgpu = { path = "../backend-wgpu" }

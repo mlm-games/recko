@@ -491,9 +491,38 @@ impl GxRenderer {
     }
 
     pub(crate) fn flush_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        #[cfg(feature = "gx-stats")]
+        let ft0 = std::time::Instant::now();
         self.flush_pending_draws(device);
+        #[cfg(feature = "gx-stats")]
+        let ft1 = ft0.elapsed().as_nanos() as u64;
+        #[cfg(feature = "gx-stats")]
+        let ft1t = std::time::Instant::now();
         self.encode_depth_snapshot_if_requested(device, queue);
+        #[cfg(feature = "gx-stats")]
+        let ft2 = ft1t.elapsed().as_nanos() as u64;
+        #[cfg(feature = "gx-stats")]
+        let ft2t = std::time::Instant::now();
         let _ = self.submit_pending(queue);
+        #[cfg(feature = "gx-stats")]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static FFLUSH_NS: AtomicU64 = AtomicU64::new(0);
+            static FSNAP_NS: AtomicU64 = AtomicU64::new(0);
+            static FSUB_NS: AtomicU64 = AtomicU64::new(0);
+            static FN: AtomicU64 = AtomicU64::new(0);
+            FFLUSH_NS.fetch_add(ft1, Ordering::Relaxed);
+            FSNAP_NS.fetch_add(ft2, Ordering::Relaxed);
+            FSUB_NS.fetch_add(ft2t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if FN.fetch_add(1, Ordering::Relaxed) % 60 == 59 {
+                eprintln!(
+                    "recko-perf flushframe flush_ms={:.2} snap_ms={:.2} sub_ms={:.2}",
+                    FFLUSH_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0,
+                    FSNAP_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0,
+                    FSUB_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0,
+                );
+            }
+        }
         self.poll_depth_snapshot(device);
     }
 
@@ -550,7 +579,7 @@ impl GxRenderer {
             return;
         }
         self.depth_snapshot_requested = false;
-        self.next_depth_snapshot = now + std::time::Duration::from_millis(33);
+        self.next_depth_snapshot = now + std::time::Duration::from_millis(100);
         self.flush_pending_draws(device);
         let (source_w, source_h) = self.source_guest_size();
         let rect = [0, 0, source_w, source_h];
@@ -862,11 +891,70 @@ impl GxRenderer {
         let (tex, view) =
             self.acquire_efb_copy_target(device, dest_addr, dst_w, dst_h, scaled_dst_w, scaled_dst_h, copy_format);
 
+        #[cfg(feature = "gx-stats")]
+        {
+            self.stats.pack_copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.stats
+                .pack_pixels
+                .fetch_add(scaled_dst_w as u64 * scaled_dst_h as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+
         let (mode, force_opaque) = match source {
             EfbCopySource::Color { alpha_supported, .. } if half => (CopySampleMode::Half, !alpha_supported),
             EfbCopySource::Color { alpha_supported, .. } => (CopySampleMode::Direct, !alpha_supported),
             EfbCopySource::Depth => (CopySampleMode::Direct, false),
         };
+
+        if matches!(source, EfbCopySource::Color { .. })
+            && matches!(mode, CopySampleMode::Direct)
+            && !force_opaque
+            && copy_format == CopyFormat::RGBA8
+            && filter.is_identity()
+        {
+            let src_tex = self.source_resolved_texture();
+            let mut encoder = self.take_or_create_encoder(device);
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &src_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: self.scaled(src_x),
+                        y: self.scaled(src_y),
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: scaled_dst_w,
+                    height: scaled_dst_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.current_encoder = Some(encoder);
+            self.efb_copy_cache.insert(
+                crate::EfbCopyKey {
+                    dest_addr,
+                    width: dst_w,
+                    height: dst_h,
+                    format: copy_format,
+                },
+                crate::EfbCopyEntry {
+                    format: copy_format,
+                    native_w: dst_w,
+                    native_h: dst_h,
+                    texture: tex,
+                    view,
+                    palette_source,
+                },
+            );
+            return;
+        }
 
         let uniforms = XfbCopyUniforms {
             force_opaque: u32::from(force_opaque),
