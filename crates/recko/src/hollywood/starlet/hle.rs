@@ -674,10 +674,15 @@ impl StarletHle {
     }
 }
 
+/// The reply type the kernel writes over the command word
+/// (`submodules/dolphin .../IOS/IOS.cpp:807`, `IPC_REPLY`).
+const IPC_REPLY: u32 = 8;
+
 fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
     let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
     sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
     sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
+    sys.mmio.phys_write_u32(cmd_paddr, IPC_REPLY);
     sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
     sys.hollywood.ipc.ppcctrl = sys
         .hollywood

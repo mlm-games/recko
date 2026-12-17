@@ -231,7 +231,12 @@ impl FileSystem {
 
         let returned_count = entries.len().min(max_entries as usize);
         {
-            let out = ctx.mmio.phys_slice_mut(names_ptr, required_names_len as usize);
+            // Size the write from what is returned, not from the guest's
+            // declared maximum: a large max with a matching declared length
+            // could run past the mapped buffer.
+            let out = ctx
+                .mmio
+                .phys_slice_mut(names_ptr, returned_count * FS_DIRENT_NAME_LEN);
             self::write_dir_names(out, &entries[..returned_count]);
         }
         ctx.mmio.phys_write_u32(count_ptr, returned_count as u32);
