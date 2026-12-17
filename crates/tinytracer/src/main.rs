@@ -82,6 +82,10 @@ fn parse_hex_addr(s: &str) -> Result<u32, String> {
 
 fn main() {
     let args = Args::parse();
+    if args.no_ansi {
+        // The traced lines go through `colored`, not the subscriber below.
+        colored::control::set_override(false);
+    }
 
     tracing_subscriber::fmt()
         .without_time()
@@ -131,11 +135,10 @@ fn main() {
         dump::vi(&emulator.vi);
         dump::exi(&emulator.exi);
         println!("Render current XFB:");
+        let pixels = emulator.render_xfb();
+        let video_format = emulator.vi.dcr.video_format();
+        kitty::render_xfb(&pixels, video_format.columns(), video_format.lines());
     }
-
-    let pixels = emulator.render_xfb();
-    let video_format = emulator.vi.dcr.video_format();
-    kitty::render_xfb(&pixels, video_format.columns(), video_format.lines());
 }
 
 fn run_emulator(emulator: &mut recko::gamecube::GameCube, args: &Args, symbols: Option<&image::symbols::SymbolTable>) {
@@ -164,6 +167,7 @@ fn run_emulator(emulator: &mut recko::gamecube::GameCube, args: &Args, symbols: 
             print_cpu_instruction(emulator, &prev_snapshot, args.debug, is_both);
         }
 
+        let prev_dsp_regs = emulator.dsp.registers;
         emulator.step();
 
         // CPU trace
@@ -189,7 +193,9 @@ fn run_emulator(emulator: &mut recko::gamecube::GameCube, args: &Args, symbols: 
         if trace_dsp && !args.quiet {
             let dsp_pc = emulator.dsp.registers.pc;
             if dsp_pc != prev_dsp_pc {
-                print_dsp_instruction(emulator, prev_dsp_pc, is_both);
+                // The printed instruction is the one that just ran: its
+                // comment must read the registers it ran with.
+                print_dsp_instruction(emulator, &prev_dsp_regs, prev_dsp_pc, is_both);
             }
             prev_dsp_pc = dsp_pc;
         }
@@ -248,7 +254,12 @@ fn print_cpu_instruction(
     }
 }
 
-fn print_dsp_instruction(emulator: &recko::gamecube::GameCube, pc: u16, prefix_tag: bool) {
+fn print_dsp_instruction(
+    emulator: &recko::gamecube::GameCube,
+    regs: &recko::flipper::dsp::core::Registers,
+    pc: u16,
+    prefix_tag: bool,
+) {
     let w0 = emulator.dsp.read_imem(pc);
     let w1 = emulator.dsp.read_imem(pc.wrapping_add(1));
     let tag = if prefix_tag {
@@ -258,7 +269,7 @@ fn print_dsp_instruction(emulator: &recko::gamecube::GameCube, pc: u16, prefix_t
     };
     if let Some((insn, _)) = disasm::decode_dsp(w0, w1) {
         let text = format!("{}", insn);
-        let comment = fmt::dsp_reg_comment(&text, &emulator.dsp.registers);
+        let comment = fmt::dsp_reg_comment(&text, regs);
         let prefix = format!(
             "{}{}: {}",
             tag,
