@@ -171,15 +171,18 @@ fn tokenize_operands<'a>(sc: &mut Scanner<'a>, tokens: &mut Vec<AsmToken<'a>>, m
                 continue;
             }
 
-            // -decimal
+            // -decimal: parse the signed slice whole, so i32::MIN survives
+            // and the sign is not lost to a failed magnitude parse.
             if sc.peek_at(1).is_some_and(|b| b.is_ascii_digit()) {
-                sc.skip(1); // skip '-'
-                let digits = sc.take_while(u8::is_ascii_digit);
-                let val: i32 = digits.parse().unwrap_or(0);
+                let slice = sc.span(|s| {
+                    s.skip(1);
+                    s.take_while(u8::is_ascii_digit);
+                });
+                let val: i32 = slice.parse().unwrap_or(0);
                 if sc.peek() == Some(b'(') {
-                    tokens.push(AsmToken::Displacement(-val));
+                    tokens.push(AsmToken::Displacement(val));
                 } else {
-                    tokens.push(AsmToken::ImmSigned(-val));
+                    tokens.push(AsmToken::ImmSigned(val));
                 }
                 continue;
             }
@@ -193,11 +196,11 @@ fn tokenize_operands<'a>(sc: &mut Scanner<'a>, tokens: &mut Vec<AsmToken<'a>>, m
                 tokens.push(AsmToken::Spr(digits));
                 continue;
             }
-            let val: u64 = digits.parse().unwrap_or(0);
+            let val: u32 = digits.parse().unwrap_or(0);
             if sc.peek() == Some(b'(') {
                 tokens.push(AsmToken::Displacement(val as i32));
             } else {
-                tokens.push(AsmToken::ImmUnsigned(val as u32));
+                tokens.push(AsmToken::ImmUnsigned(val));
             }
             continue;
         }
