@@ -42,7 +42,7 @@ struct Backend {
 static GX: OnceLock<Mutex<Gx>> = OnceLock::new();
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
 static FIFO_BASE: AtomicUsize = AtomicUsize::new(0);
-static FIFO_HANDLE: u8 = 0;
+static FIFO_HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 static FIFO_SIZE: AtomicUsize = AtomicUsize::new(0);
 static SHARED_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static VIEWPORT_FIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -324,14 +324,18 @@ pub extern "C" fn recko_gx_readback_rgba8(dst: *mut u8, capacity: u32, out_w: *m
     let mut ac = ASYNC_CAPTURE.lock().unwrap();
     if let Some(frame) = ac.poll_ready(&device) {
         let need = (frame.width * frame.height * 4) as usize;
-        if need <= capacity as usize {
+        // Publish the size even when the caller's buffer is too small, so it
+        // can learn what to allocate before retrying.
+        unsafe {
+            if !out_w.is_null() {
+                *out_w = frame.width;
+            }
+            if !out_h.is_null() {
+                *out_h = frame.height;
+            }
+        }
+        if need <= capacity as usize && !dst.is_null() {
             unsafe {
-                if !out_w.is_null() {
-                    *out_w = frame.width;
-                }
-                if !out_h.is_null() {
-                    *out_h = frame.height;
-                }
                 std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), dst, need);
             }
             ac.begin(&device, &queue, &texture);
@@ -373,7 +377,9 @@ pub extern "C" fn GXInitFifoPtrs(_fifo: *mut c_void, _read: *mut c_void, _write:
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetCPUFifo() -> *mut c_void {
-    std::ptr::addr_of!(FIFO_HANDLE).cast_mut().cast()
+    // A real writable object for the C side's opaque GXFifoObj, never freed.
+    let addr = *FIFO_HANDLE.get_or_init(|| Box::leak(Box::new([0u8; 0x100])).as_mut_ptr() as usize);
+    addr as *mut c_void
 }
 
 #[unsafe(no_mangle)]
@@ -1255,11 +1261,16 @@ pub extern "C" fn GXSetVtxDesc(attr: u32, ty: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetVtxDescv(list: *const GXVtxDescList) {
+    if list.is_null() {
+        return;
+    }
     let mut p = list;
-    loop {
+    // VA_NULL terminates the list; the cap keeps a malformed one from
+    // walking off the caller's buffer forever.
+    for _ in 0..64 {
         let item = unsafe { &*p };
         if item.attr == crate::gx::VA_NULL {
-            break;
+            return;
         }
         gx().set_vtx_desc(item.attr, item.ty);
         p = unsafe { p.add(1) };
@@ -1278,6 +1289,9 @@ pub extern "C" fn GXGetVtxDesc(attr: u32, ty: *mut u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetVtxDescv(list: *mut GXVtxDescList) {
+    if list.is_null() {
+        return;
+    }
     let mut p = list;
     for attr in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, crate::gx::VA_POS, crate::gx::VA_NRM, crate::gx::VA_CLR0, crate::gx::VA_CLR1, 13, 14, 15, 16, 17, 18, 19, 20, crate::gx::VA_NBT] {
         unsafe {
@@ -1306,11 +1320,14 @@ pub extern "C" fn GXSetVtxAttrFmt(fmt: u32, attr: u32, cnt: u32, ty: u32, frac: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetVtxAttrFmtv(fmt: u32, list: *const GXVtxAttrFmtList) {
+    if list.is_null() {
+        return;
+    }
     let mut p = list;
-    loop {
+    for _ in 0..64 {
         let item = unsafe { &*p };
         if item.attr == crate::gx::VA_NULL {
-            break;
+            return;
         }
         gx().set_vtx_attr_fmt(fmt, item.attr, item.cnt, item.ty, item.frac);
         p = unsafe { p.add(1) };
