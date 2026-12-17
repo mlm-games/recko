@@ -181,14 +181,15 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         }
     }
 
-    fn compile(&mut self, mmio: &mut Mmio<SYSTEM>, location: CodeLocation) {
+    /// Returns whether a block was actually inserted (not merely attempted).
+    fn compile(&mut self, mmio: &mut Mmio<SYSTEM>, location: CodeLocation) -> bool {
         let compilation = self
             .jit
             .precompile(mmio, location)
             .unwrap_or_else(|error| panic!("PowerPC JIT block {location:?}: {error}"));
 
         if !compilation.compiled {
-            return;
+            return false;
         }
 
         #[cfg(feature = "jit-map")]
@@ -199,7 +200,7 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         let spec = self.jit.frontend().block();
 
         if spec.instrs.is_empty() {
-            return;
+            return false;
         }
 
         for dependency in compilation.activated_dependencies {
@@ -207,6 +208,7 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         }
 
         self.blocks.insert(location, spec.clone());
+        true
     }
 }
 
@@ -596,6 +598,7 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             let location = CodeLocation::at(block.pc);
 
             if instance.blocks.contains_key(&location) {
+                skipped += 1;
                 continue;
             }
 
@@ -605,8 +608,7 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             let valid =
                 words.is_some_and(|words| !words.is_empty() && crate::jit::cache::hash_words(words) == block.hash);
 
-            if valid {
-                instance.compile(&mut system.mmio, location);
+            if valid && instance.compile(&mut system.mmio, location) {
                 compiled += 1;
             } else {
                 skipped += 1;
