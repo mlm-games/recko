@@ -61,21 +61,24 @@ pub(crate) struct DataCache {
 
 impl DataCache {
     fn bank(&self, phys: u32) -> (&Bank, usize) {
-        let bank = if phys <= RAM_END { &self.mem1 } else { &self.mem2 };
-        let offset = (phys - bank.base) as usize;
-
-        (bank, offset)
+        if phys <= RAM_END {
+            (&self.mem1, phys as usize)
+        } else if (MEM2_BASE..=MEM2_END).contains(&phys) {
+            (&self.mem2, (phys - MEM2_BASE) as usize)
+        } else {
+            // A hole between the banks has no backing line.
+            (&self.mem1, 0)
+        }
     }
 
     fn bank_mut(&mut self, phys: u32) -> (&mut Bank, usize) {
-        let bank = if phys <= RAM_END {
-            &mut self.mem1
+        if phys <= RAM_END {
+            (&mut self.mem1, phys as usize)
+        } else if (MEM2_BASE..=MEM2_END).contains(&phys) {
+            (&mut self.mem2, (phys - MEM2_BASE) as usize)
         } else {
-            &mut self.mem2
-        };
-        let offset = (phys - bank.base) as usize;
-
-        (bank, offset)
+            (&mut self.mem1, 0)
+        }
     }
 
     fn is_valid(&self, address: u32) -> bool {
@@ -255,10 +258,26 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     fn fill_data_range(&mut self, phys: u32, len: usize) {
-        self.fill_data_line(phys);
-
-        if phys as usize % LINE_BYTES + len > LINE_BYTES {
-            self.fill_data_line(phys + len as u32 - 1);
+        if len == 0 {
+            return;
+        }
+        // Every line the access touches, not just its endpoints: a middle
+        // line left invalid is never written back.
+        let start = phys & CODE_LINE_MASK;
+        let end = phys.saturating_add(len as u32 - 1) & CODE_LINE_MASK;
+        let mut line = start;
+        loop {
+            if is_cached_ram(line) {
+                self.fill_data_line(line);
+            }
+            if line == end {
+                break;
+            }
+            let next = line.wrapping_add(LINE_BYTES as u32);
+            if next <= line {
+                break;
+            }
+            line = next;
         }
     }
 
@@ -266,16 +285,18 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         self.fill_data_range(phys, N);
 
         let (bank, offset) = self.data_cache().bank(phys);
-
-        bank.data[offset..offset + N].try_into().unwrap()
+        let take = N.min(bank.data.len().saturating_sub(offset));
+        let mut out = [0u8; N];
+        out[..take].copy_from_slice(&bank.data[offset..offset + take]);
+        out
     }
 
     pub(crate) fn cached_write(&mut self, phys: u32, data: &[u8]) {
         self.fill_data_range(phys, data.len());
 
         let (bank, offset) = self.data_cache_mut().bank_mut(phys);
-
-        bank.data[offset..offset + data.len()].copy_from_slice(data);
+        let take = data.len().min(bank.data.len().saturating_sub(offset));
+        bank.data[offset..offset + take].copy_from_slice(&data[..take]);
     }
 
     pub(crate) fn maintain_data_cache(&mut self, phys: u32, writeback: bool, invalidate: bool) {
