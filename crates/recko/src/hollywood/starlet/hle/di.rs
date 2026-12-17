@@ -161,11 +161,21 @@ impl DiskInterface {
             IOCTL_DVD_LOW_STOP_MOTOR => self.dvd_low_stop_motor(ctx, in_ptr, out_ptr, out_len),
             IOCTL_DVD_LOW_READ_DISK_BCA => self.dvd_low_read_disk_bca(ctx, out_ptr, out_len),
             _ => {
+                let in_buf = ctx
+                    .mmio
+                    .phys_slice_checked(in_ptr, in_len as usize)
+                    .map(|b| format!("{b:02X?}"))
+                    .unwrap_or_default();
+                let out_buf = ctx
+                    .mmio
+                    .phys_slice_checked(out_ptr, out_len as usize)
+                    .map(|b| format!("{b:02X?}"))
+                    .unwrap_or_default();
                 tracing::warn!(
                     cmd = format!("{cmd:08X}"),
-                    in_buf = format!("{:02X?}", ctx.mmio.phys_slice(in_ptr, in_len as usize)),
+                    in_buf,
                     in_len,
-                    out_buf = format!("{:02X?}", ctx.mmio.phys_slice(out_ptr, out_len as usize)),
+                    out_buf,
                     out_len,
                     "Unknown IOCTL"
                 );
@@ -211,7 +221,10 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        dvd.read_raw_disc(tmd_offset, ctx.mmio.phys_slice_mut(tmd_ptr, tmd_size as usize));
+        let Some(tmd) = ctx.mmio.phys_slice_mut_checked(tmd_ptr, tmd_size as usize) else {
+            return DI_RET_SECURITY_ERROR;
+        };
+        dvd.read_raw_disc(tmd_offset, tmd);
         ctx.mmio.phys_write_u32(result_ptr, 0);
 
         #[cfg(feature = "jit")]
@@ -249,9 +262,10 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        ctx.mmio
-            .phys_slice_mut(out_ptr, DRIVE_INFO.len())
-            .copy_from_slice(&DRIVE_INFO);
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, DRIVE_INFO.len()) else {
+            return DI_RET_SECURITY_ERROR;
+        };
+        dst.copy_from_slice(&DRIVE_INFO);
 
         #[cfg(feature = "jit")]
         ctx.mmio.queue_icbi_for_range(out_ptr, DRIVE_INFO.len() as u32);
@@ -279,7 +293,9 @@ impl DiskInterface {
             return DI_RET_ERROR;
         };
 
-        let dst = ctx.mmio.phys_slice_mut(out_ptr, 0x20);
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, 0x20) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         dvd.read_raw_disc(0, dst);
 
         #[cfg(feature = "jit")]
@@ -325,7 +341,10 @@ impl DiskInterface {
                 return DI_RET_ERROR;
             };
 
-            let dst = ctx.mmio.phys_slice_mut(out_ptr, length as usize);
+            let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, length as usize) else {
+                self.last_error = DI_ERROR_OK;
+                return DI_RET_SECURITY_ERROR;
+            };
             dvd.read_raw_disc(pos_bytes as usize, dst);
             #[cfg(feature = "jit")]
             ctx.mmio.queue_icbi_for_range(out_ptr, length);
@@ -425,7 +444,9 @@ impl DiskInterface {
             return DI_RET_ERROR;
         };
 
-        let dst = ctx.mmio.phys_slice_mut(out_ptr, size as usize);
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, size as usize) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         match self.partition_offset {
             Some(partition_offset) => dvd.read_partition_into(partition_offset, pos_bytes as usize, dst),
             None => dvd.read_disc_into(pos_bytes as usize, dst),
@@ -492,7 +513,9 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        let dst = ctx.mmio.phys_slice_mut(out_ptr, 0x40);
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, 0x40) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         dst.fill(0);
         dst[0x33] = 1;
         self.last_error = DI_ERROR_OK;
