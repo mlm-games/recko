@@ -259,7 +259,7 @@ pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 pub const EFB_SAMPLE_COUNT: u32 = if cfg!(target_os = "android") { 1 } else { 4 };
-pub const MAX_EFB_SCALE: u32 = 4;
+pub const MAX_EFB_SCALE: u32 = 12;
 
 pub(crate) struct CachedTexture {
     pub(crate) fmt: TextureFormat,

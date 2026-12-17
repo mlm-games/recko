@@ -128,6 +128,14 @@ pub extern "C" fn recko_gx_present(width: u32, height: u32) {
         let frame = backend.sink.present_frame(width, height, recko_gx_display_texture());
         *DISPLAY.lock().unwrap() = Some(frame);
     });
+    let scale = EFB_SCALE.load(Ordering::Relaxed);
+    let mut backend = BACKEND.lock().unwrap();
+    if backend.as_ref().is_some_and(|b| b.efb_scale != scale) {
+        *backend = None;
+        drop(backend);
+        g.reset_for_new_backend();
+        let _ = ensure_backend(scale);
+    }
 }
 
 pub fn recko_gx_require_external_device() {
@@ -158,17 +166,7 @@ pub fn recko_gx_set_viewport_fit_override(fit: Option<bool>) {
 }
 
 pub fn recko_gx_set_efb_scale(scale: u32) {
-    let scale = scale.clamp(1, 4);
-    EFB_SCALE.store(scale, Ordering::Relaxed);
-    let recreate = {
-        let backend = BACKEND.lock().unwrap();
-        backend.as_ref().is_some_and(|b| b.efb_scale != scale)
-    };
-    if recreate {
-        *BACKEND.lock().unwrap() = None;
-        gx().reset_for_new_backend();
-        let _ = ensure_backend(scale);
-    }
+    EFB_SCALE.store(scale.clamp(1, backend_wgpu::MAX_EFB_SCALE), Ordering::Relaxed);
 }
 
 pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
@@ -183,6 +181,7 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
     if unchanged {
         return;
     }
+    let mut g = gx();
     {
         let mut backend = BACKEND.lock().unwrap();
         if let Some(existing) = backend.as_ref()
@@ -194,7 +193,7 @@ pub fn recko_gx_set_external_device(device: wgpu::Device, queue: wgpu::Queue) {
         *backend = None;
         *DISPLAY.lock().unwrap() = None;
     }
-    gx().reset_for_new_backend();
+    g.reset_for_new_backend();
     let _ = ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
 }
 
@@ -288,7 +287,7 @@ fn ensure_backend(efb_scale: u32) -> bool {
         eprintln!("recko-gx: wgpu validation error (continuing): {err}");
     }));
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale.max(1).min(4));
+    let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale);
     renderer.lock().unwrap().set_efb_writeback_enabled(false);
     let mut backend = BACKEND.lock().unwrap();
     if backend.is_some() {
@@ -299,7 +298,7 @@ fn ensure_backend(efb_scale: u32) -> bool {
         queue,
         renderer,
         sink,
-        efb_scale: efb_scale.max(1).min(4),
+        efb_scale,
     });
     true
 }
