@@ -188,6 +188,11 @@ fn tokenize_operands<'a>(sc: &mut Scanner<'a>, tokens: &mut Vec<AsmToken<'a>>, m
         // ── Positive decimal or displacement ─────────────────────────
         if b.is_ascii_digit() {
             let digits = sc.take_while(u8::is_ascii_digit);
+            if expect_spr {
+                expect_spr = false;
+                tokens.push(AsmToken::Spr(digits));
+                continue;
+            }
             let val: u64 = digits.parse().unwrap_or(0);
             if sc.peek() == Some(b'(') {
                 tokens.push(AsmToken::Displacement(val as i32));
@@ -220,7 +225,7 @@ fn tokenize_operands<'a>(sc: &mut Scanner<'a>, tokens: &mut Vec<AsmToken<'a>>, m
         // ── Word token: identifier ───────────────────────────────────
         if b.is_ascii_alphabetic() || b == b'_' {
             let word = sc.take_while(|b| b.is_ascii_alphanumeric() || *b == b'_');
-            let tok = classify_word(word, expect_spr);
+            let tok = classify_word(word);
             if expect_spr && matches!(tok, AsmToken::Spr(_)) {
                 expect_spr = false;
             }
@@ -233,7 +238,7 @@ fn tokenize_operands<'a>(sc: &mut Scanner<'a>, tokens: &mut Vec<AsmToken<'a>>, m
     }
 }
 
-fn classify_word<'a>(word: &'a str, expect_spr: bool) -> AsmToken<'a> {
+fn classify_word<'a>(word: &'a str) -> AsmToken<'a> {
     if let Some(n) = parse_register(word, "r", 31) {
         return AsmToken::Gpr(n);
     }
@@ -246,9 +251,6 @@ fn classify_word<'a>(word: &'a str, expect_spr: bool) -> AsmToken<'a> {
     if SPR_NAMES.contains(&word) {
         return AsmToken::Spr(word);
     }
-    if expect_spr && word.parse::<u16>().is_ok() {
-        return AsmToken::Spr(word);
-    }
     AsmToken::Text(word)
 }
 
@@ -259,5 +261,42 @@ fn parse_register(word: &str, prefix: &str, max: u8) -> Option<u8> {
 }
 
 fn is_standalone_operand(tokens: &[AsmToken<'_>]) -> bool {
-    tokens.len() == 2 && matches!(tokens[0], AsmToken::Mnemonic(_)) && matches!(tokens[1], AsmToken::Punct(' '))
+    // Any run of whitespace still separates the mnemonic from its operand:
+    // aligned listings pad with several spaces, and tabs are common.
+    matches!(tokens.first(), Some(AsmToken::Mnemonic(_)))
+        && tokens[1..]
+            .iter()
+            .all(|t| matches!(t, AsmToken::Punct(c) if c.is_ascii_whitespace()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any run of whitespace separates the mnemonic from its operand:
+    /// aligned listings pad with several spaces, and tabs are common.
+    #[test]
+    fn branch_target_survives_aligned_whitespace() {
+        for source in ["b 0x80003100", "b\t0x80003100", "b  0x80003100"] {
+            let tokens = tokenize(source);
+            assert!(
+                tokens.iter().any(|t| matches!(t, AsmToken::BranchTarget(_))),
+                "{source:?}: {tokens:?}"
+            );
+        }
+        // A hex operand past a register stays an immediate.
+        let tokens = tokenize("lis r3, 0x8000");
+        assert!(tokens.iter().any(|t| matches!(t, AsmToken::ImmHex(_))));
+    }
+
+    /// A numeric SPR operand is an SPR, not a plain immediate.
+    #[test]
+    fn numeric_spr_reads_as_spr() {
+        let tokens = tokenize("mfspr r3, 8");
+        assert!(tokens.iter().any(|t| matches!(t, AsmToken::Spr("8"))), "{tokens:?}");
+        assert!(!tokens.iter().any(|t| matches!(t, AsmToken::ImmUnsigned(_))));
+        // Outside an SPR mnemonic the number stays an immediate.
+        let tokens = tokenize("addi r3, r3, 8");
+        assert!(tokens.iter().any(|t| matches!(t, AsmToken::ImmUnsigned(8))));
+    }
 }
