@@ -427,7 +427,12 @@ fn rvz_unpack(src: &[u8], out_len: usize, data_offset: u64) -> Vec<u8> {
             cursor += 68;
 
             let mut lfg = Lfg::new(&seed);
-            lfg.forward_n((data_offset as usize) % RVZ_JUNK_BLOCK_SIZE);
+            // The generator's position tracks every byte written so far (the
+            // running offset Dolphin carries), not just the chunk base: junk
+            // runs start at arbitrary offsets inside the chunk.
+            lfg.forward_n(
+                ((data_offset as usize).wrapping_add(out_pos)) % RVZ_JUNK_BLOCK_SIZE,
+            );
             lfg.get_bytes(&mut out[out_pos..out_pos + size]);
         } else {
             out[out_pos..out_pos + size].copy_from_slice(&src[cursor..cursor + size]);
@@ -585,10 +590,17 @@ fn read_partition_decrypted(
         let this_chunk_user_size = (sectors_in_this_chunk * WII_BLOCK_DATA_SIZE) as usize;
 
         let group = &groups[(slot.group_index as u64 + chunk_idx) as usize];
-        let chunk_disc_offset_enc = (slot.first_sector as u64 + chunk_first_sector_in_slot) * WII_BLOCK_TOTAL_SIZE;
+        // Dolphin feeds the junk generator the user-domain offset inside the
+        // partition data (the partition starts at slot 0's first sector), not
+        // the absolute encrypted disc offset: only the low bits differ, but
+        // the junk pattern depends on them.
+        let partition_first_sector = u64::from(partition.data[0].first_sector);
+        let chunk_data_offset = (slot.first_sector as u64 - partition_first_sector)
+            * WII_BLOCK_DATA_SIZE as u64
+            + chunk_idx * chunk_user_size;
 
         let chunk =
-            self::decompress_partition_chunk(file, group, this_chunk_user_size, compression, chunk_disc_offset_enc);
+            self::decompress_partition_chunk(file, group, this_chunk_user_size, compression, chunk_data_offset);
 
         let byte_off_in_chunk = (within_slot - chunk_idx * chunk_user_size) as usize;
         let avail = this_chunk_user_size - byte_off_in_chunk;
