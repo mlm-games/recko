@@ -348,11 +348,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let mut dsp_skipped = 0;
         let mut vtx_compiled = 0;
         let vtx_skipped = 0;
+        let cached_system = if SYSTEM == WII {
+            crate::jit::cache::CachedSystem::Wii
+        } else {
+            crate::jit::cache::CachedSystem::Gc
+        };
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let (ppc_compiled, ppc_skipped) = {
             let ppc_path = crate::jit::cache::ppc_cache_path(game_id);
-            if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path) {
+            if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path, cached_system) {
                 tracing::info!(count = blocks.len(), "loaded PPC JIT block cache");
 
                 let mut jit = self
@@ -371,7 +376,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let (ppc_compiled, ppc_skipped) = (0, 0);
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
-        if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id)) {
+        if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id), cached_system) {
             tracing::info!(count = blocks.len(), "loaded DSP JIT block cache");
 
             let jit = self
@@ -381,7 +386,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
-        if let Ok(keys) = crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id)) {
+        if let Ok(keys) = crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id), cached_system) {
             tracing::info!(count = keys.len(), "loaded vertex JIT key cache");
             vtx_compiled = self.gx.jit_vtx.precompile_keys(&keys);
         }

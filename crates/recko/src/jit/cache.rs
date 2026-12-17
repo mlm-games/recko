@@ -167,11 +167,21 @@ pub fn save_ppc_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockP
     std::fs::rename(&tmp, path)
 }
 
-pub fn load_ppc_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockPpc>> {
+pub fn load_ppc_blocks(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedBlockPpc>> {
+    const ENTRY_BYTES: u64 = 16;
+    const HEADER_BYTES: u64 = 16;
     let mut file = std::fs::File::open(path)?;
-    let (kind, _system, count) = self::read_header(&mut file)?;
+    let (kind, system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Ppc) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+    }
+    if system as u8 != expected as u8 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "system mismatch"));
+    }
+    // The count comes from the file: never reserve for entries it cannot hold.
+    let present = file.metadata()?.len().saturating_sub(HEADER_BYTES);
+    if u64::from(count) > present / ENTRY_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "block cache truncated"));
     }
 
     let mut blocks = Vec::with_capacity(count as usize);
@@ -218,11 +228,21 @@ pub fn save_dsp_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockD
     std::fs::rename(&tmp, path)
 }
 
-pub fn load_dsp_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockDsp>> {
+pub fn load_dsp_blocks(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedBlockDsp>> {
+    const ENTRY_BYTES: u64 = 12;
+    const HEADER_BYTES: u64 = 16;
     let mut file = std::fs::File::open(path)?;
-    let (kind, _system, count) = self::read_header(&mut file)?;
+    let (kind, system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Dsp) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+    }
+    if system as u8 != expected as u8 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "system mismatch"));
+    }
+    // The count comes from the file: never reserve for entries it cannot hold.
+    let present = file.metadata()?.len().saturating_sub(HEADER_BYTES);
+    if u64::from(count) > present / ENTRY_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "block cache truncated"));
     }
 
     let mut blocks = Vec::with_capacity(count as usize);
@@ -278,12 +298,22 @@ pub fn save_vtx_keys(path: &Path, system: CachedSystem, keys: &[CachedVtxKey]) -
     std::fs::rename(&tmp, path)
 }
 
-pub fn load_vtx_keys(path: &Path) -> std::io::Result<Vec<CachedVtxKey>> {
+pub fn load_vtx_keys(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedVtxKey>> {
+    const ENTRY_BYTES: u64 = 92;
+    const HEADER_BYTES: u64 = 16;
     let mut file = std::fs::File::open(path)?;
 
-    let (kind, _system, count) = self::read_header(&mut file)?;
+    let (kind, system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Vtx) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+    }
+    if system as u8 != expected as u8 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "system mismatch"));
+    }
+    // The count comes from the file: never reserve for entries it cannot hold.
+    let present = file.metadata()?.len().saturating_sub(HEADER_BYTES);
+    if u64::from(count) > present / ENTRY_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "block cache truncated"));
     }
 
     let mut keys = Vec::with_capacity(count as usize);
