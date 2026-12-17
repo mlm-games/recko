@@ -232,23 +232,32 @@ impl LuaHost {
     }
 
     fn register_emu_methods<const SYSTEM: SystemId>(methods: &mut impl UserDataMethods<SystemRef<SYSTEM>>) {
-        methods.add_method("gpr", |_, this, i: u8| Ok(this.gekko.read_gpr(i)));
+        methods.add_method("gpr", |_, this, i: u8| {
+            Ok(this.gekko.read_gpr(register_index(i)?))
+        });
         methods.add_method_mut("set_gpr", |_, this, (i, val): (u8, u32)| {
-            this.gekko.write_gpr(i, val);
+            this.gekko.write_gpr(register_index(i)?, val);
             Ok(())
         });
-        methods.add_method("fpr", |_, this, i: u8| Ok(this.gekko.read_fpr(i)));
+        methods.add_method("fpr", |_, this, i: u8| {
+            Ok(this.gekko.read_fpr(register_index(i)?))
+        });
         methods.add_method_mut("set_fpr", |_, this, (i, val): (u8, f64)| {
-            this.gekko.write_fpr(i, val);
+            this.gekko.write_fpr(register_index(i)?, val);
             Ok(())
         });
-        methods.add_method("ps1", |_, this, i: u8| Ok(this.gekko.read_ps1(i)));
+        methods.add_method("ps1", |_, this, i: u8| {
+            Ok(this.gekko.read_ps1(register_index(i)?))
+        });
         methods.add_method_mut("set_ps1", |_, this, (i, val): (u8, f64)| {
-            this.gekko.write_ps1(i, val);
+            this.gekko.write_ps1(register_index(i)?, val);
             Ok(())
         });
         methods.add_method("pc", |_, this, ()| Ok(this.gekko.pc));
         methods.add_method_mut("set_pc", |_, this, val: u32| {
+            // A pre-hook runs before the core derives cia/nia from pc, so
+            // both have to move for the write to survive either phase.
+            this.gekko.pc = val;
             this.gekko.nia = val;
             Ok(())
         });
@@ -451,6 +460,18 @@ fn load_bus_dispatch(lua: &Lua, trap_root: Option<&Table>, trap_name: &str) -> L
     }
 
     Ok(dispatch)
+}
+
+/// GPR/FPR index from a script, bounded before the emulator's unchecked
+/// register accessors see it.
+fn register_index(i: u8) -> LuaResult<u8> {
+    if i < 32 {
+        Ok(i)
+    } else {
+        Err(mlua::Error::runtime(format!(
+            "register index {i} out of range (0..32)"
+        )))
+    }
 }
 
 fn parse_address_key(value: Value, context: &str) -> LuaResult<u32> {
