@@ -8,6 +8,9 @@ pub struct WavAudioSink {
     path: PathBuf,
     pending_rate: u32,
     writer: Option<hound::WavWriter<BufWriter<File>>>,
+    /// The path could not be opened: stay silent instead of retrying (and
+    /// panicking) on every audio block.
+    disabled: bool,
 }
 
 impl WavAudioSink {
@@ -23,29 +26,39 @@ impl WavAudioSink {
             path,
             pending_rate: emulated_rate,
             writer: None,
+            disabled: false,
         }
     }
 
-    fn ensure_open(&mut self) -> &mut hound::WavWriter<BufWriter<File>> {
-        if self.writer.is_none() {
+    fn ensure_open(&mut self) -> Option<&mut hound::WavWriter<BufWriter<File>>> {
+        if self.writer.is_none() && !self.disabled {
             let spec = hound::WavSpec {
                 channels: 2,
                 sample_rate: self.pending_rate,
                 bits_per_sample: 16,
                 sample_format: hound::SampleFormat::Int,
             };
-            let writer = hound::WavWriter::create(&self.path, spec).expect("failed to open WAV file for audio dump");
-
-            tracing::info!(
-                path = %self.path.display(),
-                sample_rate = self.pending_rate,
-                "Opened audio WAV dump"
-            );
-
-            self.writer = Some(writer);
+            match hound::WavWriter::create(&self.path, spec) {
+                Ok(writer) => {
+                    tracing::info!(
+                        path = %self.path.display(),
+                        sample_rate = self.pending_rate,
+                        "Opened audio WAV dump"
+                    );
+                    self.writer = Some(writer);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        path = %self.path.display(),
+                        ?err,
+                        "failed to open WAV dump; disabling it"
+                    );
+                    self.disabled = true;
+                }
+            }
         }
 
-        self.writer.as_mut().unwrap()
+        self.writer.as_mut()
     }
 }
 
@@ -73,16 +86,18 @@ impl AudioSink for WavAudioSink {
     }
 
     fn push_stereo_i16(&mut self, left: i16, right: i16) {
-        let w = self.ensure_open();
-        let _ = w.write_sample(left);
-        let _ = w.write_sample(right);
+        if let Some(w) = self.ensure_open() {
+            let _ = w.write_sample(left);
+            let _ = w.write_sample(right);
+        }
     }
 
     fn push_stereo_block(&mut self, frames: &AidBlock) {
-        let w = self.ensure_open();
-        for &(l, r) in frames {
-            let _ = w.write_sample(l);
-            let _ = w.write_sample(r);
+        if let Some(w) = self.ensure_open() {
+            for &(l, r) in frames {
+                let _ = w.write_sample(l);
+                let _ = w.write_sample(r);
+            }
         }
     }
 
