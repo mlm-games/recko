@@ -287,10 +287,13 @@ pub fn pump_fifo<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         }
         sys.gx.fifo.extend_from_slice(&burst);
 
-        let next_read_ptr = if read_ptr == sys.cp.fifo_end() {
+        // Wrap when the burst after this one would reach the end, matching
+        // the gather side: the block at `fifo_end` is never written.
+        let next = read_ptr.wrapping_add(GP_BURST);
+        let next_read_ptr = if sys.cp.fifo_end() != 0 && next >= sys.cp.fifo_end() {
             sys.cp.fifo_base()
         } else {
-            read_ptr.wrapping_add(GP_BURST)
+            next
         };
         sys.cp.set_fifo_read_ptr(next_read_ptr);
         sys.cp

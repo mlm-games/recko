@@ -87,15 +87,22 @@ impl ExternalInterface {
         self.prev_cs[CHANNEL] = new_cs;
 
         if new_cs != prev {
-            if new_cs != 0 {
-                if let Some(slot) = Self::cs_to_slot(new_cs)
-                    && let Some(device) = &mut self.devices[CHANNEL][slot]
-                {
-                    device.on_select();
-                }
-            } else if let Some(slot) = Self::cs_to_slot(prev) {
-                return self.devices[CHANNEL][slot].as_mut().and_then(|d| d.on_deselect());
+            // Deselect whatever was selected first, even on a direct chip
+            // select switch: a card commits erase/program work only there.
+            let delay = if let Some(slot) = Self::cs_to_slot(prev) {
+                self.devices[CHANNEL][slot]
+                    .as_mut()
+                    .and_then(|d| d.on_deselect())
+            } else {
+                None
+            };
+            if new_cs != 0
+                && let Some(slot) = Self::cs_to_slot(new_cs)
+                && let Some(device) = &mut self.devices[CHANNEL][slot]
+            {
+                device.on_select();
             }
+            return delay;
         }
         None
     }
@@ -404,9 +411,19 @@ pub fn run_dma<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SY
                     );
                 }
 
-                device.dma_read(sys.mmio.phys_slice_mut(address, length as usize));
-                #[cfg(feature = "jit")]
-                sys.mmio.queue_icbi_for_range(address, length);
+                match sys.mmio.phys_slice_mut_checked(address, length as usize) {
+                    Some(buf) => {
+                        device.dma_read(buf);
+                        #[cfg(feature = "jit")]
+                        sys.mmio.queue_icbi_for_range(address, length);
+                    }
+                    None => tracing::warn!(
+                        channel = CHANNEL,
+                        address = format!("{address:#010X}"),
+                        length,
+                        "EXI DMA read window unmapped"
+                    ),
+                }
             }
             TransferType::Write => {
                 if stub && SYSTEM == crate::system::GC {
@@ -418,7 +435,15 @@ pub fn run_dma<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SY
                     );
                 }
 
-                device.dma_write(sys.mmio.phys_slice(address, length as usize));
+                match sys.mmio.phys_slice_checked(address, length as usize) {
+                    Some(buf) => device.dma_write(buf),
+                    None => tracing::warn!(
+                        channel = CHANNEL,
+                        address = format!("{address:#010X}"),
+                        length,
+                        "EXI DMA write window unmapped"
+                    ),
+                }
             }
             TransferType::ReadAndWrite | TransferType::Reserved => {
                 tracing::error!(
