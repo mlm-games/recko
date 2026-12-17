@@ -146,6 +146,15 @@ impl SerialInterface {
 
     pub fn run_si_buffer(&mut self) {
         let channel = self.comcsr.channel() as usize;
+        if channel >= NUM_CHANNELS {
+            tracing::warn!(channel, "SI transfer on an invalid channel");
+            self.comcsr = self
+                .comcsr
+                .with_com_error(true)
+                .with_tstart(false)
+                .with_tc_interrupt(true);
+            return;
+        }
         let cmd = self.io_buffer[0];
 
         let connected = self.pad_state[channel].connected;
@@ -229,16 +238,15 @@ pub fn si_read<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, size
 
     if (0x80..=0xFF).contains(&offset) {
         let i = (offset - 0x80) as usize;
-        return Some(match size {
-            1 => sys.si.io_buffer[i] as u32,
-            2 => u16::from_be_bytes([sys.si.io_buffer[i], sys.si.io_buffer[i + 1]]) as u32,
-            4 => u32::from_be_bytes([
-                sys.si.io_buffer[i],
-                sys.si.io_buffer[i + 1],
-                sys.si.io_buffer[i + 2],
-                sys.si.io_buffer[i + 3],
-            ]),
+        let width = match size {
+            1 | 2 | 4 => size as usize,
             _ => return None,
+        };
+        let bytes = sys.si.io_buffer.get(i..i + width)?;
+        return Some(match width {
+            1 => bytes[0] as u32,
+            2 => u16::from_be_bytes([bytes[0], bytes[1]]) as u32,
+            _ => u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         });
     }
 
@@ -261,11 +269,17 @@ pub fn si_write<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, siz
 
     if (0x80..=0xFF).contains(&offset) {
         let i = (offset - 0x80) as usize;
-        match size {
-            1 => sys.si.io_buffer[i] = val as u8,
-            2 => sys.si.io_buffer[i..i + 2].copy_from_slice(&(val as u16).to_be_bytes()),
-            4 => sys.si.io_buffer[i..i + 4].copy_from_slice(&val.to_be_bytes()),
+        let width = match size {
+            1 | 2 | 4 => size as usize,
             _ => return false,
+        };
+        let Some(dst) = sys.si.io_buffer.get_mut(i..i + width) else {
+            return false;
+        };
+        match width {
+            1 => dst[0] = val as u8,
+            2 => dst.copy_from_slice(&(val as u16).to_be_bytes()),
+            _ => dst.copy_from_slice(&val.to_be_bytes()),
         }
         return true;
     }
