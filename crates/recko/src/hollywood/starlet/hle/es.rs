@@ -84,7 +84,9 @@ impl IosDevice for ETicketServices {
                     }
 
                     let out_buf = super::vec_data(ctx.mmio, vec_ptr, 2);
-                    let view = ctx.mmio.phys_slice_mut(out_buf, TICKET_VIEW_SIZE as usize);
+                    let Some(view) = ctx.mmio.phys_slice_mut_checked(out_buf, TICKET_VIEW_SIZE as usize) else {
+                        return ES_EINVAL;
+                    };
                     view.fill(0);
                     view[0x10..0x18].copy_from_slice(&title_id.to_be_bytes());
                 }
@@ -150,7 +152,9 @@ impl IosDevice for ETicketServices {
                     return ES_EINVAL;
                 }
 
-                let out = ctx.mmio.phys_slice_mut(out_buf, path.len() + 1);
+                let Some(out) = ctx.mmio.phys_slice_mut_checked(out_buf, path.len() + 1) else {
+                    return ES_EINVAL;
+                };
                 out[..path.len()].copy_from_slice(path.as_bytes());
                 out[path.len()] = 0;
 
@@ -197,7 +201,10 @@ impl IosDevice for ETicketServices {
                     return ES_EINVAL;
                 }
 
-                dvd.read_raw_disc(tmd_addr, ctx.mmio.phys_slice_mut(out_buf, size as usize));
+                let Some(tmd) = ctx.mmio.phys_slice_mut_checked(out_buf, size as usize) else {
+                    return ES_EINVAL;
+                };
+                dvd.read_raw_disc(tmd_addr, tmd);
 
                 tracing::debug!(
                     addr = format!("{tmd_addr:#010X}"),
