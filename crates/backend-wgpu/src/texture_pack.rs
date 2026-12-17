@@ -104,10 +104,11 @@ impl TexturePack {
         }
 
         let names = self::texture_names(width, height, format, data)?;
-        let name = names.into_iter().find(|name| self.entries.contains_key(name))?;
-        if self.failed.contains(&name) {
-            return None;
-        }
+        // A name that failed before must not mask a lower-priority wildcard
+        // entry that still loads.
+        let name = names
+            .into_iter()
+            .find(|name| self.entries.contains_key(name) && !self.failed.contains(name))?;
 
         self.tick += 1;
         if let Some(cached) = self.loaded.get_mut(&name) {
