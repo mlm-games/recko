@@ -1416,7 +1416,7 @@ pub struct DualTexGenReg {
     #[bits(0..=5)]
     pub post_mtx_idx: u8,
 
-    #[bits(6)]
+    #[bits(8)]
     pub normalize: bool,
 }
 
