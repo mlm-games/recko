@@ -3,7 +3,7 @@ mod crypto;
 mod l2cap;
 mod wiimote;
 
-use crate::hollywood::starlet::hle::{DeviceContext, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
 use crate::mmio::Mmio;
 use crate::system::SystemId;
 pub(crate) use bluetooth::{WIIMOTE_ADDR, WIIMOTE_NAME};
@@ -133,7 +133,15 @@ impl Bluetooth {
         }
 
         let data_ptr = super::vec_data(mmio, vec_ptr, 6);
-        let packet = mmio.phys_slice(data_ptr, w_length as usize).to_vec();
+        let Some(packet) = mmio.phys_slice_checked(data_ptr, w_length as usize) else {
+            tracing::warn!(
+                data_ptr = format!("{data_ptr:#010X}"),
+                w_length,
+                "USB control data unmapped"
+            );
+            return IPC_EINVAL;
+        };
+        let packet = packet.to_vec();
         if packet.len() < 2 {
             return 0;
         }
@@ -150,7 +158,15 @@ impl Bluetooth {
 
         match endpoint {
             EP_BULK_OUT => {
-                let packet = mmio.phys_slice(buf_ptr, w_length as usize).to_vec();
+                let Some(packet) = mmio.phys_slice_checked(buf_ptr, w_length as usize) else {
+                    tracing::warn!(
+                        buf_ptr = format!("{buf_ptr:#010X}"),
+                        w_length,
+                        "USB bulk-out buffer unmapped"
+                    );
+                    return Some(IPC_EINVAL);
+                };
+                let packet = packet.to_vec();
                 tracing::debug!(
                     bytes = format!("{packet:02X?}"),
                     "received Bluetooth ACL frame from guest"
@@ -165,8 +181,15 @@ impl Bluetooth {
                 let packet = self.pending_acl.pop_front()?;
 
                 let delivered = packet.len().min(w_length as usize);
-                mmio.phys_slice_mut(buf_ptr, delivered)
-                    .copy_from_slice(&packet[..delivered]);
+                let Some(dst) = mmio.phys_slice_mut_checked(buf_ptr, delivered) else {
+                    tracing::warn!(
+                        buf_ptr = format!("{buf_ptr:#010X}"),
+                        delivered,
+                        "USB bulk-in buffer unmapped"
+                    );
+                    return Some(IPC_EINVAL);
+                };
+                dst.copy_from_slice(&packet[..delivered]);
 
                 tracing::debug!(
                     len = delivered,
@@ -188,7 +211,15 @@ impl Bluetooth {
         let event = self.next_hci_event()?;
 
         let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
-        mmio.phys_slice_mut(buf_ptr, event.len()).copy_from_slice(&event);
+        let Some(dst) = mmio.phys_slice_mut_checked(buf_ptr, event.len()) else {
+            tracing::warn!(
+                buf_ptr = format!("{buf_ptr:#010X}"),
+                len = event.len(),
+                "USB interrupt buffer unmapped"
+            );
+            return Some(IPC_EINVAL);
+        };
+        dst.copy_from_slice(&event);
 
         tracing::debug!(
             event = format!("{:02X?}", &event),
