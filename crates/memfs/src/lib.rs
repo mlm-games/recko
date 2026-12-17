@@ -182,6 +182,12 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     if !self::parent_is_dir(&nodes, &to) {
         return Err(ErrorKind::NotFound.into());
     }
+    if to.starts_with(&from) || from.starts_with(&to) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    if matches!(nodes.get(&to), Some(Node::Dir)) && nodes.keys().any(|key| key != &to && key.starts_with(&to)) {
+        return Err(ErrorKind::DirectoryNotEmpty.into());
+    }
 
     let moved: Vec<PathBuf> = nodes.keys().filter(|key| key.starts_with(&from)).cloned().collect();
     for key in moved {
@@ -317,9 +323,13 @@ impl Write for File {
         }
 
         let mut data = self.data.lock().unwrap();
-        let start = self.position as usize;
-        let end = start + buf.len();
+        // The position is guest-controlled: never let it wrap or request a
+        // huge zero-fill.
+        let start = usize::try_from(self.position).map_err(|_| ErrorKind::InvalidInput)?;
+        let end = start.checked_add(buf.len()).ok_or(ErrorKind::InvalidInput)?;
         if data.len() < end {
+            let extra = end - data.len();
+            data.try_reserve(extra).map_err(|_| ErrorKind::OutOfMemory)?;
             data.resize(end, 0);
         }
         data[start..end].copy_from_slice(buf);
@@ -348,5 +358,31 @@ impl Seek for File {
 
         self.position = target as u64;
         Ok(self.position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_refuses_to_nest_inside_itself() {
+        create_dir_all("rename_nest/a").unwrap();
+        write("rename_nest/a/f", b"x").unwrap();
+        assert!(rename("rename_nest/a", "rename_nest/a/b").is_err());
+        assert!(metadata("rename_nest/a").is_ok(), "the source stays");
+    }
+
+    #[test]
+    fn a_write_past_the_address_space_errors_instead_of_panicking() {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open("write_overflow")
+            .unwrap();
+        // The farthest seek the API accepts; writing there must fail to
+        // reserve instead of panicking on a capacity overflow.
+        file.seek(SeekFrom::Start(i64::MAX as u64)).unwrap();
+        assert!(file.write(b"x").is_err());
     }
 }
