@@ -57,6 +57,7 @@ impl HostBackedFile {
 
         if let Err(err) = this.file.seek(SeekFrom::Start(offset)) {
             tracing::warn!(path = format!("{}", this.path.display()), %err, "HostBackedFile: reopen seek failed");
+            return None;
         }
 
         Some(this)
@@ -115,14 +116,21 @@ impl IosDevice for HostBackedFile {
         _in_ptr: u32,
         _in_len: u32,
         out_ptr: u32,
-        _out_len: u32,
+        out_len: u32,
     ) -> i32 {
         match cmd {
             IOCTL_GET_FILE_STATS => {
+                // Two words go back; a shorter guest buffer would corrupt
+                // whatever follows it.
+                if out_len < 8 {
+                    return IPC_EINVAL;
+                }
                 let size = self.file.metadata().map(|m| m.len()).unwrap_or(0) as u32;
                 let pos = self.file.stream_position().unwrap_or(0) as u32;
                 ctx.mmio.phys_write_u32(out_ptr, size);
-                ctx.mmio.phys_write_u32(out_ptr + 4, pos);
+                if let Some(second) = out_ptr.checked_add(4) {
+                    ctx.mmio.phys_write_u32(second, pos);
+                }
                 0
             }
             _ => {
@@ -144,6 +152,39 @@ impl IosDevice for HostBackedFile {
 }
 
 pub(super) fn nand_to_host(host_root: &Path, nand_path: &str) -> PathBuf {
-    let trimmed = nand_path.trim_start_matches('/');
-    host_root.join(trimmed)
+    // The guest names the path: resolve it component by component, refuse to
+    // climb above the NAND root, and never let a prefix or absolute segment
+    // replace the root.
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in Path::new(nand_path.trim_start_matches('/')).components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = host_root.to_path_buf();
+    for part in parts {
+        out.push(part);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nand_path_cannot_escape_its_root() {
+        let root = Path::new("/nand");
+        assert_eq!(
+            nand_to_host(root, "/title/00000001/a"),
+            Path::new("/nand/title/00000001/a")
+        );
+        assert_eq!(nand_to_host(root, "/../etc/passwd"), Path::new("/nand/etc/passwd"));
+        assert_eq!(nand_to_host(root, "/a/../b"), Path::new("/nand/b"));
+        assert_eq!(nand_to_host(root, "/a/../../b"), Path::new("/nand/b"));
+    }
 }
