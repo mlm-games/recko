@@ -1,5 +1,6 @@
 use clap::Parser;
 use recko::HostInput;
+use recko::flipper::vi::regs::RefreshRate;
 use recko::gamecube::GameCube;
 use std::time::Instant;
 
@@ -97,7 +98,11 @@ fn run_bench(emulator: &mut GameCube, args: &Args) {
         if args.report_interval > 0 && interval_frame_count >= args.report_interval {
             let interval_elapsed = interval_start.elapsed().as_secs_f64();
             let avg_fps = interval_frame_count as f64 / interval_elapsed;
-            let native_pct = (avg_fps / 60.0) * 100.0;
+            let native_hz = match emulator.vi.dcr.video_format().refresh_rate() {
+                RefreshRate::Hz60 => 60.0,
+                RefreshRate::Hz50 => 50.0,
+            };
+            let native_pct = (avg_fps / native_hz) * 100.0;
             let avg_ms = (interval_elapsed / interval_frame_count as f64) * 1000.0;
             let min_ms = interval_min * 1000.0;
             let max_ms = interval_max * 1000.0;
