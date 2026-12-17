@@ -117,11 +117,17 @@ pub fn audio_dma_block_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>)
     }
 
     let block_bytes: [u8; 32] = {
-        let src = sys
-            .mmio
-            .virt_slice(sys.ai.audio_dma_current_addr, AUDIO_DMA_BLOCK_BYTES as usize);
-        let mut buf = [0u8; 32];
-        buf.copy_from_slice(src);
+        let mut buf = [0u8; AUDIO_DMA_BLOCK_BYTES as usize];
+        let phys = crate::mmio::virt_to_phys(sys.ai.audio_dma_current_addr);
+        match sys.mmio.phys_slice_checked(phys, buf.len()) {
+            Some(src) => buf.copy_from_slice(src),
+            // A guest-set DMA address past its region must not panic the
+            // emulator: push one block of silence instead.
+            None => tracing::warn!(
+                addr = format!("{:08X}", sys.ai.audio_dma_current_addr),
+                "AID DMA block unmapped, pushing silence"
+            ),
+        }
         buf
     };
     let frames: AidBlock = audio::decode_aid_block(&block_bytes);
