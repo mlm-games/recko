@@ -37,6 +37,11 @@ pub fn decode_to_rgba(
     palette: &[u16],
     tlut_format: TlutFormat,
 ) -> Vec<u8> {
+    // GX dimensions are 10-bit; anything past that is a caller bug and the
+    // size math below would overflow before the decoders' own guards.
+    if width > 1024 || height > 1024 {
+        return Vec::new();
+    }
     let w = width as usize;
     let h = height as usize;
 
@@ -63,7 +68,11 @@ pub fn mip_level_count(width: u32, height: u32, filter: super::regs::MinFilter, 
         return 1;
     }
 
-    (u32::from(max_lod).div_ceil(16) + 1).min(width.max(height).ilog2() + 1)
+    let max_levels = width
+        .max(height)
+        .checked_ilog2()
+        .map_or(1, |levels| levels + 1);
+    (u32::from(max_lod).div_ceil(16) + 1).min(max_levels)
 }
 
 pub fn mip_dimensions(width: u32, height: u32, levels: u32) -> impl Iterator<Item = (u32, u32)> {
@@ -831,10 +840,11 @@ pub fn write_strided_copy_to_ram(
 
     let base = dest_addr as usize;
 
+    // Validate every row before writing any: a partly mapped destination
+    // must leave RAM untouched, not half a copy.
     for row in 0..row_count {
-        let src_start = row * row_bytes;
         let dst_start = base + row * dest_stride_bytes;
-        let Some(dst) = ram.slice_mut(dst_start, row_bytes) else {
+        if ram.as_view().slice(dst_start, row_bytes).is_none() {
             tracing::warn!(
                 addr = format!("{dest_addr:#010X}"),
                 row,
@@ -842,7 +852,15 @@ pub fn write_strided_copy_to_ram(
                 "efb writeback row not mapped to MEM1/MEM2, dropping"
             );
             return false;
-        };
+        }
+    }
+
+    for row in 0..row_count {
+        let src_start = row * row_bytes;
+        let dst_start = base + row * dest_stride_bytes;
+        let dst = ram
+            .slice_mut(dst_start, row_bytes)
+            .expect("row validated above");
         dst.copy_from_slice(&bytes[src_start..src_start + row_bytes]);
     }
 
