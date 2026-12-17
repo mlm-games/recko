@@ -22,6 +22,8 @@ pub fn wii(pad: HostInput, kb: HostInput) -> HostInput {
     let HostInput::Wii {
         wiimote_buttons,
         wiimote_shake,
+        nunchuk_attached,
+        sideways,
         nunchuk_buttons,
         nunchuk_stick_x,
         nunchuk_stick_y,
@@ -35,8 +37,8 @@ pub fn wii(pad: HostInput, kb: HostInput) -> HostInput {
 
     let HostInput::Wii {
         gamecube_pad,
-        nunchuk_attached,
-        sideways,
+        nunchuk_attached: _,
+        sideways: _,
         wiimote_buttons: kb_buttons,
         wiimote_shake: kb_shake,
         nunchuk_buttons: kb_nunchuk,

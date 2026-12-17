@@ -42,6 +42,7 @@ impl InputManager {
     }
 
     fn refresh(&mut self, config: &InputConfig) {
+        self.gc_profile = config.gc_profile();
         self.wii_profile = config.wii_profile();
         self.sync_motion_settings();
     }
@@ -101,9 +102,16 @@ impl InputSink for InputManager {
         }
     }
 
-    fn set_rumble(&mut self, _port: usize, on: bool) {
+    fn set_rumble(&mut self, port: usize, on: bool) {
         if let Some(service) = self.service {
-            service.rumble.store(on, Ordering::Relaxed);
+            // One shared pad: per-port bits keep one port's stop from
+            // cancelling another port's rumble.
+            let bit = 1u32 << (port.min(31) as u32);
+            if on {
+                service.rumble.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                service.rumble.fetch_and(!bit, Ordering::Relaxed);
+            }
         }
     }
 }

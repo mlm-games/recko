@@ -5,7 +5,7 @@ use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button as SdlButton, Gamepad};
 use sdl3::joystick::JoystickId;
 use sdl3::sensor::SensorType;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ impl Default for MotionSettings {
 
 pub struct Service {
     pub shared: Arc<Mutex<Option<PortInput>>>,
-    pub rumble: Arc<AtomicBool>,
+    pub rumble: Arc<AtomicU32>,
     pub motion: Arc<Mutex<MotionSettings>>,
     pub device: Arc<Mutex<Option<String>>>,
 }
@@ -40,7 +40,7 @@ static SERVICE: OnceLock<Service> = OnceLock::new();
 pub fn service() -> &'static Service {
     SERVICE.get_or_init(|| {
         let shared = Arc::new(Mutex::new(None));
-        let rumble = Arc::new(AtomicBool::new(false));
+        let rumble = Arc::new(AtomicU32::new(0));
         let motion = Arc::new(Mutex::new(MotionSettings::default()));
         let device = Arc::new(Mutex::new(None));
 
@@ -76,7 +76,7 @@ struct Slot {
 
 fn run(
     shared: Arc<Mutex<Option<PortInput>>>,
-    rumble: Arc<AtomicBool>,
+    rumble: Arc<AtomicU32>,
     motion: Arc<Mutex<MotionSettings>>,
     device: Arc<Mutex<Option<String>>>,
 ) {
@@ -142,7 +142,7 @@ fn run(
         if let Some(slot) = slot.as_mut()
             && slot.caps.rumble
         {
-            let desired = rumble.load(Ordering::Relaxed);
+            let desired = rumble.load(Ordering::Relaxed) != 0;
             let refresh = desired && slot.rumble_refresh.elapsed() >= Duration::from_millis(200);
 
             if desired != slot.rumble_on || refresh {
