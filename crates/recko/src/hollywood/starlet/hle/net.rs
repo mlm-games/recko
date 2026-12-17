@@ -29,10 +29,13 @@ impl IosDevice for Wc24 {
         if out == 0 || len < 32 {
             return IPC_EINVAL;
         }
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out, 32) else {
+            return IPC_EINVAL;
+        };
 
         match cmd {
             IOCTL_SUSPEND_SCHEDULER | IOCTL_TRY_SUSPEND_SCHEDULER | IOCTL_RESUME_SCHEDULER | IOCTL_SET_RTC_COUNTER => {
-                ctx.mmio.phys_slice_mut(out, 32).fill(0);
+                dst.fill(0);
             }
             IOCTL_REQUEST_GENERATED_USER_ID => {
                 let Ok(config) = vfs::read(&self.config) else {
@@ -48,10 +51,10 @@ impl IosDevice for Wc24 {
                     WC24_ID_GENERATED
                 };
 
-                ctx.mmio.phys_slice_mut(out, 32).fill(0);
-                ctx.mmio.phys_write_u32(out, status as u32);
-                ctx.mmio.phys_slice_mut(out + 4, 8).copy_from_slice(&config[8..16]);
-                ctx.mmio.phys_slice_mut(out + 12, 4).copy_from_slice(&config[20..24]);
+                dst.fill(0);
+                dst[0..4].copy_from_slice(&(status as u32).to_be_bytes());
+                dst[4..12].copy_from_slice(&config[8..16]);
+                dst[12..16].copy_from_slice(&config[20..24]);
             }
             _ => return IPC_EINVAL,
         }
