@@ -289,7 +289,10 @@ impl Spr {
             1020 => self.thrm1,
             1021 => self.thrm2,
             1022 => self.thrm3,
-            _ => panic!("unknown SPR {spr_num}"),
+            _ => {
+                tracing::warn!(spr_num, "unknown SPR read");
+                0
+            }
         }
     }
 
@@ -388,7 +391,7 @@ impl Spr {
             1020 => self.thrm1 = value,
             1021 => self.thrm2 = value,
             1022 => self.thrm3 = value,
-            _ => panic!("unknown SPR {spr_num}"),
+            _ => tracing::warn!(spr_num, value, "unknown SPR write"),
         }
     }
 }

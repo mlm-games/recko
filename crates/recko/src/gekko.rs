@@ -116,37 +116,37 @@ impl Gekko {
     #[inline(always)]
     pub fn read_gpr(&self, index: u8) -> u32 {
         debug_assert!(index < 32);
-        unsafe { *self.gprs.get_unchecked(index as usize) }
+        unsafe { *self.gprs.get_unchecked((index & 31) as usize) }
     }
 
     #[inline(always)]
     pub fn write_gpr(&mut self, index: u8, value: u32) {
         debug_assert!(index < 32);
-        unsafe { *self.gprs.get_unchecked_mut(index as usize) = value }
+        unsafe { *self.gprs.get_unchecked_mut((index & 31) as usize) = value }
     }
 
     #[inline(always)]
     pub fn read_fpr(&self, index: u8) -> f64 {
         debug_assert!(index < 32);
-        unsafe { self.fprs.0.get_unchecked(index as usize)[0] }
+        unsafe { self.fprs.0.get_unchecked((index & 31) as usize)[0] }
     }
 
     #[inline(always)]
     pub fn write_fpr(&mut self, index: u8, value: f64) {
         debug_assert!(index < 32);
-        unsafe { self.fprs.0.get_unchecked_mut(index as usize)[0] = value }
+        unsafe { self.fprs.0.get_unchecked_mut((index & 31) as usize)[0] = value }
     }
 
     #[inline(always)]
     pub fn read_ps1(&self, index: u8) -> f64 {
         debug_assert!(index < 32);
-        unsafe { self.fprs.0.get_unchecked(index as usize)[1] }
+        unsafe { self.fprs.0.get_unchecked((index & 31) as usize)[1] }
     }
 
     #[inline(always)]
     pub fn write_ps1(&mut self, index: u8, value: f64) {
         debug_assert!(index < 32);
-        unsafe { self.fprs.0.get_unchecked_mut(index as usize)[1] = value }
+        unsafe { self.fprs.0.get_unchecked_mut((index & 31) as usize)[1] = value }
     }
 
     pub fn fpr_array(&self) -> [f64; 32] {
