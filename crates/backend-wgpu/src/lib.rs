@@ -1302,7 +1302,7 @@ impl GxRenderer {
 
         self.upload_belt.recall();
 
-        Some(submission_index)
+        Some(submission_index).flatten()
     }
 
     /// Reallocate the staging buffer to fit `needed` bytes. Safe to call only
