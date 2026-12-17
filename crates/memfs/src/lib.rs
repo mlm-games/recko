@@ -17,18 +17,29 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
-fn normalize(path: &Path) -> PathBuf {
+/// Lexically resolve `path` against the live tree: `..` may only pop an
+/// existing directory, never a file or a component that was never created.
+fn resolve(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> io::Result<PathBuf> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::ParentDir => {
-                out.pop();
+                if out.as_os_str().is_empty() {
+                    continue;
+                }
+                match nodes.get(&out) {
+                    Some(Node::Dir) => {
+                        out.pop();
+                    }
+                    Some(Node::File(_)) => return Err(ErrorKind::NotADirectory.into()),
+                    None => return Err(ErrorKind::NotFound.into()),
+                }
             }
             Component::Normal(part) => out.push(part),
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 fn parent_is_dir(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> bool {
@@ -56,12 +67,13 @@ impl Metadata {
 }
 
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
-    let path = self::normalize(path.as_ref());
+    let nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
     if path.as_os_str().is_empty() {
         return Ok(Metadata { dir: true, len: 0 });
     }
 
-    match NODES.lock().unwrap().get(&path) {
+    match nodes.get(&path) {
         Some(Node::Dir) => Ok(Metadata { dir: true, len: 0 }),
         Some(Node::File(data)) => Ok(Metadata {
             dir: false,
@@ -72,13 +84,17 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    self::metadata(path.as_ref())?;
-    Ok(self::normalize(path.as_ref()))
+    let nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
+    if !path.as_os_str().is_empty() && !nodes.contains_key(&path) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(path)
 }
 
 pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
 
     if nodes.contains_key(&path) {
         return Err(ErrorKind::AlreadyExists.into());
@@ -93,8 +109,8 @@ pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
 }
 
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
 
     let mut ancestors: Vec<&Path> = path.ancestors().filter(|a| !a.as_os_str().is_empty()).collect();
     ancestors.reverse();
@@ -114,7 +130,9 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 }
 
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    match NODES.lock().unwrap().get(&self::normalize(path.as_ref())) {
+    let nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
+    match nodes.get(&path) {
         Some(Node::File(data)) => Ok(data.lock().unwrap().clone()),
         Some(Node::Dir) => Err(ErrorKind::IsADirectory.into()),
         None => Err(ErrorKind::NotFound.into()),
@@ -122,8 +140,8 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 }
 
 pub fn write(path: impl AsRef<Path>, contents: impl Into<Vec<u8>>) -> io::Result<()> {
-    let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
 
     match nodes.get(&path) {
         Some(Node::File(data)) => *data.lock().unwrap() = contents.into(),
@@ -139,8 +157,8 @@ pub fn write(path: impl AsRef<Path>, contents: impl Into<Vec<u8>>) -> io::Result
 }
 
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
 
     match nodes.get(&path) {
         Some(Node::File(_)) => {
@@ -154,8 +172,8 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
 }
 
 pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
 
     match nodes.get(&path) {
         Some(Node::Dir) if nodes.keys().any(|key| key != &path && key.starts_with(&path)) => {
@@ -172,9 +190,9 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
 }
 
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    let from = self::normalize(from.as_ref());
-    let to = self::normalize(to.as_ref());
     let mut nodes = NODES.lock().unwrap();
+    let from = self::resolve(&nodes, from.as_ref())?;
+    let to = self::resolve(&nodes, to.as_ref())?;
 
     if !nodes.contains_key(&from) {
         return Err(ErrorKind::NotFound.into());
@@ -214,14 +232,18 @@ impl DirEntry {
 }
 
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<std::vec::IntoIter<io::Result<DirEntry>>> {
-    let path = self::normalize(path.as_ref());
-    if !self::metadata(&path)?.is_dir() {
-        return Err(ErrorKind::NotADirectory.into());
+    let nodes = NODES.lock().unwrap();
+    let path = self::resolve(&nodes, path.as_ref())?;
+    let is_dir = path.as_os_str().is_empty() || matches!(nodes.get(&path), Some(Node::Dir));
+    if !is_dir {
+        return Err(match nodes.get(&path) {
+            Some(_) => ErrorKind::NotADirectory,
+            None => ErrorKind::NotFound,
+        }
+        .into());
     }
 
-    let entries: Vec<io::Result<DirEntry>> = NODES
-        .lock()
-        .unwrap()
+    let entries: Vec<io::Result<DirEntry>> = nodes
         .keys()
         .filter(|key| key.parent() == Some(path.as_path()))
         .map(|key| Ok(DirEntry { path: key.clone() }))
@@ -258,8 +280,8 @@ impl OpenOptions {
     }
 
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = self::normalize(path.as_ref());
         let mut nodes = NODES.lock().unwrap();
+        let path = self::resolve(&nodes, path.as_ref())?;
 
         let data = match nodes.get(&path) {
             Some(_) if self.create_new => return Err(ErrorKind::AlreadyExists.into()),
@@ -371,6 +393,26 @@ mod tests {
         write("rename_nest/a/f", b"x").unwrap();
         assert!(rename("rename_nest/a", "rename_nest/a/b").is_err());
         assert!(metadata("rename_nest/a").is_ok(), "the source stays");
+    }
+
+    #[test]
+    fn dotdot_through_a_file_is_not_a_directory() {
+        write("resolve_file", b"x").unwrap();
+        let err = metadata("resolve_file/../other").err().expect("must fail");
+        assert_eq!(err.kind(), ErrorKind::NotADirectory);
+    }
+
+    #[test]
+    fn dotdot_through_a_missing_dir_is_not_found() {
+        let err = metadata("resolve_missing/..").err().expect("must fail");
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn dotdot_after_a_real_dir_still_resolves() {
+        create_dir_all("resolve_ok/a").unwrap();
+        write("resolve_ok/b", b"y").unwrap();
+        assert_eq!(read("resolve_ok/a/../b").unwrap(), b"y");
     }
 
     #[test]
