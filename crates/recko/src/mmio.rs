@@ -649,6 +649,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         &mut slice[offset..offset + len]
     }
 
+    /// [`Mmio::phys_slice_mut`] that answers `None` when the window runs past
+    /// its region instead of panicking.
+    #[inline(always)]
+    pub fn phys_slice_mut_checked(&mut self, addr: u32, len: usize) -> Option<&mut [u8]> {
+        let (slice, offset) = self.resolve_mut(addr);
+        slice.get_mut(offset..offset.checked_add(len)?)
+    }
+
     #[inline(always)]
     fn code_refcount_index(phys: u32) -> Option<usize> {
         match phys {

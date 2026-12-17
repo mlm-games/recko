@@ -351,22 +351,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     }
 
     fn store_uncached_masked(&mut self, phys: u32, value: u32, size: u32) {
-        const WORD_BYTES: u32 = size_of::<u32>() as u32;
-        const BUS_BYTES: u32 = size_of::<u64>() as u32;
-
-        let base = phys & !(BUS_BYTES - 1);
-        let end = (phys + size + BUS_BYTES - 1) & !(BUS_BYTES - 1);
-        let word = value.rotate_right((phys % WORD_BYTES + size) * u8::BITS);
-
-        self.pi.assert_interrupt(InterruptFlag::Error);
-        for address in (base..end).step_by(BUS_BYTES as usize) {
-            self.sync_deferred_efb_writeback(address, BUS_BYTES as usize);
-            self.mmio.phys_write_u32(address, word);
-            self.mmio.phys_write_u32(address + WORD_BYTES, word);
+        // A masked store only changes the selected bytes: writing the rotated
+        // word over whole words clobbered every neighbour.
+        let bytes = value.to_be_bytes();
+        let selected = &bytes[bytes.len() - size as usize..];
+        for (i, byte) in selected.iter().enumerate() {
+            let at = phys.wrapping_add(i as u32);
+            self.sync_deferred_efb_writeback(at, 1);
+            self.mmio.phys_write_u8(at, *byte);
         }
 
         #[cfg(feature = "jit")]
-        self.mmio.queue_icbi_for_range(base, end - base);
+        self.mmio.queue_icbi_for_range(phys, size);
     }
 
     #[inline(always)]
@@ -432,7 +428,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[cfg(feature = "jit")]
     pub(crate) fn icbi_line(&mut self, ea: u32) {
-        let phys = crate::mmio::virt_to_phys(ea);
+        let phys = self.translate_addr(ea);
         self.mmio
             .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
     }
@@ -444,11 +440,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        if self.mmio.is_code_chunk(phys) {
-            return;
-        }
+        // Zeroing is a write: settle pending EFB copies, mark the pages (the
+        // texture caches key on the generation) and invalidate JIT code.
+        self.sync_deferred_efb_writeback(phys, 32);
+        self.mmio.mark_memory_dirty_range(phys, 32);
+        #[cfg(feature = "jit")]
+        self.mmio.queue_icbi_for_range(phys, 32);
 
-        self.mmio.phys_slice_mut(phys, 32).fill(0);
+        if let Some(line) = self.mmio.phys_slice_mut_checked(phys, 32) {
+            line.fill(0);
+        }
     }
 
     // Slow path for MMIO
