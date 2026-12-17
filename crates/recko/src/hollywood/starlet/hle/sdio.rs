@@ -35,11 +35,20 @@ impl IosDevice for SdCard {
                     .with_sd_card_write_unprotected(false)
                     .with_sd_card_initialized(false)
                     .with_sd_card_is_sdhc(false);
-                ctx.mmio.phys_write_u32(out_ptr, status.raw());
+                if out_len < 4 {
+                    return IPC_EINVAL;
+                }
+                let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, 4) else {
+                    return IPC_EINVAL;
+                };
+                dst.copy_from_slice(&status.raw().to_be_bytes());
                 0
             }
             IOCTL_SEND_CMD => {
-                ctx.mmio.phys_slice_mut(out_ptr, out_len as usize).fill(0);
+                let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, out_len as usize) else {
+                    return IPC_EINVAL;
+                };
+                dst.fill(0);
                 0
             }
             _ => {
