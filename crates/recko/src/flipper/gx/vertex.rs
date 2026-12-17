@@ -695,7 +695,10 @@ impl GraphicsProcessor {
         // Read per-vertex position/normal matrix index, or use register default
         let pos_mtx_idx = if vf.has_pnmtxidx {
             let mut buf = [0u8; 1];
-            cur.read_exact(&mut buf).unwrap();
+            // A truncated FIFO must not panic the emulator.
+            if cur.read_exact(&mut buf).is_err() {
+                return DrawVertex::default();
+            }
             buf[0] & 0x3F
         } else {
             vf.default_pos_mtx_idx
@@ -706,7 +709,9 @@ impl GraphicsProcessor {
         for i in 0..8 {
             if vf.has_tex_mtx_idx[i] {
                 let mut buf = [0u8; 1];
-                cur.read_exact(&mut buf).unwrap();
+                if cur.read_exact(&mut buf).is_err() {
+                    return DrawVertex::default();
+                }
                 tex_mtx_idx[i] = buf[0];
             }
         }
@@ -1053,12 +1058,16 @@ fn read_index(cur: &mut Cursor<&[u8]>, attr: AttributeType) -> usize {
     match attr {
         AttributeType::Index8 => {
             let mut buf = [0u8; 1];
-            cur.read_exact(&mut buf).unwrap();
+            if cur.read_exact(&mut buf).is_err() {
+                return 0;
+            }
             buf[0] as usize
         }
         AttributeType::Index16 => {
             let mut buf = [0u8; 2];
-            cur.read_exact(&mut buf).unwrap();
+            if cur.read_exact(&mut buf).is_err() {
+                return 0;
+            }
             u16::from_be_bytes(buf) as usize
         }
         _ => 0,
