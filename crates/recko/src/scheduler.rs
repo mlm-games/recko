@@ -336,17 +336,26 @@ pub const fn dsp_batch_interval(system: SystemId) -> u64 {
 
 pub fn dsp_batch_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     sys.execute_dsp_batch();
+    if self::dsp_batch_reschedule(sys) {
+        sys.scheduler
+            .schedule_in(self::dsp_batch_interval(SYSTEM), Handler::DspBatch);
+    }
+}
+
+/// Post-batch DSP bookkeeping shared with tracing front-ends: returns whether
+/// the batch should be rescheduled. Suspends the scheduler while the DSP is
+/// parked in its idle wait, and stops entirely on halt/reset.
+pub fn dsp_batch_reschedule<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) -> bool {
     if sys.dsp.csr.halt() || sys.dsp.csr.reset() {
-        return;
+        return false;
     }
 
     if sys.dsp.parked_in_idle_wait() {
         sys.dsp.scheduler_suspended = true;
         #[cfg(feature = "jit-stats")]
         crate::flipper::dsp::DSP_SUSPEND_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return;
+        return false;
     }
 
-    sys.scheduler
-        .schedule_in(self::dsp_batch_interval(SYSTEM), Handler::DspBatch);
+    true
 }

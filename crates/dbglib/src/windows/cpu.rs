@@ -102,7 +102,10 @@ pub fn show_cpu<const SYSTEM: SystemId>(
                             .striped(true)
                             .show(ui, |ui| {
                                 let mut addr = start;
-                                while addr <= end {
+                                // The wrapped increment must not loop past the
+                                // end when the range sits at the top of the
+                                // address space.
+                                while addr >= start && addr <= end {
                                     // Show function label if this address is a function entry
                                     if let Some(sym) = symbols.and_then(|s| s.lookup_exact(addr))
                                         && sym.kind == image::symbols::SymbolKind::Func

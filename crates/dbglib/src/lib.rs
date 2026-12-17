@@ -162,9 +162,12 @@ impl Debugger {
                     }
                 }
                 recko::flipper::dsp::refresh_interrupts(emulator);
-                emulator
-                    .scheduler
-                    .schedule_in(cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE, Handler::DspBatch);
+                if recko::scheduler::dsp_batch_reschedule(emulator) {
+                    emulator.scheduler.schedule_in(
+                        cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE,
+                        Handler::DspBatch,
+                    );
+                }
             } else {
                 handler.resolve::<SYSTEM>()(emulator);
             }
@@ -187,9 +190,12 @@ impl Debugger {
                         }
                     }
                     recko::flipper::dsp::refresh_interrupts(emulator);
-                    emulator
-                        .scheduler
-                        .schedule_in(cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE, Handler::DspBatch);
+                    if recko::scheduler::dsp_batch_reschedule(emulator) {
+                        emulator.scheduler.schedule_in(
+                            cpu_cycles_per_dsp_tick(SYSTEM) * DSP_BATCH_SIZE,
+                            Handler::DspBatch,
+                        );
+                    }
                 } else {
                     handler.resolve::<SYSTEM>()(emulator);
                 }

@@ -78,7 +78,7 @@ fn highlight_lua(ui: &Ui, text: &dyn TextBuffer, wrap_width: f32) -> Arc<egui::G
             let start = i;
             i += 1;
             while i < len && bytes[i] != quote {
-                if bytes[i] == b'\\' {
+                if bytes[i] == b'\\' && i + 1 < len {
                     i += 1;
                 }
                 i += 1;
