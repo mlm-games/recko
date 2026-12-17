@@ -82,9 +82,15 @@ impl IosDevice for SysConf {
             return 0;
         }
 
-        ctx.mmio
-            .phys_slice_mut(out_ptr, n)
-            .copy_from_slice(&self.blob[start..start + n]);
+        let Some(out) = ctx.mmio.phys_slice_mut_checked(out_ptr, n) else {
+            tracing::warn!(
+                out_ptr = format!("{out_ptr:#010X}"),
+                n,
+                "SYSCONF read target unmapped"
+            );
+            return IPC_EINVAL;
+        };
+        out.copy_from_slice(&self.blob[start..start + n]);
         self.pos += n as u64;
 
         n as i32
