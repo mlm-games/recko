@@ -229,8 +229,17 @@ pub fn unpack(system: SystemId, data: &[u8]) -> Result<Vec<u8>, StateError> {
     }
 
     let uncompressed_len = u64::from_le_bytes(data[9..17].try_into().unwrap());
-    if uncompressed_len > (1u64 << 32) {
+    // A whole-system state is far below this: never let a corrupt header
+    // dictate a multi-gigabyte allocation before the stream is validated.
+    const MAX_STATE_BYTES: u64 = 1 << 29;
+    if uncompressed_len > MAX_STATE_BYTES {
         return Err(StateError::Corrupt("implausible payload size"));
+    }
+
+    let frame_len = zstd::zstd_safe::get_frame_content_size(&data[HEADER_LEN..])
+        .map_err(|_| StateError::Corrupt("bad zstd frame"))?;
+    if frame_len.is_some_and(|len| len != uncompressed_len) {
+        return Err(StateError::Corrupt("payload size mismatch"));
     }
 
     let uncompressed_len =

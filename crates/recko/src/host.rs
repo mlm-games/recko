@@ -33,6 +33,9 @@ impl TextureKey {
 #[derive(Debug, Clone, Copy)]
 pub struct CopyFilter {
     pub rows: [u32; 3],
+    /// The seven individual taps: two different filters can share the same
+    /// row sums.
+    pub weights: [u32; 7],
     pub clamp_top: bool,
     pub clamp_bottom: bool,
 }
@@ -40,6 +43,7 @@ pub struct CopyFilter {
 impl CopyFilter {
     pub const IDENTITY: Self = Self {
         rows: [0, 64, 0],
+        weights: [0, 0, 0, 64, 0, 0, 0],
         clamp_top: false,
         clamp_bottom: false,
     };
@@ -51,13 +55,22 @@ impl CopyFilter {
                 first.weight2() + first.weight3() + second.weight4(),
                 second.weight5() + second.weight6(),
             ],
+            weights: [
+                first.weight0(),
+                first.weight1(),
+                first.weight2(),
+                first.weight3(),
+                second.weight4(),
+                second.weight5(),
+                second.weight6(),
+            ],
             clamp_top: command.clamp_top(),
             clamp_bottom: command.clamp_bottom(),
         }
     }
 
     pub fn is_identity(self) -> bool {
-        self.rows == Self::IDENTITY.rows
+        self.weights == Self::IDENTITY.weights
     }
 }
 
