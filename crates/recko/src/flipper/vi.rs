@@ -278,7 +278,8 @@ impl VideoInterface {
 
     pub fn xfb_addr(&self) -> u32 {
         if self.dcr.interlaced() && self.in_even_field() {
-            if self.tfbl.page_offset() {
+            // Each field's base carries its own page bit.
+            if self.bfbl.page_offset() {
                 self.bfbl.xfb_addr() << 5
             } else {
                 self.bfbl.xfb_addr()
