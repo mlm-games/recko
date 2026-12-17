@@ -513,7 +513,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn phys_read_u16(&self, addr: u32) -> u16 {
         let (slice, offset) = self.resolve(addr);
-        let value = unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) };
+        // The base is in range, but the access may straddle the end of its
+        // region: resolve byte-wise instead of reading out of bounds.
+        let value = if offset + 2 <= slice.len() {
+            unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) }
+        } else {
+            u16::from_be_bytes([self.phys_read_u8(addr), self.phys_read_u8(addr.wrapping_add(1))])
+        };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:04X}", value),
@@ -525,7 +531,16 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn phys_read_u32(&self, addr: u32) -> u32 {
         let (slice, offset) = self.resolve(addr);
-        let value = unsafe { read_be_u32_unchecked(slice.as_ptr().add(offset)) };
+        let value = if offset + 4 <= slice.len() {
+            unsafe { read_be_u32_unchecked(slice.as_ptr().add(offset)) }
+        } else {
+            u32::from_be_bytes([
+                self.phys_read_u8(addr),
+                self.phys_read_u8(addr.wrapping_add(1)),
+                self.phys_read_u8(addr.wrapping_add(2)),
+                self.phys_read_u8(addr.wrapping_add(3)),
+            ])
+        };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:08X}", value),
@@ -564,7 +579,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             value = format!("{:04X}", value),
             "write_u16"
         );
-        unsafe { write_be_u16_unchecked(slice.as_mut_ptr().add(offset), value) };
+        if offset + 2 <= slice.len() {
+            unsafe { write_be_u16_unchecked(slice.as_mut_ptr().add(offset), value) };
+        } else {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                self.phys_write_u8(addr.wrapping_add(i as u32), byte);
+            }
+        }
     }
 
     #[inline(always)]
@@ -575,7 +596,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             value = format!("{:08X}", value),
             "write_u32"
         );
-        unsafe { write_be_u32_unchecked(slice.as_mut_ptr().add(offset), value) };
+        if offset + 4 <= slice.len() {
+            unsafe { write_be_u32_unchecked(slice.as_mut_ptr().add(offset), value) };
+        } else {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                self.phys_write_u8(addr.wrapping_add(i as u32), byte);
+            }
+        }
     }
 
     #[inline(always)]
