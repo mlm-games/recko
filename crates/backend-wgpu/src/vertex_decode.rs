@@ -760,6 +760,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vertex_shader_reads_array_addresses_from_uniforms() {
+        let key = VertexDecodeKey {
+            stride: 12,
+            pos: Attribute {
+                offset: 0,
+                count: 3,
+                format: ScalarFormat::F32,
+                shift: 0,
+                source: AttributeSource::Index8,
+                array_base: 0x1234,
+                array_stride: 12,
+                ..Default::default()
+            },
+            num_texgens: 0,
+            ..Default::default()
+        };
+        let decode = decode_vs(&key);
+        assert!(decode.helpers.contains("draw.raw_array_base[0u][0u]"));
+        assert!(decode.helpers.contains("draw.raw_array_stride[0u][0u]"));
+        assert!(!decode.helpers.contains("4660u"));
+        assert!(!decode.helpers.contains("12u * "));
+    }
+
+    #[test]
     fn ram_window_covers_nbt_slices() {
         let key = VertexDecodeKey {
             stride: 34,
