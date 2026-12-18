@@ -1,4 +1,4 @@
-use jit_gir::{Condition, FunctionBuilder, Type, Value};
+use jit_gir::{Condition, FunctionBuilder, Opcode, Type, Value};
 
 use crate::flipper::dsp::core::reg;
 use crate::flipper::dsp::instruction::{Instruction, opcode};
@@ -12,7 +12,6 @@ const INTERFACE_BASE: u64 = 0xFF00;
 const MEMORY_INDEX_MASK: u64 = 0x0FFF;
 const IMEM_INVALID_BITS: u64 = 0x7000;
 const BANK_SHIFT: u64 = 10;
-const INDEX_SIGN: u64 = 0x8000;
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -163,34 +162,21 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let index = builder.get_state(self.registers.index[register]);
         let one = builder.iconst(Type::I32, 1);
         let word = builder.iconst(Type::I32, WORD_MASK);
-        let all = builder.iconst(Type::I32, u32::MAX as u64);
+        let zero = builder.iconst(Type::I32, 0);
 
-        let span = builder.bor(wrap, one);
-        let leading = builder.clz(span);
-        let mask = builder.lshr(all, leading);
-
-        let complement = builder.bxor(index, word);
-        let low_address = builder.band(address, mask);
-        let low_complement = builder.band(complement, mask);
-        let sum = builder.iadd(low_address, low_complement);
-        let sum = builder.iadd(sum, one);
-        let carry = builder.icmp(Condition::Ugt, sum, mask);
-
+        // ar -= ix, wrapped into the WR+1 window. The one's-complement
+        // shortcut is only exact when WR+1 is a power of two, so compute
+        // the signed remainder and adjust it into the euclidean range.
+        let index = builder.sign_extend_inreg(index, 16);
         let difference = builder.isub(address, index);
         let modulus = builder.iadd(wrap, one);
-        let lowered = builder.isub(difference, modulus);
-        let raised = builder.iadd(difference, modulus);
+        let quotient = builder.binary(Opcode::Sdiv, difference, modulus);
+        let product = builder.imul(quotient, modulus);
+        let remainder = builder.isub(difference, product);
+        let negative = builder.icmp(Condition::Slt, remainder, zero);
+        let adjusted = builder.iadd(remainder, modulus);
+        let result = builder.select(negative, adjusted, remainder);
 
-        let low_difference = builder.band(difference, mask);
-        let unwrapped = builder.bxor(wrap, mask);
-        let below = builder.icmp(Condition::Ult, low_difference, unwrapped);
-        let borrowed = builder.not(carry);
-        let borrowed = builder.bor(borrowed, below);
-        let subtracting = builder.select(borrowed, raised, difference);
-        let adding = builder.select(carry, lowered, difference);
-
-        let negative = builder.test_bits(index, INDEX_SIGN);
-        let result = builder.select(negative, adding, subtracting);
         builder.band(result, word)
     }
 
