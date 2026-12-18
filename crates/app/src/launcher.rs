@@ -8,6 +8,7 @@ use futures::{FutureExt, StreamExt};
 use repose_core::{
     AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, ScrollAxisBinding, UnitExt, View,
 };
+use repose_material::material3::{ButtonConfig, TextButton};
 use repose_ui::{Box, Column, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
@@ -756,9 +757,13 @@ impl Launcher {
                         bottom: 4.dp(),
                     })
                     .background(palette.bg_2)
-                    .border(1.dp(), palette.border_2, 6.dp())
-                    .on_pointer_up(move |_| back.borrow_mut().push(Action::ClosePlayer)))
-                .child(Text("Back".to_owned()).size(12.sp()).color(palette.text)),
+                    .border(1.dp(), palette.border_2, 6.dp()))
+                .child(TextButton(
+                    Modifier::new(),
+                    move || back.borrow_mut().push(Action::ClosePlayer),
+                    ButtonConfig::default(),
+                    || Text("Back".to_owned()).size(12.sp()),
+                )),
             );
             return ZStack(Modifier::new().fill_max_size()).child(layers);
         }
@@ -889,17 +894,12 @@ fn about_view(palette: &Palette, actions: &Actions) -> View {
     };
 
     let close_actions = actions.clone();
-    let close = Box(Modifier::new()
-        .padding_values(PaddingValues {
-            left: 14.dp(),
-            right: 14.dp(),
-            top: 6.dp(),
-            bottom: 6.dp(),
-        })
-        .background(palette.surface)
-        .border(1.dp(), palette.border_2, 6.dp())
-        .on_pointer_up(move |_| close_actions.borrow_mut().push(Action::ToggleAbout)))
-    .child(label("Close", 13.0, palette.text));
+    let close = TextButton(
+        Modifier::new(),
+        move || close_actions.borrow_mut().push(Action::ToggleAbout),
+        ButtonConfig::default(),
+        || Text("Close".to_owned()).size(13.sp()),
+    );
 
     Column(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(vec![
         label("Recko", 28.0, palette.text),
@@ -916,18 +916,12 @@ fn about_view(palette: &Palette, actions: &Actions) -> View {
 fn pause_menu(palette: &Palette, actions: &Actions) -> View {
     let entry = |label: &str, action: Action| {
         let actions = actions.clone();
-        Box(Modifier::new()
-            .fill_max_width()
-            .padding_values(PaddingValues {
-                left: 14.dp(),
-                right: 14.dp(),
-                top: 8.dp(),
-                bottom: 8.dp(),
-            })
-            .background(palette.surface)
-            .clip_rounded(6.dp())
-            .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
-        .child(Text(label.to_owned()).size(13.sp()).color(palette.text))
+        TextButton(
+            Modifier::new().fill_max_width(),
+            move || actions.borrow_mut().push(action.clone()),
+            ButtonConfig::default(),
+            move || Text(label.to_owned()).size(13.sp()),
+        )
     };
 
     Box(Modifier::new()
