@@ -59,8 +59,26 @@ fn main() -> anyhow::Result<()> {
         enable_inspector: false,
     };
 
-    let root = move |_sched: &mut Scheduler, _ctx: &RenderContext| -> View {
-        Column(Modifier::new().padding(16.dp())).child(Text("Recko".to_string()))
+    let launcher = std::rc::Rc::new(std::cell::RefCell::new(launcher::Launcher::default()));
+    let actions: launcher::Actions = Default::default();
+    let root = {
+        let launcher = launcher.clone();
+        let actions = actions.clone();
+        move |_sched: &mut Scheduler, ctx: &RenderContext| -> View {
+            let view = {
+                let mut launcher = launcher.borrow_mut();
+                launcher.sync_query();
+                launcher.view(ctx, &actions)
+            };
+            for action in actions.borrow_mut().drain(..) {
+                match action {
+                    launcher::Action::GameClicked(index) => {
+                        launcher.borrow_mut().selected = index;
+                    }
+                }
+            }
+            view
+        }
     };
 
     repose_platform::run_desktop_app_with_config(root, config)?;
