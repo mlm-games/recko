@@ -121,7 +121,7 @@ pub fn radial(v: (f32, f32), deadzone: f32) -> (f32, f32) {
 }
 
 pub fn stick_byte(v: f32) -> u8 {
-    (v * 127.0 + 128.0).clamp(0.0, 255.0) as u8
+    (v * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8
 }
 
 pub fn trigger_byte(v: f32) -> u8 {
