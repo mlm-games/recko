@@ -315,7 +315,9 @@ impl DiskInterface {
         out_ptr: u32,
         out_len: u32,
     ) -> i32 {
-        let input = ctx.mmio.phys_read_struct::<DvdLowUnencryptedRead>(in_ptr);
+        let Some(input) = ctx.mmio.phys_read_struct_checked::<DvdLowUnencryptedRead>(in_ptr) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         let length = input.length.get();
         let pos_bytes = input.position_bytes();
         let end_bytes = pos_bytes + length as u64;
@@ -398,7 +400,9 @@ impl DiskInterface {
         _out_ptr: u32,
         _out_len: u32,
     ) -> i32 {
-        let input = ctx.mmio.phys_read_struct::<DvdLowReportKey>(in_ptr);
+        let Some(input) = ctx.mmio.phys_read_struct_checked::<DvdLowReportKey>(in_ptr) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         let param1 = input.param1;
         let param2 = input.param2.get();
 
@@ -437,7 +441,9 @@ impl DiskInterface {
         out_ptr: u32,
         out_len: u32,
     ) -> i32 {
-        let input = ctx.mmio.phys_read_struct::<DvdLowRead>(in_ptr);
+        let Some(input) = ctx.mmio.phys_read_struct_checked::<DvdLowRead>(in_ptr) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         let size = input.size.get();
         let pos_bytes = input.position_bytes();
 
@@ -539,7 +545,9 @@ impl DiskInterface {
         out_ptr: u32,
         out_len: u32,
     ) -> i32 {
-        let input = ctx.mmio.phys_read_struct::<DvdLowStopMotor>(in_ptr);
+        let Some(input) = ctx.mmio.phys_read_struct_checked::<DvdLowStopMotor>(in_ptr) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         tracing::debug!(eject = input.eject, kill = input.kill, "DVDLowStopMotor");
 
         if out_len >= 4 {

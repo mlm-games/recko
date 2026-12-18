@@ -857,6 +857,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         T::read_from_bytes(bytes).expect("phys_read_struct: layout error")
     }
 
+    /// [`Mmio::phys_read_struct`] that answers `None` when the struct is not
+    /// fully mapped instead of panicking.
+    #[inline(always)]
+    pub fn phys_read_struct_checked<T>(&self, addr: u32) -> Option<T>
+    where
+        T: zerocopy::FromBytes + zerocopy::KnownLayout + zerocopy::Immutable,
+    {
+        let bytes = self.phys_slice_checked(addr, core::mem::size_of::<T>())?;
+        T::read_from_bytes(bytes).ok()
+    }
+
     /// Return a slice of virtual memory starting at `addr` with length `len`
     /// This is just a thin wrapper around `phys_slice` that applies virtual-to-physical translation
     #[inline(always)]
