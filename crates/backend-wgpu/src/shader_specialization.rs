@@ -532,7 +532,7 @@ mod tests {
             has_lighting_c1: false,
             alpha_test_enabled: false,
             active_texcoords: 2,
-            raw_vertex: Some(sample_raw_key()),
+            raw_vertex: Some(sample_raw_key().shader_key()),
         };
         let source = compile_variant(key);
         assert!(source.contains("@vertex"));

@@ -67,7 +67,11 @@ struct DrawUniforms {
     raw_src_offset: u32,
     raw_ram_offset: u32,
     raw_xf_offset: u32,
-    _raw_pad: u32,
+    raw_ram_base: u32,
+    // Indexed vertex array addresses, four slots per vector:
+    // 0 position, 1 normal, 2 color0, 3 color1, 4-11 texcoords.
+    raw_array_base: array<vec4<u32>, 3>,
+    raw_array_stride: array<vec4<u32>, 3>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

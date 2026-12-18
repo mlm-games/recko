@@ -79,7 +79,14 @@ fn scalar_expr(buf: &str, offset: &str, le: bool, format: ScalarFormat, recip: f
 }
 
 /// Resolves an attribute to `(byte offset expression, buffer expression)`.
-fn address_expr(vidx: &str, stride: u32, attr: &Attribute, ram_base: u32) -> (String, &'static str) {
+fn address_expr(
+    vidx: &str,
+    stride: u32,
+    attr: &Attribute,
+    ram_base: u32,
+    slot: usize,
+    uniform_arrays: bool,
+) -> (String, &'static str) {
     let vbase = format!("{vidx} * {stride}u + {}u", attr.offset);
     if !attr.source.is_indexed() {
         return (vbase, "src");
@@ -89,6 +96,16 @@ fn address_expr(vidx: &str, stride: u32, attr: &Attribute, ram_base: u32) -> (St
         AttributeSource::Index16 => format!("u16_at_src({vbase}, false)"),
         AttributeSource::Direct => unreachable!(),
     };
+    if uniform_arrays {
+        let row = slot / 4;
+        let col = slot % 4;
+        return (
+            format!(
+                "(draw.raw_array_base[{row}u][{col}u] + {index} * draw.raw_array_stride[{row}u][{col}u]) - draw.raw_ram_base"
+            ),
+            "ram",
+        );
+    }
     (
         format!(
             "({}u + {index} * {}u) - {}u",
@@ -98,7 +115,14 @@ fn address_expr(vidx: &str, stride: u32, attr: &Attribute, ram_base: u32) -> (St
     )
 }
 
-fn color_address_expr(vidx: &str, stride: u32, attr: &ColorAttribute, ram_base: u32) -> (String, &'static str) {
+fn color_address_expr(
+    vidx: &str,
+    stride: u32,
+    attr: &ColorAttribute,
+    ram_base: u32,
+    slot: usize,
+    uniform_arrays: bool,
+) -> (String, &'static str) {
     let vbase = format!("{vidx} * {stride}u + {}u", attr.offset);
     if !attr.source.is_indexed() {
         return (vbase, "src");
@@ -108,6 +132,16 @@ fn color_address_expr(vidx: &str, stride: u32, attr: &ColorAttribute, ram_base: 
         AttributeSource::Index16 => format!("u16_at_src({vbase}, false)"),
         AttributeSource::Direct => unreachable!(),
     };
+    if uniform_arrays {
+        let row = slot / 4;
+        let col = slot % 4;
+        return (
+            format!(
+                "(draw.raw_array_base[{row}u][{col}u] + {index} * draw.raw_array_stride[{row}u][{col}u]) - draw.raw_ram_base"
+            ),
+            "ram",
+        );
+    }
     (
         format!(
             "({}u + {index} * {}u) - {}u",
@@ -117,12 +151,21 @@ fn color_address_expr(vidx: &str, stride: u32, attr: &ColorAttribute, ram_base: 
     )
 }
 
-fn attr_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, default: &str, recip: f32) -> String {
+fn attr_fn(
+    name: &str,
+    attr: &Attribute,
+    stride: u32,
+    ram_base: u32,
+    default: &str,
+    recip: f32,
+    slot: usize,
+    uniform_arrays: bool,
+) -> String {
     let count = attr.count as usize;
     if count == 0 {
         return format!("fn fetch_{name}(vidx: u32) -> vec3<f32> {{ return {default}; }}\n");
     }
-    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base, slot, uniform_arrays);
     let size = attr.format.size();
     let components: Vec<String> = (0..count)
         .map(|i| {
@@ -141,8 +184,8 @@ fn attr_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, default: &s
     )
 }
 
-fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice: u32) -> String {
-    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice: u32, uniform_arrays: bool) -> String {
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base, 1, uniform_arrays);
     let size = attr.format.size();
     let components: Vec<String> = (0..3)
         .map(|i| {
@@ -161,12 +204,12 @@ fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice:
     )
 }
 
-fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32, ram_base: u32) -> String {
+fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32, ram_base: u32, uniform_arrays: bool) -> String {
     let name = format!("fetch_tex{slot}");
     if attr.count == 0 {
         return format!("fn {name}(vidx: u32) -> vec2<f32> {{ return vec2<f32>(0.0, 0.0); }}\n");
     }
-    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base, 4 + slot, uniform_arrays);
     let size = attr.format.size();
     let recip = 1.0f32 / ((1u32 << attr.shift) as f32);
     let components: Vec<String> = (0..2)
@@ -186,8 +229,8 @@ fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32, ram_base: u32) -> Str
     )
 }
 
-fn byte_attr_expr(attr: &Attribute, stride: u32, ram_base: u32) -> String {
-    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+fn byte_attr_expr(attr: &Attribute, stride: u32, ram_base: u32, uniform_arrays: bool) -> String {
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base, 0, uniform_arrays);
     format!("u8_at_{buf}({base}, false)")
 }
 
@@ -202,8 +245,8 @@ fn color_expr(buf: &str, offset: &str, le: bool, format: ColorFormat) -> String 
     }
 }
 
-fn color_fn(name: &str, attr: &ColorAttribute, stride: u32, ram_base: u32) -> String {
-    let (base, buf) = color_address_expr("vidx", stride, attr, ram_base);
+fn color_fn(name: &str, attr: &ColorAttribute, stride: u32, ram_base: u32, slot: usize, uniform_arrays: bool) -> String {
+    let (base, buf) = color_address_expr("vidx", stride, attr, ram_base, slot, uniform_arrays);
     format!(
         "fn {name}(vidx: u32) -> vec4<f32> {{\n    let base = {base};\n    return {};\n}}\n",
         color_expr(buf, "base", attr.little_endian, attr.format)
@@ -293,12 +336,12 @@ fn texgen_source(row: u32, position: vec3<f32>, normal: vec3<f32>, tangent: vec3
     .replace("{base}", base)
 }
 
-fn texgen_block(tg: usize, key: &VertexDecodeKey) -> String {
+fn texgen_block(tg: usize, key: &VertexDecodeKey, uniform_arrays: bool) -> String {
     let stride = key.stride;
     let ram_base = key.ram_base;
     let r = format!("tg{tg}");
     let mtx_idx = if key.tex_mtxidx[tg].count > 0 {
-        byte_attr_expr(&key.tex_mtxidx[tg], stride, ram_base)
+        byte_attr_expr(&key.tex_mtxidx[tg], stride, ram_base, uniform_arrays)
     } else if tg < 4 {
         format!("(load_word_xf(0x1018u) >> {}u) & 0x3Fu", 6 + tg * 6)
     } else {
@@ -378,7 +421,7 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
     let mut attrs = String::new();
     let pos_recip = 1.0f32 / ((1u32 << key.pos.shift) as f32);
     let nrm_recip = 1.0f32 / ((1u32 << key.nrm.shift) as f32);
-    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip));
+    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip, 0, false));
     let mut nrm = key.nrm;
     if nrm.count == 9 {
         nrm.count = 3;
@@ -390,14 +433,16 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
         ram_base,
         "vec3<f32>(0.0, 0.0, 1.0)",
         nrm_recip,
+        1,
+        false,
     ));
     for (slot, tex) in key.tex.iter().enumerate() {
-        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base));
+        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base, false));
     }
     let nbt = key.nrm.count == 9;
     if nbt {
-        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1));
-        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2));
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, false));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, false));
     }
     let (binormal_in, tangent_in) = if nbt {
         ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")
@@ -407,14 +452,14 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
 
     let color0_let = match key.clr0 {
         Some(color) => {
-            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base));
+            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base, 2, false));
             "    let color0 = fetch_color0(vidx);\n"
         }
         None => "    let color0 = vec4<f32>(1.0);\n",
     };
     let color1_let = match key.clr1 {
         Some(color) => {
-            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base));
+            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base, 3, false));
             "    let color1 = fetch_color1(vidx);\n"
         }
         None => "    let color1 = vec4<f32>(1.0);\n",
@@ -423,7 +468,7 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
     let pnmtxidx = if key.pnmtxidx.count > 0 {
         format!(
             "let pnmtxidx = {} & 0x3Fu;",
-            byte_attr_expr(&key.pnmtxidx, stride, ram_base)
+            byte_attr_expr(&key.pnmtxidx, stride, ram_base, false)
         )
     } else {
         "let pnmtxidx = load_word_xf(0x1018u) & 0x3Fu;".to_string()
@@ -456,7 +501,7 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
     let raw_lets: String = (0..8)
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
-    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key)).collect();
+    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key, false)).collect();
 
     format!(
         r#"@group(0) @binding(0) var<storage, read> src: array<u32>;
@@ -705,6 +750,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shader_key_ignores_per_draw_addresses() {
+        let mut key = VertexDecodeKey {
+            stride: 12,
+            pos: Attribute {
+                offset: 0,
+                count: 3,
+                format: ScalarFormat::F32,
+                shift: 0,
+                source: AttributeSource::Index8,
+                array_base: 0x1000,
+                array_stride: 12,
+                ..Default::default()
+            },
+            ram_base: 0x1000,
+            ..Default::default()
+        };
+        let mut other = key;
+        other.pos.array_base = 0x2000;
+        other.pos.array_stride = 16;
+        other.ram_base = 0x0400;
+        assert_eq!(key.shader_key(), other.shader_key());
+
+        key.pos.count = 2;
+        assert_ne!(key.shader_key(), other.shader_key());
+    }
+
+    #[test]
     fn rejects_unsupported_keys() {
         let mut key = VertexDecodeKey {
             stride: 36,
@@ -869,7 +941,7 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
     let mut attrs = String::new();
     let pos_recip = 1.0f32 / ((1u32 << key.pos.shift) as f32);
     let nrm_recip = 1.0f32 / ((1u32 << key.nrm.shift) as f32);
-    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip));
+    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip, 0, true));
     let mut nrm = key.nrm;
     if nrm.count == 9 {
         nrm.count = 3;
@@ -881,11 +953,13 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
         ram_base,
         "vec3<f32>(0.0, 0.0, 1.0)",
         nrm_recip,
+        1,
+        true,
     ));
     let nbt = key.nrm.count == 9;
     if nbt {
-        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1));
-        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2));
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, true));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, true));
     }
     let (binormal_in, tangent_in) = if nbt {
         ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")
@@ -893,18 +967,18 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
         ("vec3<f32>(0.0, 1.0, 0.0)", "vec3<f32>(1.0, 0.0, 0.0)")
     };
     for (slot, tex) in key.tex.iter().enumerate() {
-        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base));
+        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base, true));
     }
     let color0_let = match key.clr0 {
         Some(color) => {
-            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base));
+            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base, 2, true));
             "    let color0 = fetch_color0(vidx);\n"
         }
         None => "    let color0 = vec4<f32>(1.0);\n",
     };
     let color1_let = match key.clr1 {
         Some(color) => {
-            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base));
+            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base, 3, true));
             "    let color1 = fetch_color1(vidx);\n"
         }
         None => "    let color1 = vec4<f32>(1.0);\n",
@@ -912,7 +986,7 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
     let pnmtxidx = if key.pnmtxidx.count > 0 {
         format!(
             "let pnmtxidx = {} & 0x3Fu;",
-            byte_attr_expr(&key.pnmtxidx, stride, ram_base)
+            byte_attr_expr(&key.pnmtxidx, stride, ram_base, true)
         )
     } else {
         "let pnmtxidx = load_word_xf(0x1018u) & 0x3Fu;".to_string()
@@ -920,7 +994,7 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
     let raw_lets: String = (0..8)
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
-    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key)).collect();
+    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key, true)).collect();
     let tex_assigns: String = (0..key.num_texgens.min(8) as usize)
         .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
         .collect();

@@ -253,7 +253,9 @@ pub(crate) struct DrawUniforms {
     pub raw_src_offset: u32,
     pub raw_ram_offset: u32,
     pub raw_xf_offset: u32,
-    pub _raw_pad: u32,
+    pub raw_ram_base: u32,
+    pub raw_array_base: [glam::UVec4; 3],
+    pub raw_array_stride: [glam::UVec4; 3],
 }
 
 pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64) {

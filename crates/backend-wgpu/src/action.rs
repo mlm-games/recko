@@ -574,6 +574,7 @@ impl GxRenderer {
                 if draw.raw.is_some() {
                     self.draw_fast_path_compatible = false;
                 }
+                let raw_key = draw.raw.as_deref().map(|raw| raw.key);
                 let raw_offsets = draw
                     .raw
                     .as_deref()
@@ -609,7 +610,7 @@ impl GxRenderer {
                 if let Some(state) = draw.state.as_ref() {
                     self.current_draw_state.clone_from(state);
                     let mut shader_key = ShaderKey::from_draw(state, self.current_alpha_compare);
-                    shader_key.raw_vertex = draw.raw.as_deref().map(|raw| raw.key);
+                    shader_key.raw_vertex = draw.raw.as_deref().map(|raw| raw.key.shader_key());
                     self.current_shader_key = Some(shader_key);
                     self.current_specialization_key =
                         ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key);
@@ -740,7 +741,15 @@ impl GxRenderer {
                         raw_src_offset: raw_offsets[0],
                         raw_ram_offset: raw_offsets[1],
                         raw_xf_offset: raw_offsets[2],
-                        _raw_pad: 0,
+                        raw_ram_base: raw_key.map_or(0, |key| key.ram_base),
+                        raw_array_base: std::array::from_fn(|i| {
+                            let slot = |n: usize| raw_key.map_or(0, |key| key.slot_base(n));
+                            glam::UVec4::new(slot(i * 4), slot(i * 4 + 1), slot(i * 4 + 2), slot(i * 4 + 3))
+                        }),
+                        raw_array_stride: std::array::from_fn(|i| {
+                            let slot = |n: usize| raw_key.map_or(0, |key| key.slot_stride(n));
+                            glam::UVec4::new(slot(i * 4), slot(i * 4 + 1), slot(i * 4 + 2), slot(i * 4 + 3))
+                        }),
                     };
                     let draw_uniform_bytes = bytemuck::bytes_of(&draw_uniform);
                     let bg_key = trim_bg_key(self.current_bind_group_key(), active);

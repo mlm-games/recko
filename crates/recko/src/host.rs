@@ -139,6 +139,59 @@ pub struct VertexDecodeKey {
 }
 
 impl VertexDecodeKey {
+    /// The subset that shapes the generated shader. Per-draw addresses
+    /// (array base/stride, RAM base) are uniforms instead, so they do not
+    /// multiply shader variants.
+    pub fn shader_key(&self) -> Self {
+        let strip = |attr: &Attribute| Attribute {
+            array_base: 0,
+            array_stride: 0,
+            ..*attr
+        };
+        Self {
+            pos: strip(&self.pos),
+            nrm: strip(&self.nrm),
+            clr0: self.clr0.map(|color| ColorAttribute {
+                array_base: 0,
+                array_stride: 0,
+                ..color
+            }),
+            clr1: self.clr1.map(|color| ColorAttribute {
+                array_base: 0,
+                array_stride: 0,
+                ..color
+            }),
+            tex: self.tex.map(|tex| strip(&tex)),
+            pnmtxidx: strip(&self.pnmtxidx),
+            tex_mtxidx: self.tex_mtxidx.map(|tex| strip(&tex)),
+            ram_base: 0,
+            ..*self
+        }
+    }
+
+    /// Array base address of attribute slot `slot` (0 position, 1 normal,
+    /// 2 color0, 3 color1, 4-11 texcoords).
+    pub fn slot_base(&self, slot: usize) -> u32 {
+        match slot {
+            0 => self.pos.array_base,
+            1 => self.nrm.array_base,
+            2 => self.clr0.map_or(0, |color| color.array_base),
+            3 => self.clr1.map_or(0, |color| color.array_base),
+            n => self.tex.get(n - 4).map_or(0, |tex| tex.array_base),
+        }
+    }
+
+    /// Array stride of attribute slot `slot`.
+    pub fn slot_stride(&self, slot: usize) -> u32 {
+        match slot {
+            0 => self.pos.array_stride,
+            1 => self.nrm.array_stride,
+            2 => self.clr0.map_or(0, |color| color.array_stride),
+            3 => self.clr1.map_or(0, |color| color.array_stride),
+            n => self.tex.get(n - 4).map_or(0, |tex| tex.array_stride),
+        }
+    }
+
     pub fn supported(&self) -> bool {
         self.stride != 0
             && self.pos.count == 3
