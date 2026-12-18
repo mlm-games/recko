@@ -3459,7 +3459,11 @@ mod tests {
         gx.set_cull_mode(gx::CULL_NONE);
 
         for i in 0..64u32 {
-            gx.mmio().ram_write_u8(texture_addr + i, 0xFF);
+            let byte = match i % 4 {
+                0 | 3 => 0xFF,
+                _ => 0x00,
+            };
+            gx.mmio().ram_write_u8(texture_addr + i, byte);
         }
         let mut tex = TexObj::default();
         gx.init_tex_obj(&mut tex, texture_addr, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
@@ -3475,6 +3479,10 @@ mod tests {
     }
 
     fn assert_frames_match(cpu_pixels: &[u8], cpu_raw: u64, raw_pixels: &[u8], raw_raw: u64) {
+        if std::env::var("DUMP_FRAMES").is_ok() {
+            std::fs::write("/tmp/opencode/cpu_frame.rgba", cpu_pixels).unwrap();
+            std::fs::write("/tmp/opencode/gpu_frame.rgba", raw_pixels).unwrap();
+        }
         assert_eq!(cpu_raw, 0, "CPU render must not use the raw path");
         assert!(raw_raw > 0, "raw render must decode at least one draw on the GPU");
         let distinct: std::collections::HashSet<&[u8]> = cpu_pixels.chunks(4).collect();
@@ -3601,4 +3609,81 @@ mod tests {
         let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x4000, &setup, emit);
         assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
     }
+
+    const TEX_MTX_SANE0: [f32; 12] = [0.5, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0];
+    const TEX_MTX_SANE1: [f32; 12] = [0.25, 0.0, 0.0, 0.25, 0.0, 0.25, 0.0, 0.25, 0.0, 0.0, 1.0, 0.0];
+    const POST_MTX_IDENT: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    #[test]
+    fn raw_vertex_render_matches_cpu_texgen() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            gx.set_num_tex_gens(1);
+            gx.load_tex_mtx_imm(&TEX_MTX_SANE0, 0, gx::MTX3X4);
+            gx.set_tex_coord_gen2(0, gx::TG_MTX2X4, gx::TG_TEX0, 0, false, 125);
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, s, t, c) in &[
+                (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
+                (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
+                (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
+            ] {
+                gx.position_3f32(x, y, -1.0);
+                gx.normal_3f32(0.6, 0.8, 0.0);
+                gx.color_1u32(c);
+                gx.tex_coord_2f32(s, t);
+            }
+            gx.end();
+        };
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, setup, emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
+
+    #[test]
+    fn raw_vertex_render_matches_cpu_nbt() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_NBT, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, c) in &[
+                (-0.8f32, -0.8f32, 0xFF0000FFu32),
+                (0.8, -0.8, 0xFF00FF00),
+                (0.0, 0.8, 0xFFFF0000),
+            ] {
+                gx.position_3f32(x, y, -1.0);
+                gx.normal_3f32(0.6, 0.8, 0.0);
+                gx.normal_3f32(0.0, 1.0, 0.0);
+                gx.normal_3f32(1.0, 0.0, 0.0);
+                gx.color_1u32(c);
+            }
+            gx.end();
+        };
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, setup, emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
 }
+
