@@ -3380,4 +3380,129 @@ mod tests {
         assert!(gpu_sink.scratch.is_empty(), "the CPU decode must be skipped");
         assert_vertices_match(&gpu_sink.decoded, &cpu_sink.scratch);
     }
+
+    fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+        let size = texture.size();
+        let bytes_per_row = size.width * 4;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render_readback"),
+            size: (bytes_per_row * size.height) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(size.height),
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv().unwrap().unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        buffer.unmap();
+        data
+    }
+
+    fn render_frame(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        raw: bool,
+    ) -> (Vec<u8>, u64) {
+        let (_renderer, mut sink) = backend_wgpu::sink::InlineSink::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        sink.set_raw_vertex_decode(raw);
+
+        let mut gx = Gx::new();
+        gx.set_projection(
+            &[
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, -2.0],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+            gx::PERSPECTIVE,
+        );
+        gx.set_viewport(0.0, 0.0, 640.0, 480.0, 0.0, 1.0);
+        let ident = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        gx.load_pos_mtx_imm(&ident, 0);
+        gx.load_nrm_mtx_imm(&ident, 0);
+        gx.set_current_mtx(0);
+        gx.set_num_chans(1);
+        gx.set_num_tex_gens(1);
+        gx.set_tex_coord_gen(0, gx::TG_MTX3X4, gx::TG_TEX0, 30);
+        gx.set_num_tev_stages(1);
+        gx.set_tev_order(0, 0, 0, gx::COLOR0);
+        gx.set_tev_op(0, gx::MODULATE);
+        gx.set_blend_mode(gx::BM_NONE, gx::BL_ONE, gx::BL_ZERO, gx::LO_COPY);
+        gx.set_z_mode(true, gx::LESS, true);
+        gx.set_cull_mode(gx::CULL_NONE);
+
+        for i in 0..64u32 {
+            gx.mmio().ram_write_u8(0x1000 + i, 0xFF);
+        }
+        let mut tex = TexObj::default();
+        gx.init_tex_obj(&mut tex, 0x1000, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
+        gx.load_tex_obj(&tex, 0);
+
+        gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+        gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+
+        gx.begin(gx::TRIANGLES, 0, 3);
+        for &(x, y, s, t, c) in &[
+            (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
+            (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
+            (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
+        ] {
+            gx.position_3f32(x, y, -1.0);
+            gx.normal_3f32(0.0, 0.0, 1.0);
+            gx.color_1u32(c);
+            gx.tex_coord_2f32(s, t);
+        }
+        gx.end();
+        gx.flush(&mut sink);
+
+        let raw_draws = sink.raw_draws();
+        let frame = sink.present_frame(backend_wgpu::EFB_WIDTH, backend_wgpu::EFB_HEIGHT, None);
+        (read_texture(device, queue, &frame), raw_draws)
+    }
+
+    #[test]
+    fn raw_vertex_render_matches_cpu() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
+        };
+        let (cpu_pixels, cpu_raw) = render_frame(&device, &queue, false);
+        let (raw_pixels, raw_raw) = render_frame(&device, &queue, true);
+        assert_eq!(cpu_raw, 0, "CPU render must not use the raw path");
+        assert!(raw_raw > 0, "raw render must decode at least one draw on the GPU");
+
+        let distinct: std::collections::HashSet<&[u8]> = cpu_pixels.chunks(4).collect();
+        assert!(distinct.len() > 2, "expected a non-trivial rendered image, got {} colors", distinct.len());
+        assert_eq!(cpu_pixels, raw_pixels, "GPU-decoded frame differs from the CPU-decoded frame");
+    }
 }

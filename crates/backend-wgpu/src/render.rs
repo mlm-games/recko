@@ -221,6 +221,19 @@ impl GxRenderer {
             layout.index_offset,
             bytemuck::cast_slice(&self.scratch_indices),
         );
+        if !self.raw_vertex_jobs.is_empty() {
+            let jobs = std::mem::take(&mut self.raw_vertex_jobs);
+            for job in &jobs {
+                run_raw_vertex_job(
+                    device,
+                    &mut encoder,
+                    &self.draw_buffer,
+                    layout.vertex_offset,
+                    &mut self.raw_decode_pipelines,
+                    job,
+                );
+            }
+        }
         self.current_encoder = Some(encoder);
     }
 
@@ -2067,4 +2080,102 @@ pub(crate) fn grow_capacity(current: u64, needed: u64) -> u64 {
     } else {
         needed.next_power_of_two().max(needed).max(current)
     }
+}
+
+fn run_raw_vertex_job(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    draw_buffer: &wgpu::Buffer,
+    vertex_section_offset: u64,
+    pipelines: &mut rustc_hash::FxHashMap<recko::host::VertexDecodeKey, (wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
+    job: &crate::RawVertexJob,
+) {
+    let (pipeline, layout) = pipelines.entry(job.raw.key).or_insert_with(|| {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("raw_vertex_decode"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::vertex_decode::decode_shader(&job.raw.key, true).into(),
+            ),
+        });
+        let entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("raw_vertex_decode_layout"),
+            entries: &[entry(0, true), entry(1, false), entry(2, true), entry(3, true)],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("raw_vertex_decode_pipeline_layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("raw_vertex_decode_pipeline"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        (pipeline, layout)
+    });
+
+    let host_buffer = |label: &str, bytes: &[u8]| {
+        let mut data = bytes.to_vec();
+        data.resize(data.len().next_multiple_of(4).max(4), 0);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: data.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: true,
+        });
+        buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("map raw vertex buffer")
+            .copy_from_slice(&data);
+        buffer.unmap();
+        buffer
+    };
+
+    let src = host_buffer("raw_vertex_src", &job.raw.data);
+    let xf = host_buffer("raw_vertex_xf", bytemuck::cast_slice(&job.raw.xf));
+    let ram = host_buffer("raw_vertex_ram", &job.raw.ram);
+    let dst = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("raw_vertex_dst"),
+        size: job.byte_len as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("raw_vertex_decode_bind_group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: src.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: dst.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: xf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: ram.as_entire_binding() },
+        ],
+    });
+
+    let bytes_per_vertex = job.stride_floats * 4;
+    let vertex_count = job.byte_len / bytes_per_vertex;
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("raw_vertex_decode_pass"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&dst, 0, draw_buffer, vertex_section_offset + job.packed_offset as u64, job.byte_len as u64);
 }

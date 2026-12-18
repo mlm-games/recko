@@ -595,6 +595,8 @@ pub struct InlineSink {
     gx: Arc<Mutex<GxRenderer>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    raw_vertex_decode: bool,
+    raw_draws: u64,
     scratch: Vec<DrawVertex>,
     recycled_draw_data: Vec<Box<DrawData>>,
     pending_efb_textures: Vec<PendingEfbTexture>,
@@ -752,6 +754,17 @@ impl InlineSink {
         Self::new_with_scale(device, queue, surface_format, 1)
     }
 
+    /// Opt into decoding raw GX vertex streams on the GPU. The CPU
+    /// interpreter still handles every draw the GPU decoder cannot express.
+    pub fn set_raw_vertex_decode(&mut self, enabled: bool) {
+        self.raw_vertex_decode = enabled;
+    }
+
+    /// Number of draw batches decoded on the GPU instead of the CPU.
+    pub fn raw_draws(&self) -> u64 {
+        self.raw_draws
+    }
+
     pub fn new_with_scale(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -768,6 +781,8 @@ impl InlineSink {
             gx: gx.clone(),
             device,
             queue,
+            raw_vertex_decode: false,
+            raw_draws: 0,
             scratch: Vec::new(),
             recycled_draw_data: Vec::new(),
             pending_efb_textures: Vec::new(),
@@ -916,6 +931,59 @@ impl RenderSink for InlineSink {
 
     fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex> {
         &mut self.scratch
+    }
+
+    fn wants_raw_vertices(&self) -> bool {
+        self.raw_vertex_decode
+    }
+
+    fn accepts_raw_vertices(&self, key: &recko::host::VertexDecodeKey) -> bool {
+        self.raw_vertex_decode && key.supported()
+    }
+
+    fn exec_raw_draw_batch(
+        &mut self,
+        key: &recko::host::VertexDecodeKey,
+        raw: &[u8],
+        ram: &recko::mmio::RamView<'_>,
+        xf: &[u32],
+        segments: &[DrawSegment],
+        state: Option<DrawState>,
+    ) -> bool {
+        if !self.accepts_raw_vertices(key) {
+            return false;
+        }
+        let (start, end) = crate::vertex_decode::ram_window(key);
+        let Some(ram_bytes) = ram.slice(start as usize, (end - start) as usize) else {
+            return false;
+        };
+        let count = raw.len() / key.stride.max(1) as usize;
+        if count == 0 {
+            return false;
+        }
+        let base = self.scratch.len() as u32;
+        self.scratch.resize(self.scratch.len() + count, DrawVertex::default());
+
+        let mut key = *key;
+        key.ram_base = start;
+        let mut draw = self.take_draw_data();
+        draw.segments.clear();
+        for segment in segments {
+            draw.segments.push(DrawSegment {
+                base_vertex: segment.base_vertex + base,
+                ..*segment
+            });
+        }
+        draw.state = state;
+        draw.raw = Some(Box::new(recko::host::RawVertexDraw {
+            key,
+            data: raw.to_vec(),
+            ram: ram_bytes.to_vec(),
+            xf: xf.to_vec(),
+        }));
+        self.exec(GxAction::Draw(draw));
+        self.raw_draws += 1;
+        true
     }
 
     fn flush_efb_copies(&mut self, ram: &mut recko::mmio::RamViewMut<'_>) {

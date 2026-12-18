@@ -388,6 +388,9 @@ pub struct GxRenderer {
     pub(crate) fallback_view: wgpu::TextureView,
     pub(crate) scratch_vertices: Vec<GpuVertex>,
     pub(crate) scratch_draws: Vec<DrawRecord>,
+    pub(crate) raw_vertex_jobs: Vec<RawVertexJob>,
+    pub(crate) raw_decode_pipelines:
+        FxHashMap<recko::host::VertexDecodeKey, (wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     pub(crate) scratch_uniform_bytes: Vec<u8>,
     pub(crate) scratch_vertex_bytes: Vec<u8>,
     pub(crate) bind_group_cache: FxHashMap<BindGroupCacheKey, wgpu::BindGroup>,
@@ -466,6 +469,15 @@ pub struct GxRenderer {
     pub(crate) efb_readback_staging_pool: FxHashMap<u64, Vec<wgpu::Buffer>>,
     pub(crate) pending_writebacks: Vec<PendingWriteback>,
     pub(crate) efb_writeback_enabled: bool,
+}
+
+/// A raw GX vertex range that still has to be decoded on the GPU into the
+/// packed vertex section of `draw_buffer`.
+pub(crate) struct RawVertexJob {
+    pub packed_offset: u32,
+    pub byte_len: u32,
+    pub stride_floats: u32,
+    pub raw: recko::host::RawVertexDraw,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1077,6 +1089,8 @@ impl GxRenderer {
             fallback_view,
             scratch_vertices: Vec::new(),
             scratch_draws: Vec::new(),
+            raw_vertex_jobs: Vec::new(),
+            raw_decode_pipelines: FxHashMap::default(),
             scratch_uniform_bytes: Vec::new(),
             scratch_vertex_bytes: Vec::new(),
             bind_group_cache: FxHashMap::default(),

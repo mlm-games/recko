@@ -570,6 +570,10 @@ impl GxRenderer {
 
             GxAction::Draw(draw) => {
                 let batch_state_changed = draw.state.is_some();
+                let first_record = self.scratch_draws.len();
+                if draw.raw.is_some() {
+                    self.draw_fast_path_compatible = false;
+                }
 
                 if let Some(state) = draw.state.as_ref() {
                     self.current_draw_state.clone_from(state);
@@ -786,6 +790,20 @@ impl GxRenderer {
 
                     debug_assert!(!frame_was_pushed || self.last_frame_uniform_index == Some(frame_idx));
                     self.draw_fast_path_compatible = true;
+                }
+
+                if let Some(raw) = draw.raw.as_deref() {
+                    let records = &self.scratch_draws[first_record..];
+                    if let (Some(first), Some(last)) = (records.first(), records.last()) {
+                        let start = first.packed_vertex_byte_offset;
+                        let end = last.packed_vertex_byte_offset + last.vertex_count * last.packed_vertex_stride;
+                        self.raw_vertex_jobs.push(crate::RawVertexJob {
+                            packed_offset: start,
+                            byte_len: end - start,
+                            stride_floats: first.packed_vertex_stride / 4,
+                            raw: raw.clone(),
+                        });
+                    }
                 }
             }
 

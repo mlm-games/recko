@@ -387,12 +387,24 @@ pub struct DrawSegment {
     pub uncullable: bool,
 }
 
+/// Raw GX vertex stream plus the state needed to decode it on the GPU.
+#[derive(Debug, Clone, Default)]
+pub struct RawVertexDraw {
+    pub key: VertexDecodeKey,
+    pub data: Vec<u8>,
+    pub ram: Vec<u8>,
+    pub xf: Vec<u32>,
+}
+
 #[derive(Debug, Default)]
 pub struct DrawData {
     pub segments: Vec<DrawSegment>,
     /// Present only when GX frame state changed since the preceding draw.
     /// Renderers retain the last snapshot across draw-buffer flushes.
     pub state: Option<DrawState>,
+    /// When set, the vertices are still a raw GX stream and must be decoded
+    /// by the renderer instead of being read from the vertex scratch.
+    pub raw: Option<Box<RawVertexDraw>>,
 }
 
 #[derive(Debug, Clone, Default)]

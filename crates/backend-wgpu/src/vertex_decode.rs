@@ -337,7 +337,13 @@ fn texgen_block(tg: usize, key: &VertexDecodeKey) -> String {
 /// (`array<f32>`, `VERTEX_FLOATS` per vertex), 2 = XF memory
 /// (`array<u32>`), 3 = guest RAM window starting at `key.ram_base`
 /// (`array<u32>`).
-pub fn decode_shader(key: &VertexDecodeKey) -> String {
+pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
+    let out_stride = if packed {
+        VERTEX_FLOATS - 3 * (8 - key.num_texgens as u32)
+    } else {
+        VERTEX_FLOATS
+    };
+    let stored_texcoords = if packed { key.num_texgens as usize } else { 8 };
     let stride = key.stride;
     let ram_base = key.ram_base;
     let helpers = format!("{}{}{}", buffer_helpers("src"), buffer_helpers("ram"), xf_helpers());
@@ -412,7 +418,7 @@ pub fn decode_shader(key: &VertexDecodeKey) -> String {
     for i in 0..3 {
         stores.push_str(&format!("    dst[base + {}u] = pos_view[{i}];\n", 14 + i));
     }
-    for slot in 0..8 {
+    for slot in 0..stored_texcoords {
         stores.push_str(&format!(
             "    dst[base + {}u] = texcoords[{slot}].x;\n    dst[base + {}u] = texcoords[{slot}].y;\n    dst[base + {}u] = texcoords[{slot}].z;\n",
             TEXCOORD_BASE + slot as u32 * 3,
@@ -454,7 +460,7 @@ fn unpack_rgba6(v: u32) -> vec4<f32> {{
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let vidx = gid.x;
-    let base = vidx * {VERTEX_FLOATS}u;
+    let base = vidx * {out_stride}u;
     {pnmtxidx}
 
     let position = fetch_pos(vidx);
@@ -573,7 +579,7 @@ pub async fn decode_vertices_gpu(
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("gpu_vertex_decode"),
-        source: wgpu::ShaderSource::Wgsl(decode_shader(key).into()),
+        source: wgpu::ShaderSource::Wgsl(decode_shader(key, false).into()),
     });
 
     let storage_entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
@@ -778,7 +784,7 @@ mod shader_validation {
     }
 
     fn validate(key: &VertexDecodeKey) {
-        let source = decode_shader(key);
+        let source = decode_shader(key, false);
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|err| panic!("wgsl parse error: {}", err.emit_to_string(&source)));
         let mut validator =
