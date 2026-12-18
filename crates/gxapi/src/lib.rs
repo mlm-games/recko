@@ -3503,6 +3503,18 @@ mod tests {
 
         let distinct: std::collections::HashSet<&[u8]> = cpu_pixels.chunks(4).collect();
         assert!(distinct.len() > 2, "expected a non-trivial rendered image, got {} colors", distinct.len());
-        assert_eq!(cpu_pixels, raw_pixels, "GPU-decoded frame differs from the CPU-decoded frame");
+        if cpu_pixels != raw_pixels {
+            let idx = cpu_pixels
+                .iter()
+                .zip(&raw_pixels)
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
+            panic!(
+                "GPU-decoded frame differs at pixel {}: cpu {:?} gpu {:?}",
+                idx / 4,
+                &cpu_pixels[idx..(idx + 4).min(cpu_pixels.len())],
+                &raw_pixels[idx..(idx + 4).min(raw_pixels.len())]
+            );
+        }
     }
 }
