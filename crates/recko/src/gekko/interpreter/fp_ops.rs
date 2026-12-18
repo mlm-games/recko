@@ -125,18 +125,14 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             fp_write_single(ctx, &instr, val);
         }
         opcode::FCTIWX => {
-            let res = ctx.gekko.read_fpr(instr.rb()).round() as i32;
-            ctx.gekko.write_fpr(instr.rd(), f64::from_bits(res as u32 as u64));
-            if instr.rc() {
-                ctx.gekko.update_cr1();
-            }
+            // Default round-to-nearest-even; out-of-range and NaN convert to
+            // the ISA's 0x8000_0000 sentinel instead of Rust's saturating cast.
+            let rounded = ctx.gekko.read_fpr(instr.rb()).round_ties_even();
+            fp_write_converted(ctx, &instr, rounded);
         }
         opcode::FCTIWZX => {
-            let res = ctx.gekko.read_fpr(instr.rb()) as i32;
-            ctx.gekko.write_fpr(instr.rd(), f64::from_bits(res as u32 as u64));
-            if instr.rc() {
-                ctx.gekko.update_cr1();
-            }
+            let truncated = ctx.gekko.read_fpr(instr.rb()).trunc();
+            fp_write_converted(ctx, &instr, truncated);
         }
         opcode::FCMPU | opcode::FCMPO => {
             let fa = ctx.gekko.read_fpr(instr.ra());
@@ -277,6 +273,26 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 
 /// Write FP result to fD and optionally update CR1
 #[inline(always)]
+#[inline(always)]
+fn fp_write_converted<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instruction, value: f64) {
+    // Dolphin's `ConvertToInteger`: NaN and very negative map to 0x8000_0000,
+    // but too-large positives (and +inf) clamp to 0x7FFF_FFFF.
+    let limit = 0x8000_0000u32 as f64;
+    let res = if value.is_nan() {
+        0x8000_0000
+    } else if value >= limit {
+        0x7FFF_FFFF
+    } else if value < -limit {
+        0x8000_0000
+    } else {
+        value as i32 as u32
+    };
+    ctx.gekko.write_fpr(instr.rd(), f64::from_bits(res as u64));
+    if instr.rc() {
+        ctx.gekko.update_cr1();
+    }
+}
+
 fn fp_write<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instruction, val: f64) {
     ctx.gekko.write_fpr(instr.rd(), val);
     if instr.rc() {
