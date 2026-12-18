@@ -502,6 +502,9 @@ fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
     if cleaned.len() % 2 != 0 {
         return Err("odd number of hex digits".into());
     }
+    if !cleaned.is_ascii() {
+        return Err("invalid hex".into());
+    }
 
     (0..cleaned.len())
         .step_by(2)
