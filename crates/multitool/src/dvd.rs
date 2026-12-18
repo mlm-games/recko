@@ -87,9 +87,19 @@ fn build_tree(node: &FstNode) -> Tree<String> {
     }
 }
 
+const RVZ_MAGIC: [u8; 4] = [b'R', b'V', b'Z', 0x01];
+
 pub fn extract(data: Vec<u8>) {
+    // A Wii ISO keeps its filesystem and executables inside an encrypted
+    // partition, so raw reads only ever yield ciphertext. RVZ decrypts.
+    let wii_iso = data.get(0x18..0x1C) == Some(&image::WII_MAGIC[..]) && !data.starts_with(&RVZ_MAGIC);
     let dvd = image::load_dvd(data);
     let output_path = std::path::Path::new("output");
+
+    if wii_iso {
+        println!("Wii ISO extraction is not supported, use .rvz");
+        return;
+    }
     let filesystem = self::read_filesystem(dvd.as_ref());
     self::extract_filesystem(dvd.as_ref(), &filesystem, output_path);
     self::extract_apploader(dvd.as_ref(), output_path);
