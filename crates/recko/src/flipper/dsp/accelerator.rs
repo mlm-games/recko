@@ -205,7 +205,7 @@ fn decode_adpcm<const SYSTEM: SystemId>(
 
     let val32 =
         scale * nibble + ((0x400 + coef1 * dsp.accelerator.yn1 as i32 + coef2 * dsp.accelerator.yn2 as i32) >> 11);
-    let val = val32.clamp(-0x7FFF, 0x7FFF) as i16;
+    let val = val32.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
 
     dsp.accelerator.yn2 = dsp.accelerator.yn1;
     dsp.accelerator.yn1 = val;

@@ -329,29 +329,27 @@ impl Dsp {
             "ARAM DMA"
         );
 
-        let within_bounds = aram_addr
-            .checked_add(count)
-            .is_some_and(|end| end <= self.aram.len());
         let ram_phys = crate::mmio::virt_to_phys(ram_addr as u32);
+        let aram_len = self.aram.len();
         match self.aram_dma_control.direction() {
-            regs::DmaDirection::AramToRam if within_bounds => {
-                let src = &self.aram[aram_addr..aram_addr + count];
-                match mmio.phys_slice_mut_checked(ram_phys, count) {
-                    Some(dst) => {
-                        dst.copy_from_slice(src);
-                        #[cfg(feature = "jit")]
-                        mmio.queue_icbi_for_range(ram_phys, count as u32);
+            regs::DmaDirection::AramToRam => match mmio.phys_slice_mut_checked(ram_phys, count) {
+                Some(dst) => {
+                    for (i, byte) in dst.iter_mut().enumerate() {
+                        *byte = self.aram[(aram_addr + i) % aram_len];
                     }
-                    None => tracing::warn!("Ignoring ARAM DMA into unmapped RAM"),
+                    #[cfg(feature = "jit")]
+                    mmio.queue_icbi_for_range(ram_phys, count as u32);
                 }
-            }
-            regs::DmaDirection::RamToAram if within_bounds => {
-                match mmio.phys_slice_checked(ram_phys, count) {
-                    Some(src) => self.aram[aram_addr..aram_addr + count].copy_from_slice(src),
-                    None => tracing::warn!("Ignoring ARAM DMA from unmapped RAM"),
+                None => tracing::warn!("Ignoring ARAM DMA into unmapped RAM"),
+            },
+            regs::DmaDirection::RamToAram => match mmio.phys_slice_checked(ram_phys, count) {
+                Some(src) => {
+                    for (i, byte) in src.iter().enumerate() {
+                        self.aram[(aram_addr + i) % aram_len] = *byte;
+                    }
                 }
-            }
-            _ => tracing::warn!("Ignoring out-of-bounds ARAM DMA transfer"),
+                None => tracing::warn!("Ignoring ARAM DMA from unmapped RAM"),
+            },
         }
 
         self.aram_dma_control.set_count(0);
