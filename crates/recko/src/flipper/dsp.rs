@@ -1064,6 +1064,9 @@ impl Dsp {
 
         self.accelerator = r.pod()?;
         self.scheduler_suspended = r.bool()?;
+        // Exception latches are transient: never let a pre-load one fire
+        // against the restored state.
+        self.pending_exceptions = 0;
 
         Ok(())
     }
