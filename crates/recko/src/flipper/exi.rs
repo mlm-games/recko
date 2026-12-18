@@ -549,3 +549,76 @@ impl ExternalInterface {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PayloadDevice {
+        consume: bool,
+        byte: u8,
+    }
+
+    impl device::ExiDevice for PayloadDevice {
+        fn transfer_byte(&mut self, byte: &mut u8) {
+            *byte = 0;
+        }
+
+        fn connected(&self) -> bool {
+            true
+        }
+
+        fn save_state(&mut self, w: &mut crate::savestate::StateWriter) {
+            w.u8(self.byte);
+        }
+
+        fn load_state(
+            &mut self,
+            r: &mut crate::savestate::StateReader<'_>,
+        ) -> Result<(), crate::savestate::StateError> {
+            if self.consume {
+                self.byte = r.u8()?;
+            }
+            Ok(())
+        }
+    }
+
+    fn saved(device: PayloadDevice) -> Vec<u8> {
+        let mut exi = ExternalInterface::new();
+        exi.attach_device(0, 0, Box::new(device));
+        let mut w = crate::savestate::StateWriter::new();
+        exi.save_state(&mut w);
+        w.into_inner()
+    }
+
+    fn loaded(bytes: &[u8], device: PayloadDevice) -> Result<(), crate::savestate::StateError> {
+        let mut exi = ExternalInterface::new();
+        exi.attach_device(0, 0, Box::new(device));
+        let mut r = crate::savestate::StateReader::new(bytes);
+        exi.load_state(&mut r)
+    }
+
+    #[test]
+    fn matching_device_payload_round_trips() {
+        let bytes = saved(PayloadDevice { consume: true, byte: 42 });
+        loaded(&bytes, PayloadDevice { consume: true, byte: 0 }).expect("payload round trips");
+    }
+
+    #[test]
+    fn unconsumed_device_payload_is_rejected() {
+        let bytes = saved(PayloadDevice { consume: true, byte: 42 });
+        let err = loaded(&bytes, PayloadDevice { consume: false, byte: 0 }).expect_err("payload must be consumed");
+        assert!(matches!(err, crate::savestate::StateError::Corrupt(_)));
+    }
+
+    #[test]
+    fn missing_device_is_rejected() {
+        let bytes = saved(PayloadDevice { consume: true, byte: 42 });
+        let mut exi = ExternalInterface::new();
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        assert!(matches!(
+            exi.load_state(&mut r),
+            Err(crate::savestate::StateError::Corrupt(_))
+        ));
+    }
+}
