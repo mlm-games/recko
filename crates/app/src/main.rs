@@ -111,6 +111,7 @@ fn main() -> anyhow::Result<()> {
                 let mut launcher = launcher.borrow_mut();
                 launcher.poll_scan();
                 launcher.poll_picks();
+                launcher.poll_updates();
                 launcher.sync_query();
                 launcher.view(ctx, &actions)
             };
@@ -135,6 +136,9 @@ fn main() -> anyhow::Result<()> {
                         .request_pick(launcher::PickRequest::Folder(platform)),
                     launcher::Action::PickGameFile => {
                         launcher.borrow_mut().request_pick(launcher::PickRequest::GameFile)
+                    }
+                    launcher::Action::CheckForUpdates => {
+                        launcher.borrow_mut().request_update_check();
                     }
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
                     launcher::Action::KeyboardTab(tab) => launcher.borrow_mut().keyboard_tab = tab,

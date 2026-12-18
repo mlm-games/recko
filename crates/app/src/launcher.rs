@@ -45,6 +45,7 @@ pub enum Action {
     CaptureKey(KeyTarget),
     PickFolder(Platform),
     PickGameFile,
+    CheckForUpdates,
 }
 
 /// A pending native dialog request.
@@ -100,6 +101,7 @@ pub struct Launcher {
     pub cache: LibraryCache,
     pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
     pub pick_rx: Option<std::sync::mpsc::Receiver<Pick>>,
+    pub update_rx: Option<std::sync::mpsc::Receiver<crate::update::Outcome>>,
     pub runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     pub input_tab: InputTab,
     pub keyboard_tab: KeyboardTab,
@@ -165,6 +167,12 @@ impl Launcher {
             ],
             Menu::Help => vec![
                 MenuRow::Entry {
+                    label: "Check for updates",
+                    checked: None,
+                    action: Action::CheckForUpdates,
+                },
+                MenuRow::Separator,
+                MenuRow::Entry {
                     label: "Repository",
                     checked: None,
                     action: Action::OpenUrl("https://github.com/ioncodes/recko"),
@@ -198,6 +206,48 @@ impl Launcher {
             let _ = tx.send(picked);
         });
         self.pick_rx = Some(rx);
+    }
+
+    /// Ask the update endpoint about a newer build on the app's runtime.
+    pub fn request_update_check(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let _ = tx.send(crate::update::check().await);
+        });
+        self.update = UpdateState::Checking;
+        self.update_rx = Some(rx);
+    }
+
+    /// Fold a finished update check into the status bar state.
+    pub fn poll_updates(&mut self) {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return;
+        };
+        let outcome = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update = UpdateState::Failed;
+                return;
+            }
+        };
+        self.update_rx = None;
+        self.update = match outcome {
+            crate::update::Outcome::UpToDate => UpdateState::UpToDate,
+            crate::update::Outcome::Available(url) => UpdateState::Available(url),
+            crate::update::Outcome::Unpublished => UpdateState::Unpublished,
+            crate::update::Outcome::Failed(err) => {
+                tracing::warn!(%err, "update check failed");
+                UpdateState::Failed
+            }
+        };
     }
 
     /// Apply a finished dialog, if one answered since the last frame.
