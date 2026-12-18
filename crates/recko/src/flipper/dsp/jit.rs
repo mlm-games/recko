@@ -57,7 +57,8 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
 
     #[cold]
     #[inline(never)]
-    fn compile(&mut self, dsp: &Dsp, pc: u16) {
+    /// Returns whether a block was actually inserted.
+    fn compile(&mut self, dsp: &Dsp, pc: u16) -> bool {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspCompile);
 
@@ -69,7 +70,7 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
             .unwrap_or_else(|error| panic!("DSP JIT block {pc:#06X}: {error}"));
 
         if !compilation.compiled {
-            return;
+            return false;
         }
 
         #[cfg(feature = "jit-map")]
@@ -78,6 +79,7 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
         }
 
         self.blocks.insert(pc, self.jit.frontend().words);
+        true
     }
 
     pub fn run(&mut self, system: &mut System<SYSTEM>, budget: i32) -> u64 {
@@ -114,6 +116,7 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
 
         for block in blocks {
             if self.blocks.contains_key(&block.pc) {
+                skipped += 1;
                 continue;
             }
 
@@ -124,8 +127,11 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
                 continue;
             }
 
-            self.compile(dsp, block.pc);
-            compiled += 1;
+            if self.compile(dsp, block.pc) {
+                compiled += 1;
+            } else {
+                skipped += 1;
+            }
         }
 
         (compiled, skipped)
