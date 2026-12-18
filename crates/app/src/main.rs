@@ -17,6 +17,7 @@ mod keybinds;
 mod launcher;
 mod library;
 mod library_disc;
+mod player;
 mod theme;
 mod update;
 mod widgets;

@@ -1,6 +1,6 @@
 use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use recko::hollywood::starlet::hle::usb as wiimote;
-use iced::keyboard::key::Code;
+use repose_core::input::PhysicalKey as Code;
 
 use crate::keybinds::{GcKeys, WiiKeys};
 
