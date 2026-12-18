@@ -538,6 +538,11 @@ impl ExternalInterface {
                 let payload = r.bytes()?;
                 let mut inner = crate::savestate::StateReader::new(payload);
                 device.load_state(&mut inner)?;
+                if inner.remaining() != 0 {
+                    return Err(crate::savestate::StateError::Corrupt(
+                        "EXI device payload not fully consumed",
+                    ));
+                }
             }
         }
 

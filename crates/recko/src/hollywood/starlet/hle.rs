@@ -613,6 +613,11 @@ impl StarletHle {
 
             let mut inner = crate::savestate::StateReader::new(payload);
             dev.load_state(&mut inner)?;
+            if inner.remaining() != 0 {
+                return Err(crate::savestate::StateError::Corrupt(
+                    "IOS device payload not fully consumed",
+                ));
+            }
         }
 
         self.handles.clear();
