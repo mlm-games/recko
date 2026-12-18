@@ -156,27 +156,11 @@ impl Registers {
     /// subtract = add(!ix) + 1 with WR-modular wrap.
     #[inline(always)]
     pub fn decrease_ar_ix(&self, reg: usize, ix: i16) -> u16 {
-        let ar = self.ar[reg];
-        let wr = self.wr[reg];
-        let value = !ix;
-        let n = (16 - wr.leading_zeros()).max(1);
-        let mask = 1u16.checked_shl(n).map_or(!0, |r| r - 1);
-        let carry = ((ar & mask) as u32 + (value as u16 & mask) as u32 + 1) > mask as u32;
-        let mut result = ar.wrapping_add_signed(value).wrapping_add(1);
-        let vp1 = value.wrapping_add(1);
-        if vp1 > 0 || vp1 == i16::MIN {
-            if carry {
-                result = result.wrapping_sub(wr.wrapping_add(1));
-            }
-        } else {
-            let low_sum = result & mask;
-            let low_not_wrap = (!wr) & mask;
-            let carry_again = low_sum < low_not_wrap;
-            if !carry || carry_again {
-                result = result.wrapping_add(wr.wrapping_add(1));
-            }
-        }
-        result
+        // ar -= ix, wrapped into the WR+1 address window. The one's-
+        // complement shortcut only wraps correctly when WR+1 is a power of
+        // two; the modulo is exact for every WR.
+        let m = self.wr[reg] as i32 + 1;
+        (self.ar[reg] as i32 - ix as i32).rem_euclid(m) as u16
     }
 
     /// Increase address register by signed IX with WR wrapping.
