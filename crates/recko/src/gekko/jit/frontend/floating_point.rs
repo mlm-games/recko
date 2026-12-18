@@ -337,6 +337,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     }
                     opcode::FCTIWX | opcode::FCTIWZX => {
                         let integer = builder.float_unary(Opcode::FtoSintSat, Type::I32, b[lane]);
+                        // The ISA writes 0x8000_0000 for NaN; the saturating
+                        // cast would yield 0.
+                        let nan = builder.fcmp(FloatCondition::Unordered, b[lane], b[lane]);
+                        let sentinel = builder.iconst(Type::I32, 0x8000_0000);
+                        let integer = builder.select(nan, sentinel, integer);
                         let bits = builder.zext(Type::I64, integer);
                         builder.float_unary(Opcode::Bitcast, Type::F64, bits)
                     }
