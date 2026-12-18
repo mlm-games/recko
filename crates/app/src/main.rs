@@ -18,6 +18,7 @@ mod library;
 mod library_disc;
 mod theme;
 mod update;
+mod widgets;
 
 #[derive(Parser, Debug, Clone)]
 #[command(version, about = "Recko: A humble GameCube/Wii emulator")]
