@@ -501,6 +501,9 @@ fn wiimote_button(input: &mut HostInput, mask: u16, pressed: bool) {
 
 fn update_ir_pointer(sched: &Scheduler, input: &mut HostInput) {
     let Some((x, y)) = sched.pointer_pos_px else {
+        if let HostInput::Wii { ir_pointer, .. } = input {
+            *ir_pointer = None;
+        }
         return;
     };
     let (width, height) = sched.size;

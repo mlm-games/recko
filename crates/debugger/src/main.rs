@@ -238,8 +238,6 @@ fn run<const SYSTEM: SystemId>(
 
     emulator.apply_host_input(&input);
 
-    emulator.apply_host_input(&input);
-
     let shutdown = Arc::new(AtomicBool::new(false));
     {
         let shutdown = shutdown.clone();
