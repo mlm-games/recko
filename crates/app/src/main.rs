@@ -14,6 +14,7 @@ mod cache;
 mod config;
 mod game;
 mod keybinds;
+mod launcher;
 mod library;
 mod library_disc;
 mod theme;
