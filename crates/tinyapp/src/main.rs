@@ -46,15 +46,7 @@ use recko::{ConsoleFiles, HostInput};
 use image::Dol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
-use winit::event_loop::EventLoop;
-use winit::keyboard::KeyCode;
-
-#[derive(Debug, Clone, Copy)]
-pub enum UserEvent {
-    FrameReady { at: Instant },
-    Shutdown,
-}
+use repose_core::input::PhysicalKey;
 
 #[derive(Parser)]
 #[command(
@@ -398,87 +390,32 @@ fn run<const SYSTEM: SystemId>(
     game_id: Option<String>,
 ) {
     let target_aspect = TargetAspect::from_arg(&args.aspect, SYSTEM == system::WII);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::default(),
-        compatible_surface: None,
-        force_fallback_adapter: false,
-    }))
-    .expect("no compatible wgpu adapter");
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .expect("failed to acquire wgpu device");
-
-    let surface_format = wgpu::TextureFormat::Bgra8Unorm;
-
-    let (renderer, sink) = backend_wgpu::sink::Renderer::new(
-        device.clone(),
-        queue.clone(),
-        surface_format,
-        target_aspect,
-        args.upscale,
-    );
-
-    if !args.no_texture_packs
-        && let Some(id) = game_id.as_deref()
-    {
-        let root = args
-            .texture_pack_dir
-            .clone()
-            .unwrap_or_else(|| recko::paths::resolve("texturepacks"));
-        sink.load_texture_pack(&root, id);
-    }
-    emulator.render_sink = Box::new(sink);
 
     let audio_stream = install_audio_sink(args, &mut emulator);
-
     let fps_shared = emulator.fps_counter.shared();
-
     let input = Arc::new(Mutex::new(initial_input::<SYSTEM>(args)));
 
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
-    let proxy = event_loop.create_proxy();
-
-    {
-        let cb_proxy = proxy.clone();
-        renderer.set_frame_ready_callback(move |at| {
-            let _ = cb_proxy.send_event(UserEvent::FrameReady { at });
-        });
-    }
-
-    // Ctrl+C / SIGINT routes through the winit event loop so it tears down
-    // through the same path as the window close button. Crucial for the
-    // WAV dump: hound only patches the RIFF header sizes when the writer
-    // is dropped and Drop only runs if the emu thread is joined cleanly.
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     {
         let shutdown = shutdown_requested.clone();
-        let proxy = event_loop.create_proxy();
         if let Err(err) = ctrlc::set_handler(move || {
             if shutdown.swap(true, Ordering::Relaxed) {
-                // Motherfucker wants to hard exit so let him
                 std::process::exit(69);
             }
-
             tracing::info!("Ctrl+C received, requesting graceful shutdown");
-            let _ = proxy.send_event(UserEvent::Shutdown);
+            repose_core::request_frame_globally();
         }) {
             tracing::warn!(?err, "failed to install Ctrl+C handler");
         }
     }
 
-    let emu_input = input.clone();
     let savestate_requests = Arc::new(SavestateRequests {
         save: AtomicBool::new(false),
         load: AtomicBool::new(false),
         status: Mutex::new(None),
     });
     let savestate_path = recko::savestate::state_path(game_id.as_deref());
-    let cache_game_id = game_id.filter(|_| !args.no_jit_cache);
+    let cache_game_id = game_id.clone().filter(|_| !args.no_jit_cache);
 
     if let Some(ref path) = args.load_state {
         match emulator.load_state_from_file(std::path::Path::new(path)) {
@@ -503,64 +440,65 @@ fn run<const SYSTEM: SystemId>(
         }
     }
 
-    let throttle = !args.no_cap;
-    let start_gate = Arc::new(AtomicBool::new(!args.wait));
-    let emu_start_gate = start_gate.clone();
-    let emu_shutdown = shutdown_requested.clone();
-    let fifo_record = args.fifo_record.clone();
-
     let mut input_config = hostinput::InputConfig::default();
     input_config.wii.pointer = Some(args.pointer.clone());
     input_config.wii.nunchuk_attached = Some(!args.no_nunchuk);
     input_config.wii.sideways = Some(args.sideways);
 
-    drop(proxy);
-    let emu_savestate_requests = savestate_requests.clone();
-    let emu_handle = std::thread::Builder::new()
-        .name("emu".into())
-        .spawn(move || {
-            thread::emu_thread::<SYSTEM>(
-                emulator,
-                emu_input,
-                input_config,
-                cache_game_id,
-                throttle,
-                emu_start_gate,
-                emu_shutdown,
-                fifo_record,
-                savestate_path,
-                emu_savestate_requests,
-            )
+    let texture_pack = (!args.no_texture_packs).then(|| {
+        game_id.as_deref().map(|id| {
+            let root = args
+                .texture_pack_dir
+                .clone()
+                .unwrap_or_else(|| recko::paths::resolve("texturepacks"));
+            (root, id.to_owned())
         })
-        .expect("failed to spawn emulator thread");
+    }).flatten();
 
-    let mut app = app::App {
+    let shared = Arc::new(app::Shared::new(
         input,
-        notice: None,
-        window: None,
-        state: None,
-        present_mode,
-        init: Some(app::AppInit {
-            instance,
-            adapter,
-            device,
-            queue,
-            renderer,
-            surface_format,
-        }),
-        _audio_stream: audio_stream,
+        Arc::new(AtomicBool::new(!args.wait)),
         shutdown_requested,
-        start_gate,
-        savestate_requests,
         fps_shared,
-    };
-    event_loop.run_app(&mut app).unwrap();
+        target_aspect,
+        args.upscale,
+        texture_pack,
+        savestate_requests,
+        app::Boot {
+            emulator,
+            input_config,
+            cache_game_id,
+            fifo_record: args.fifo_record.clone(),
+            savestate_path,
+            throttle: !args.no_cap,
+        },
+    ));
 
-    if let Err(err) = emu_handle.join() {
+    let config = repose_platform::AppConfig {
+        common: repose_platform::ReposeOptions {
+            present_mode: match present_mode {
+                wgpu::PresentMode::AutoNoVsync => repose_core::PresentModePref::Immediate,
+                _ => repose_core::PresentModePref::Fifo,
+            },
+            ..Default::default()
+        },
+        window_title: "Tiny Recko".into(),
+        window_size: initial_window_size(target_aspect),
+        fullscreen: false,
+        enable_inspector: false,
+    };
+
+    let root = app::root(shared.clone());
+    repose_platform::run_desktop_app_with_config(root, config).expect("failed to run the Repose app");
+
+    shared.shutdown.store(true, Ordering::Relaxed);
+    if let Some(handle) = shared.thread.lock().unwrap().take()
+        && let Err(err) = handle.join()
+    {
         tracing::error!(?err, "emu thread panicked");
     }
 
-    std::mem::forget(app);
+    drop(audio_stream);
 }
 
 fn install_audio_sink<const SYSTEM: SystemId>(args: &Args, emulator: &mut System<SYSTEM>) -> Option<cpal::Stream> {
@@ -603,73 +541,86 @@ fn set_bit<T: std::ops::BitOrAssign + std::ops::BitAndAssign + std::ops::Not<Out
     }
 }
 
-fn update_pad(pad: &mut PadStatus, key: KeyCode, pressed: bool) {
+fn update_pad(pad: &mut PadStatus, key: PhysicalKey, pressed: bool) {
     match key {
         // Analog stick
-        KeyCode::ArrowUp => pad.stick_y = if pressed { STICK_MAX } else { STICK_CENTER },
-        KeyCode::ArrowDown => pad.stick_y = if pressed { STICK_MIN } else { STICK_CENTER },
-        KeyCode::ArrowLeft => pad.stick_x = if pressed { STICK_MIN } else { STICK_CENTER },
-        KeyCode::ArrowRight => pad.stick_x = if pressed { STICK_MAX } else { STICK_CENTER },
+        PhysicalKey::ArrowUp => pad.stick_y = if pressed { STICK_MAX } else { STICK_CENTER },
+        PhysicalKey::ArrowDown => pad.stick_y = if pressed { STICK_MIN } else { STICK_CENTER },
+        PhysicalKey::ArrowLeft => pad.stick_x = if pressed { STICK_MIN } else { STICK_CENTER },
+        PhysicalKey::ArrowRight => pad.stick_x = if pressed { STICK_MAX } else { STICK_CENTER },
 
         // Face buttons
-        KeyCode::KeyX => self::set_bit(&mut pad.buttons, pad::A, pressed),
-        KeyCode::KeyZ => self::set_bit(&mut pad.buttons, pad::B, pressed),
-        KeyCode::KeyC => self::set_bit(&mut pad.buttons, pad::X, pressed),
-        KeyCode::KeyV => self::set_bit(&mut pad.buttons, pad::Y, pressed),
-        KeyCode::Enter => self::set_bit(&mut pad.buttons, pad::START, pressed),
+        PhysicalKey::KeyX => self::set_bit(&mut pad.buttons, pad::A, pressed),
+        PhysicalKey::KeyZ => self::set_bit(&mut pad.buttons, pad::B, pressed),
+        PhysicalKey::KeyC => self::set_bit(&mut pad.buttons, pad::X, pressed),
+        PhysicalKey::KeyV => self::set_bit(&mut pad.buttons, pad::Y, pressed),
+        PhysicalKey::Enter => self::set_bit(&mut pad.buttons, pad::START, pressed),
 
         // Triggers
-        KeyCode::KeyA => {
+        PhysicalKey::KeyA => {
             self::set_bit(&mut pad.buttons, pad::L, pressed);
             pad.trigger_left = if pressed { TRIGGER_MAX } else { TRIGGER_MIN };
         }
-        KeyCode::KeyS => {
+        PhysicalKey::KeyS => {
             self::set_bit(&mut pad.buttons, pad::R, pressed);
             pad.trigger_right = if pressed { TRIGGER_MAX } else { TRIGGER_MIN };
         }
-        KeyCode::KeyD => self::set_bit(&mut pad.buttons, pad::Z, pressed),
+        PhysicalKey::KeyD => self::set_bit(&mut pad.buttons, pad::Z, pressed),
 
         // D-pad
-        KeyCode::KeyI => self::set_bit(&mut pad.buttons, pad::DPAD_UP, pressed),
-        KeyCode::KeyK => self::set_bit(&mut pad.buttons, pad::DPAD_DOWN, pressed),
-        KeyCode::KeyJ => self::set_bit(&mut pad.buttons, pad::DPAD_LEFT, pressed),
-        KeyCode::KeyL => self::set_bit(&mut pad.buttons, pad::DPAD_RIGHT, pressed),
+        PhysicalKey::KeyI => self::set_bit(&mut pad.buttons, pad::DPAD_UP, pressed),
+        PhysicalKey::KeyK => self::set_bit(&mut pad.buttons, pad::DPAD_DOWN, pressed),
+        PhysicalKey::KeyJ => self::set_bit(&mut pad.buttons, pad::DPAD_LEFT, pressed),
+        PhysicalKey::KeyL => self::set_bit(&mut pad.buttons, pad::DPAD_RIGHT, pressed),
 
         _ => {}
     }
 }
 
-pub fn update_wiimote_keys(buttons: &mut u16, key: KeyCode, pressed: bool) {
+pub fn update_wiimote_keys(buttons: &mut u16, key: PhysicalKey, pressed: bool) {
     let mask = match key {
-        KeyCode::Digit1 => wiimote::BTN_ONE,
-        KeyCode::Digit2 => wiimote::BTN_TWO,
-        KeyCode::Home => wiimote::BTN_HOME,
-        KeyCode::Minus => wiimote::BTN_MINUS,
-        KeyCode::Equal => wiimote::BTN_PLUS,
-        KeyCode::ArrowUp => wiimote::BTN_UP,
-        KeyCode::ArrowDown => wiimote::BTN_DOWN,
-        KeyCode::ArrowLeft => wiimote::BTN_LEFT,
-        KeyCode::ArrowRight => wiimote::BTN_RIGHT,
+        PhysicalKey::Digit1 => wiimote::BTN_ONE,
+        PhysicalKey::Digit2 => wiimote::BTN_TWO,
+        PhysicalKey::Home => wiimote::BTN_HOME,
+        PhysicalKey::Minus => wiimote::BTN_MINUS,
+        PhysicalKey::Equal => wiimote::BTN_PLUS,
+        PhysicalKey::ArrowUp => wiimote::BTN_UP,
+        PhysicalKey::ArrowDown => wiimote::BTN_DOWN,
+        PhysicalKey::ArrowLeft => wiimote::BTN_LEFT,
+        PhysicalKey::ArrowRight => wiimote::BTN_RIGHT,
         _ => return,
     };
     self::set_bit(buttons, mask, pressed);
 }
 
-pub fn update_wiimote_motion_keys(shake: &mut bool, key: KeyCode, pressed: bool) {
-    if let KeyCode::ShiftLeft = key {
+pub fn update_wiimote_motion_keys(shake: &mut bool, key: PhysicalKey, pressed: bool) {
+    if let PhysicalKey::ShiftLeft = key {
         *shake = pressed;
     }
 }
 
-pub fn update_nunchuk_keys(buttons: &mut u8, stick_x: &mut u8, stick_y: &mut u8, key: KeyCode, pressed: bool) {
+pub fn update_nunchuk_keys(buttons: &mut u8, stick_x: &mut u8, stick_y: &mut u8, key: PhysicalKey, pressed: bool) {
     use wiimote::{NUNCHUK_STICK_CENTER as C, NUNCHUK_STICK_MAX as MAX, NUNCHUK_STICK_MIN as MIN};
     match key {
-        KeyCode::KeyW => *stick_y = if pressed { MAX } else { C },
-        KeyCode::KeyS => *stick_y = if pressed { MIN } else { C },
-        KeyCode::KeyA => *stick_x = if pressed { MIN } else { C },
-        KeyCode::KeyD => *stick_x = if pressed { MAX } else { C },
-        KeyCode::KeyQ => self::set_bit(buttons, wiimote::NUNCHUK_BTN_Z, pressed),
-        KeyCode::KeyE => self::set_bit(buttons, wiimote::NUNCHUK_BTN_C, pressed),
+        PhysicalKey::KeyW => *stick_y = if pressed { MAX } else { C },
+        PhysicalKey::KeyS => *stick_y = if pressed { MIN } else { C },
+        PhysicalKey::KeyA => *stick_x = if pressed { MIN } else { C },
+        PhysicalKey::KeyD => *stick_x = if pressed { MAX } else { C },
+        PhysicalKey::KeyQ => self::set_bit(buttons, wiimote::NUNCHUK_BTN_Z, pressed),
+        PhysicalKey::KeyE => self::set_bit(buttons, wiimote::NUNCHUK_BTN_C, pressed),
         _ => {}
+    }
+}
+
+/// Pick a sensible initial window size for the given target aspect.
+fn initial_window_size(target_aspect: TargetAspect) -> (u32, u32) {
+    match target_aspect {
+        TargetAspect::Stretch => (1280, 720),
+        TargetAspect::Ratio(ar) => {
+            // 720 lines tall, width derived from AR.
+            let h: u32 = 720;
+            let w = ((h as f32) * ar).round() as u32;
+            (w, h)
+        }
     }
 }

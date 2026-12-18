@@ -6718,7 +6718,7 @@ dependencies = [
  "recko",
  "tracing",
  "tracing-subscriber",
- "wgpu 29.0.3",
+ "wgpu 31.0.1",
 ]
 
 [[package]]
@@ -7602,22 +7602,21 @@ dependencies = [
  "clap",
  "cpal",
  "ctrlc",
- "egui 0.34.2",
- "egui-wgpu",
- "egui-winit",
  "hostinput",
  "hotpath",
  "image 0.1.0",
  "mimalloc",
- "pollster 0.4.0",
  "recko",
+ "repose-core",
+ "repose-platform",
+ "repose-render-wgpu",
+ "repose-ui",
  "ringbuf",
  "scripting",
  "spin_sleep",
  "tracing",
  "tracing-subscriber",
- "wgpu 29.0.3",
- "winit",
+ "wgpu 31.0.1",
 ]
 
 [[package]]

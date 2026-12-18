@@ -7,7 +7,7 @@ edition = "2024"
 recko = { path = "../recko" }
 image = { path = "../image" }
 backend-wgpu = { path = "../backend-wgpu" }
-wgpu = "29.0.3"
+wgpu = "31"
 pollster = "0.4.0"
 png = "0.18.1"
 tracing = "0.1.44"
