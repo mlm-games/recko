@@ -108,7 +108,7 @@ impl DiscInterface {
     pub(crate) fn write_status(&mut self, value: u32) {
         let written = DiStatusRegister::from_raw(value);
         if written.brk() {
-            unimplemented!("DIP transfer break request {value:#010X}");
+            tracing::error!(value = format!("{value:#010X}"), "ignoring DIP transfer break request");
         }
 
         self.status = self.status.apply_write(written);
@@ -230,7 +230,10 @@ impl DiscInterface {
             DMA_LENGTH => self.dma_length,
             CONTROL => self.control.raw(),
             IMMEDIATE => 0,
-            _ => unreachable!(),
+            _ => {
+                tracing::error!(offset = format!("{offset:#04X}"), "DIP read of unknown transfer register");
+                0
+            }
         }
     }
 
@@ -242,7 +245,11 @@ impl DiscInterface {
             DMA_ADDRESS => self.dma_address = value,
             DMA_LENGTH => self.dma_length = value,
             CONTROL => self.control = DiControlRegister::from_raw(value),
-            _ => unimplemented!("DIP transfer register {offset:#04X} = {value:#010X}"),
+            _ => tracing::error!(
+                offset = format!("{offset:#04X}"),
+                value = format!("{value:#010X}"),
+                "ignoring DIP write to unknown transfer register"
+            ),
         }
     }
 
@@ -252,15 +259,20 @@ impl DiscInterface {
         }
 
         let command = resolve_command(self.commands);
-        assert!(
-            matches!(command, Some(Command::ReadSectorData | Command::ReadDiskId))
-                && self.control.dma() == TransferMode::Dma
-                && self.control.access_mode() == AccessMode::Read,
-            "unsupported DIP transfer: {:08X?}, control={:08X}",
-            self.commands,
-            self.control.raw()
-        );
-        assert_eq!(self.dma_length, self.commands[2]);
+        let supported = matches!(command, Some(Command::ReadSectorData | Command::ReadDiskId))
+            && self.control.dma() == TransferMode::Dma
+            && self.control.access_mode() == AccessMode::Read;
+        if !supported || self.dma_length != self.commands[2] {
+            tracing::error!(
+                commands = format!("{:08X?}", self.commands),
+                control = format!("{:08X}", self.control.raw()),
+                dma_length = self.dma_length,
+                "unsupported DIP transfer"
+            );
+            self.status.set_device_error(true);
+            self.control.set_tstart(false);
+            return;
+        }
 
         if let Some(disc) = &dvd.dvd {
             let position = match command {
@@ -275,10 +287,17 @@ impl DiscInterface {
                 return;
             }
 
-            disc.read_raw_disc(
-                position,
-                mmio.phys_slice_mut(self.dma_address, self.dma_length as usize),
-            );
+            let Some(destination) = mmio.phys_slice_mut_checked(self.dma_address, self.dma_length as usize) else {
+                tracing::error!(
+                    address = format!("{:#010X}", self.dma_address),
+                    length = self.dma_length,
+                    "DIP read into unmapped memory"
+                );
+                self.status.set_device_error(true);
+                self.control.set_tstart(false);
+                return;
+            };
+            disc.read_raw_disc(position, destination);
 
             #[cfg(feature = "jit")]
             mmio.queue_icbi_for_range(self.dma_address, self.dma_length);
