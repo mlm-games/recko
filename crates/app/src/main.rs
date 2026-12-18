@@ -103,19 +103,7 @@ fn main() -> anyhow::Result<()> {
                                 fullscreen = !fullscreen;
                                 sched.request_fullscreen(fullscreen);
                             }
-                            keybinds::Hotkey::Screenshot => {
-                                if let Some(frame) = player.capture_frame() {
-                                    let stamp = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|d| d.as_millis())
-                                        .unwrap_or(0);
-                                    backend_wgpu::capture::save_png_async(
-                                        format!("screenshot-{stamp}.png").into(),
-                                        frame,
-                                        true,
-                                    );
-                                }
-                            }
+                            keybinds::Hotkey::Screenshot => save_screenshot(&player),
                             keybinds::Hotkey::Overlay => {
                                 let mut launcher = launcher.borrow_mut();
                                 launcher.overlay = !launcher.overlay;
@@ -195,6 +183,30 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::PickFolder(platform) => launcher
                         .borrow_mut()
                         .request_pick(launcher::PickRequest::Folder(platform)),
+                    launcher::Action::PlayerResume => {
+                        if let Some(player) = launcher.borrow().player.clone() {
+                            player.toggle_pause();
+                        }
+                    }
+                    launcher::Action::PlayerSaveState => {
+                        if let Some(player) = launcher.borrow().player.clone() {
+                            player.request_save_state();
+                        }
+                    }
+                    launcher::Action::PlayerLoadState => {
+                        if let Some(player) = launcher.borrow().player.clone() {
+                            player.request_load_state();
+                        }
+                    }
+                    launcher::Action::PlayerScreenshot => {
+                        if let Some(player) = launcher.borrow().player.clone() {
+                            save_screenshot(&player);
+                        }
+                    }
+                    launcher::Action::PlayerToggleOverlay => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.overlay = !launcher.overlay;
+                    }
                     launcher::Action::CaptureBind(target) => {
                         launcher.borrow_mut().arm_pad_capture(target);
                     }
@@ -339,4 +351,15 @@ fn main() -> anyhow::Result<()> {
 
     repose_platform::run_desktop_app_with_config(root, config)?;
     Ok(())
+}
+
+fn save_screenshot(player: &player::state::PlayerState) {
+    let Some(frame) = player.capture_frame() else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    backend_wgpu::capture::save_png_async(format!("screenshot-{stamp}.png").into(), frame, true);
 }

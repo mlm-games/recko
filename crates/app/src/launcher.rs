@@ -5,7 +5,7 @@ use std::rc::Rc;
 use futures::stream::Stream;
 use futures::{FutureExt, StreamExt};
 
-use repose_core::{AlignItems, Color, Modifier, PaddingValues, RenderContext, UnitExt, View};
+use repose_core::{AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
@@ -61,6 +61,11 @@ pub enum Action {
     ToggleLeftStickDpad,
     ToggleStickDpad,
     CaptureBind(BindTarget),
+    PlayerResume,
+    PlayerSaveState,
+    PlayerLoadState,
+    PlayerScreenshot,
+    PlayerToggleOverlay,
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,
@@ -705,6 +710,9 @@ impl Launcher {
                     ),
                 );
             }
+            if player.is_paused() {
+                layers.push(pause_menu(&palette, actions));
+            }
             layers.push(
                 Box(Modifier::new()
                     .absolute()
@@ -830,4 +838,43 @@ fn about_view(palette: &Palette, actions: &Actions) -> View {
         label(&format!("v{}", env!("CARGO_PKG_VERSION")), 11.0, palette.text_mute),
         close,
     ])
+}
+
+fn pause_menu(palette: &Palette, actions: &Actions) -> View {
+    let entry = |label: &str, action: Action| {
+        let actions = actions.clone();
+        Box(Modifier::new()
+            .fill_max_width()
+            .padding_values(PaddingValues {
+                left: 14.dp(),
+                right: 14.dp(),
+                top: 8.dp(),
+                bottom: 8.dp(),
+            })
+            .background(palette.surface)
+            .clip_rounded(6.dp())
+            .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
+        .child(Text(label.to_owned()).size(13.sp()).color(palette.text))
+    };
+
+    Box(Modifier::new()
+        .fill_max_size()
+        .background(Color(0, 0, 0, 120))
+        .align_items(AlignItems::CENTER)
+        .justify_content(JustifyContent::CENTER))
+    .child(
+        Box(Modifier::new()
+            .width(260.dp())
+            .padding(14.dp())
+            .background(palette.bg_2)
+            .border(1.dp(), palette.border_2, 10.dp()))
+        .child(Column(Modifier::new().gap(6.dp())).child(vec![
+            entry("Resume", Action::PlayerResume),
+            entry("Save state", Action::PlayerSaveState),
+            entry("Load state", Action::PlayerLoadState),
+            entry("Screenshot", Action::PlayerScreenshot),
+            entry("Toggle overlay", Action::PlayerToggleOverlay),
+            entry("Quit to launcher", Action::ClosePlayer),
+        ])),
+    )
 }
