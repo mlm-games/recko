@@ -574,9 +574,9 @@ impl GxRenderer {
         match &self.depth_snapshot_latest {
             Some((width, _, data)) if x < *width => {
                 let index = (y as usize) * (*width as usize) + x as usize;
-                data.get(index).copied().unwrap_or(0) & 0x00FF_FFFF
+                data.get(index).copied().unwrap_or(0x00FF_FFFF) & 0x00FF_FFFF
             }
-            _ => 0,
+            _ => 0x00FF_FFFF,
         }
     }
 
@@ -1229,6 +1229,7 @@ impl GxRenderer {
         // frames show the last valid content instead of a black flash.
 
         let xfb_size = self.xfb_texture.size();
+        let mut copied = false;
 
         for part in parts {
             let Some((tex, _)) = self.xfb_copies.get(&part.id) else {
@@ -1280,12 +1281,13 @@ impl GxRenderer {
                     depth_or_array_layers: 1,
                 },
             );
+            copied = true;
         }
 
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
         let _ = self.submit_pending(queue);
-        self.xfb_has_content = true;
+        self.xfb_has_content |= copied;
     }
 
     pub(crate) fn execute_present_raw_xfb(
@@ -2014,7 +2016,12 @@ impl GxRenderer {
             return;
         }
         if !self.efb_writeback_enabled {
-            self.pending_writebacks.clear();
+            for writeback in self.pending_writebacks.drain(..) {
+                self.efb_readback_staging_pool
+                    .entry(writeback.staging_capacity)
+                    .or_default()
+                    .push(writeback.staging);
+            }
             return;
         }
 
