@@ -1,6 +1,6 @@
 #[cfg(feature = "banner")]
-pub mod settings;
 pub mod banner;
+pub mod settings;
 pub mod chunked;
 pub mod dol;
 pub mod dvd;
