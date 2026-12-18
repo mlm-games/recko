@@ -74,8 +74,18 @@ fn main() -> anyhow::Result<()> {
             for action in actions.borrow_mut().drain(..) {
                 match action {
                     launcher::Action::GameClicked(index) => {
-                        launcher.borrow_mut().selected = index;
+                        let mut launcher = launcher.borrow_mut();
+                        let now = std::time::Instant::now();
+                        let double = launcher.last_click.is_some_and(|(last, at)| {
+                            last == index && now.duration_since(at) < std::time::Duration::from_millis(400)
+                        });
+                        launcher.selected = index;
+                        launcher.last_click = Some((index, now));
+                        if double {
+                            launcher.launch(index);
+                        }
                     }
+                    launcher::Action::ClosePlayer => launcher.borrow_mut().player = None,
                     launcher::Action::ToggleMenu(menu) => {
                         launcher.borrow_mut().toggle_menu(menu);
                     }

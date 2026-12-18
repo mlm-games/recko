@@ -1,10 +1,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use repose_core::{Modifier, RenderContext, UnitExt, View};
-use repose_ui::{Box, Column, Scroll, TextFieldState, ViewExt};
+use repose_core::{Modifier, PaddingValues, RenderContext, UnitExt, View};
+use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
+use crate::config::Config;
 use crate::game::{CpuMode, Game};
+use crate::player::game_view::GameView;
+use crate::player::state::PlayerState;
 use crate::theme::{Mode, Palette};
 use crate::widgets::{game_row, menubar, search_bar, statusbar};
 
@@ -25,6 +28,7 @@ pub enum Action {
     SetTheme(Mode),
     OpenUrl(&'static str),
     Quit,
+    ClosePlayer,
 }
 
 /// One row of an open menu.
@@ -63,6 +67,9 @@ pub struct Launcher {
     pub theme: Mode,
     pub search: Rc<RefCell<TextFieldState>>,
     pub open_menu: Option<Menu>,
+    pub config: Config,
+    pub player: Option<std::sync::Arc<PlayerState>>,
+    pub last_click: Option<(usize, std::time::Instant)>,
 }
 
 impl Launcher {
@@ -128,6 +135,14 @@ impl Launcher {
         }
     }
 
+    /// Boot the game at `index` into the embedded player.
+    pub fn launch(&mut self, index: usize) {
+        let Some(game) = self.games.get(index) else {
+            return;
+        };
+        self.player = Some(PlayerState::new(game, &self.config, None));
+    }
+
     /// Open `menu`, or close it when it is already open.
     pub fn toggle_menu(&mut self, menu: Menu) {
         self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
@@ -141,6 +156,28 @@ impl Launcher {
     /// The whole launcher as one Repose view tree.
     pub fn view(&self, ctx: &RenderContext, actions: &Actions) -> View {
         let palette = self.palette();
+
+        if let Some(player) = &self.player {
+            let back = actions.clone();
+            return ZStack(Modifier::new().fill_max_size()).child(vec![
+                GameView::view(player.clone()),
+                Box(Modifier::new()
+                    .absolute()
+                    .offset_left(12.dp())
+                    .offset_top(12.dp())
+                    .padding_values(PaddingValues {
+                        left: 10.dp(),
+                        right: 10.dp(),
+                        top: 4.dp(),
+                        bottom: 4.dp(),
+                    })
+                    .background(palette.bg_2)
+                    .border(1.dp(), palette.border_2, 6.dp())
+                    .on_pointer_up(move |_| back.borrow_mut().push(Action::ClosePlayer)))
+                .child(Text("Back".to_owned()).size(12.sp()).color(palette.text)),
+            ]);
+        }
+
         let games = self.filtered();
 
         let list = Column(Modifier::new().gap(2.dp()).fill_max_width()).child(
