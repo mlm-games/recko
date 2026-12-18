@@ -110,17 +110,18 @@ pub extern "C" fn recko_gx_present(width: u32, height: u32) {
             static FIFO_N: AtomicU64 = AtomicU64::new(0);
             FIFO_NS.fetch_add(fifo_t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             if FIFO_N.fetch_add(1, Ordering::Relaxed) % 60 == 59 {
-                static GP_PREV: std::sync::Mutex<[u64; 4]> = std::sync::Mutex::new([0; 4]);
+                static GP_PREV: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
                 let s = g.gp.gx_stats();
-                let cur = [s.draw_calls, s.vertices, s.fifo_bytes, s.texture_loads];
+                let cur = [s.draw_calls, s.vertices, s.fifo_bytes, s.texture_loads, s.create_draw_call_ns];
                 let mut prev = GP_PREV.lock().unwrap();
                 eprintln!(
-                    "recko-perf fifo_flush_ms={:.2} gp_draws={} gp_verts={} gp_fifoKB={} gp_texloads={}",
+                    "recko-perf fifo_flush_ms={:.2} gp_draws={} gp_verts={} gp_fifoKB={} gp_texloads={} gp_avg_draw_us={:.2}",
                     FIFO_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / 60.0,
                     (cur[0] - prev[0]) / 60,
                     (cur[1] - prev[1]) / 60,
                     (cur[2] - prev[2]) / 1024 / 60,
                     (cur[3] - prev[3]) / 60,
+                    (cur[4] - prev[4]) as f64 / (cur[0] - prev[0]).max(1) as f64 / 1000.0,
                 );
                 *prev = cur;
             }
