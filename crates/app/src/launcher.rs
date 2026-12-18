@@ -10,7 +10,7 @@ use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, Z
 
 use crate::cache::LibraryCache;
 use crate::config::Config;
-use crate::game::{CpuMode, Game};
+use crate::game::{CpuMode, Game, Platform};
 use crate::keybinds::KeyTarget;
 use crate::library::{self, ScanProgress};
 use crate::player::game_view::GameView;
@@ -43,6 +43,21 @@ pub enum Action {
     Rescan,
     KeyboardTab(KeyboardTab),
     CaptureKey(KeyTarget),
+    PickFolder(Platform),
+    PickGameFile,
+}
+
+/// A pending native dialog request.
+#[derive(Debug, Clone, Copy)]
+pub enum PickRequest {
+    Folder(Platform),
+    GameFile,
+}
+
+/// What a finished native dialog returned.
+pub enum Pick {
+    Folder(Platform, Option<std::path::PathBuf>),
+    GameFile(Option<std::path::PathBuf>),
 }
 
 /// One row of an open menu.
@@ -84,6 +99,7 @@ pub struct Launcher {
     pub config: Config,
     pub cache: LibraryCache,
     pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
+    pub pick_rx: Option<std::sync::mpsc::Receiver<Pick>>,
     pub runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     pub input_tab: InputTab,
     pub keyboard_tab: KeyboardTab,
@@ -159,6 +175,72 @@ impl Launcher {
                     action: Action::OpenUrl("https://github.com/ioncodes/recko/issues/new?template=bug_report.md"),
                 },
             ],
+        }
+    }
+
+    /// Open a native dialog on its own thread; the answer arrives through
+    /// [`Launcher::poll_picks`].
+    pub fn request_pick(&mut self, request: PickRequest) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let picked = match request {
+                PickRequest::Folder(platform) => {
+                    let path = rfd::FileDialog::new().pick_folder();
+                    Pick::Folder(platform, path)
+                }
+                PickRequest::GameFile => {
+                    let path = rfd::FileDialog::new()
+                        .add_filter("GameCube/Wii image", &["iso", "rvz", "zip"])
+                        .pick_file();
+                    Pick::GameFile(path)
+                }
+            };
+            let _ = tx.send(picked);
+        });
+        self.pick_rx = Some(rx);
+    }
+
+    /// Apply a finished dialog, if one answered since the last frame.
+    pub fn poll_picks(&mut self) {
+        let Some(rx) = self.pick_rx.as_ref() else {
+            return;
+        };
+        let picked = match rx.try_recv() {
+            Ok(picked) => picked,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pick_rx = None;
+                return;
+            }
+        };
+        self.pick_rx = None;
+
+        match picked {
+            Pick::Folder(platform, Some(path)) => {
+                match platform {
+                    Platform::Gcn => self.config.gcn_library = Some(path),
+                    Platform::Wii => self.config.wii_library = Some(path),
+                }
+                if let Err(err) = crate::config::save(&crate::config::config_path(), &self.config) {
+                    tracing::warn!(%err, "failed to save config");
+                }
+                self.start_scan();
+            }
+            Pick::Folder(_, None) => {}
+            Pick::GameFile(Some(path)) => {
+                let Some(format) = crate::game::Format::from_path(&path) else {
+                    tracing::warn!(path = %path.display(), "unrecognised game file");
+                    return;
+                };
+                match crate::library::load_one(&path, format) {
+                    Ok(game) => {
+                        self.games.push(game);
+                        self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
+                    }
+                    Err(err) => tracing::warn!(%err, path = %path.display(), "failed to load game"),
+                }
+            }
+            Pick::GameFile(None) => {}
         }
     }
 

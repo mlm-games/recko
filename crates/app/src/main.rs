@@ -110,6 +110,7 @@ fn main() -> anyhow::Result<()> {
             let view = {
                 let mut launcher = launcher.borrow_mut();
                 launcher.poll_scan();
+                launcher.poll_picks();
                 launcher.sync_query();
                 launcher.view(ctx, &actions)
             };
@@ -129,6 +130,12 @@ fn main() -> anyhow::Result<()> {
                     }
                     launcher::Action::ClosePlayer => launcher.borrow_mut().player = None,
                     launcher::Action::Rescan => launcher.borrow_mut().start_scan(),
+                    launcher::Action::PickFolder(platform) => launcher
+                        .borrow_mut()
+                        .request_pick(launcher::PickRequest::Folder(platform)),
+                    launcher::Action::PickGameFile => {
+                        launcher.borrow_mut().request_pick(launcher::PickRequest::GameFile)
+                    }
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
                     launcher::Action::KeyboardTab(tab) => launcher.borrow_mut().keyboard_tab = tab,
                     launcher::Action::CaptureKey(target) => launcher.borrow_mut().capture = Some(target),
