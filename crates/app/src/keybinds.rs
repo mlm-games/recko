@@ -1,4 +1,4 @@
-use iced::keyboard::key::Code;
+use repose_core::input::PhysicalKey as Code;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

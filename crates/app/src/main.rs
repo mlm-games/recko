@@ -9,6 +9,7 @@ use repose_core::{Modifier, RenderContext, UnitExt, View};
 use repose_ui::{Column, Text, ViewExt};
 use tracing_subscriber::EnvFilter;
 
+mod keybinds;
 mod theme;
 
 #[derive(Parser, Debug, Clone)]
