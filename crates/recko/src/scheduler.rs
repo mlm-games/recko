@@ -86,7 +86,7 @@ impl Handler {
     ];
 
     pub fn from_u16(id: u16) -> Option<Self> {
-        Self::ALL.get(id.checked_sub(1)? as usize).copied()
+        Self::ALL.iter().copied().find(|handler| *handler as u16 == id)
     }
 
     #[inline(always)]
@@ -358,4 +358,18 @@ pub fn dsp_batch_reschedule<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) ->
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_ids_round_trip() {
+        for handler in Handler::ALL {
+            assert_eq!(Handler::from_u16(handler as u16), Some(handler));
+        }
+        assert_eq!(Handler::from_u16(0), None);
+        assert_eq!(Handler::from_u16(15), None);
+    }
 }
