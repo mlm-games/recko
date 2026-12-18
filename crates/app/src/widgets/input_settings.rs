@@ -206,6 +206,7 @@ pub fn pressed_button(fresh: u32) -> Option<Button> {
 use repose_core::{AlignItems, Modifier, PaddingValues, RenderContext as _RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
 
+use crate::config::WiiPresetId;
 use crate::keybinds::{GC_KEY_TARGETS, HOTKEY_TARGETS, WII_KEY_TARGETS};
 use crate::launcher::{Action, Actions, Launcher};
 use crate::theme::Palette;
@@ -295,6 +296,32 @@ fn key_row(
             .color(if capturing { palette.accent } else { palette.text_mute }),
         ]),
     )
+}
+
+fn preset_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -> View {
+    let active = launcher.config.active_wii_preset();
+    let chips = Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(vec![
+        chip(
+            palette,
+            "Upright",
+            active == WiiPresetId::Upright,
+            Action::WiiPreset(WiiPresetId::Upright),
+            actions,
+        ),
+        chip(
+            palette,
+            "Sideways",
+            active == WiiPresetId::Sideways,
+            Action::WiiPreset(WiiPresetId::Sideways),
+            actions,
+        ),
+        chip(palette, "Reset preset", false, Action::WiiPresetReset, actions),
+    ]);
+
+    Column(Modifier::new().gap(4.dp())).child(vec![
+        Text("Preset".to_owned()).size(13.sp()).color(palette.text_dim),
+        chips,
+    ])
 }
 
 fn pointer_section(palette: &Palette, config: &InputConfig, actions: &Actions) -> View {
@@ -454,7 +481,10 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
         Scroll(Modifier::new().weight(1.0).fill_max_width()).child(binds),
         invert_rows,
         if tab == InputTab::Wii {
-            pointer_section(palette, config, actions)
+            Column(Modifier::new().gap(8.dp())).child(vec![
+                preset_section(palette, launcher, actions),
+                pointer_section(palette, config, actions),
+            ])
         } else {
             Box(Modifier::new())
         },

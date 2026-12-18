@@ -9,7 +9,7 @@ use repose_core::{AlignItems, Color, Modifier, PaddingValues, RenderContext, Uni
 use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
-use crate::config::Config;
+use crate::config::{Config, WiiPresetId};
 use crate::game::{AspectMode, CpuMode, Game, Platform, ThemePreference};
 use crate::keybinds::KeyTarget;
 use crate::library::{self, ScanProgress};
@@ -53,6 +53,8 @@ pub enum Action {
     ToggleAbout,
     SetUpscale(u32),
     SetAspect(AspectMode),
+    WiiPreset(WiiPresetId),
+    WiiPresetReset,
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,

@@ -210,6 +210,20 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
+                    launcher::Action::WiiPreset(id) => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.select_wii_preset(id);
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
+                    }
+                    launcher::Action::WiiPresetReset => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.reset_wii_preset();
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
+                    }
                     launcher::Action::SetUpscale(scale) => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.config.upscale = scale;
