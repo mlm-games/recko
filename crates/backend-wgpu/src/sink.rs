@@ -67,6 +67,8 @@ impl TargetAspect {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ThreadedSink {
+    raw_vertex_decode: bool,
+    raw_draws: u64,
     work_tx: crossbeam_channel::Sender<WorkerCommand>,
     recycled_draw_data_rx: crossbeam_channel::Receiver<Box<DrawData>>,
     recycled_batches_rx: crossbeam_channel::Receiver<ActionBatch>,
@@ -289,6 +291,17 @@ impl RenderWorker {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ThreadedSink {
+    /// Opt into decoding raw GX vertex streams on the GPU. The CPU
+    /// interpreter still handles every draw the GPU decoder cannot express.
+    pub fn set_raw_vertex_decode(&mut self, enabled: bool) {
+        self.raw_vertex_decode = enabled;
+    }
+
+    /// Number of draw batches decoded on the GPU instead of the CPU.
+    pub fn raw_draws(&self) -> u64 {
+        self.raw_draws
+    }
+
     /// Configure replacements before attaching this sink to an emulator.
     pub fn load_texture_pack(&self, root: &std::path::Path, game_id: &str) {
         let pack = crate::texture_pack::TexturePack::discover(root, game_id);
@@ -360,7 +373,7 @@ impl RenderSink for ThreadedSink {
         self.stats.actions_sent.fetch_add(1, Ordering::Relaxed);
 
         let action = match action {
-            GxAction::Draw(mut draw) if draw.state.is_none() => {
+            GxAction::Draw(mut draw) if draw.state.is_none() && draw.raw.is_none() => {
                 if let Some(GxAction::Draw(previous)) = self.pending_actions.last_mut() {
                     previous.segments.append(&mut draw.segments);
                     self.immediate_draw_data = Some(draw);
@@ -570,6 +583,59 @@ impl RenderSink for ThreadedSink {
         #[cfg(not(feature = "gx-stats"))]
         recko::host::RenderStats::default()
     }
+    fn wants_raw_vertices(&self) -> bool {
+        self.raw_vertex_decode
+    }
+
+    fn accepts_raw_vertices(&self, key: &recko::host::VertexDecodeKey) -> bool {
+        self.raw_vertex_decode && key.supported()
+    }
+
+    fn exec_raw_draw_batch(
+        &mut self,
+        key: &recko::host::VertexDecodeKey,
+        raw: &[u8],
+        ram: &recko::mmio::RamView<'_>,
+        xf: &[u32],
+        segments: &[DrawSegment],
+        state: Option<DrawState>,
+    ) -> bool {
+        if !self.accepts_raw_vertices(key) {
+            return false;
+        }
+        let (start, end) = crate::vertex_decode::ram_window(key);
+        let Some(ram_bytes) = ram.slice(start as usize, (end - start) as usize) else {
+            return false;
+        };
+        let count = raw.len() / key.stride.max(1) as usize;
+        if count == 0 {
+            return false;
+        }
+        let base = self.scratch.len() as u32;
+        self.scratch.resize(self.scratch.len() + count, DrawVertex::default());
+
+        let mut key = *key;
+        key.ram_base = start;
+        let mut draw = self.take_draw_data();
+        draw.segments.clear();
+        for segment in segments {
+            draw.segments.push(DrawSegment {
+                base_vertex: segment.base_vertex + base,
+                ..*segment
+            });
+        }
+        draw.state = state;
+        draw.raw = Some(Box::new(recko::host::RawVertexDraw {
+            key,
+            data: raw.to_vec(),
+            ram: ram_bytes.to_vec(),
+            xf: xf.to_vec(),
+        }));
+        self.exec(GxAction::Draw(draw));
+        self.raw_draws += 1;
+        true
+    }
+
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1153,6 +1219,8 @@ impl Renderer {
             worker_thread: Some(worker_thread),
             pending_actions: Vec::new(),
             scratch: Vec::new(),
+            raw_vertex_decode: false,
+            raw_draws: 0,
             immediate_draw_data: None,
             efb_writeback_pending: false,
             pending_efb_textures: Vec::new(),
