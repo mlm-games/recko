@@ -151,10 +151,20 @@ fn extract_filesystem(dvd: &dyn Dvd, node: &FstNode, path: &std::path::Path) {
 }
 
 fn extract_apploader(dvd: &dyn Dvd, path: &std::path::Path) {
-    let apploader_size = dvd.apploader().size.get() as usize;
-    let mut data = vec![0u8; apploader_size];
-    dvd.read_disc_into(DVD_APPLOADER_OFFSET, &mut data);
-    std::fs::write(path.join("apploader.bin"), &data).unwrap();
+    let offset = DVD_APPLOADER_OFFSET as u64;
+    let available = dvd.disc_size().saturating_sub(offset);
+    let declared = u64::from(dvd.apploader().size.get());
+    let size = declared.min(available) as usize;
+    if declared > available {
+        println!("Truncating apploader: size runs past the end of the disc");
+    }
+
+    let mut data = vec![0u8; size];
+    dvd.read_disc_into(offset as usize, &mut data);
+    match std::fs::write(path.join("apploader.bin"), &data) {
+        Ok(()) => println!("Extracted apploader.bin ({} bytes)", data.len()),
+        Err(err) => println!("Failed to write apploader.bin: {err}"),
+    }
 }
 
 fn extract_main_dol(dvd: &dyn Dvd, path: &std::path::Path) {
