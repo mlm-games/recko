@@ -122,6 +122,10 @@ pub struct VertexDecodeKey {
     pub tex: [Attribute; 8],
     /// Per-vertex position/normal matrix index; `count == 0` when absent.
     pub pnmtxidx: Attribute,
+    /// Per-vertex texcoord matrix indices; `count == 0` when absent.
+    pub tex_mtxidx: [Attribute; 8],
+    /// Normal attribute uses separate binormal/tangent indices (GX_NRM_NBT3).
+    pub nrm_index3: bool,
     /// Guest RAM address that `ram` starts at when decoding.
     pub ram_base: u32,
     /// Number of active texgens; the GPU path only handles raw texcoords.
@@ -133,11 +137,15 @@ impl VertexDecodeKey {
     /// to fall back to the CPU interpreter.
     pub fn supported(&self) -> bool {
         self.stride != 0
-            && self.num_texgens == 0
             && self.pos.count == 3
             && self.tex.iter().all(|t| t.count == 0 || t.count == 2)
             && (self.nrm.count == 0 || self.nrm.count == 3 || self.nrm.count == 9)
             && (self.pnmtxidx.count == 0 || (self.pnmtxidx.count == 1 && self.pnmtxidx.format == ScalarFormat::U8))
+            && self
+                .tex_mtxidx
+                .iter()
+                .all(|t| t.count == 0 || (t.count == 1 && t.format == ScalarFormat::U8))
+            && !self.nrm_index3
     }
 }
 
@@ -221,6 +229,26 @@ fn attr_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, default: &s
         .collect();
     format!(
         "fn fetch_{name}(vidx: u32) -> vec{count}<f32> {{\n    let base = {base};\n    return vec{count}<f32>({});\n}}\n",
+        components.join(", ")
+    )
+}
+
+fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice: u32) -> String {
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+    let size = attr.format.size();
+    let components: Vec<String> = (0..3)
+        .map(|i| {
+            scalar_expr(
+                buf,
+                &format!("base + {}u", (slice * 3 + i) * size),
+                attr.little_endian,
+                attr.format,
+                1.0,
+            )
+        })
+        .collect();
+    format!(
+        "fn fetch_{name}(vidx: u32) -> vec3<f32> {{\n    let base = {base};\n    return vec3<f32>({});\n}}\n",
         components.join(", ")
     )
 }
@@ -340,8 +368,78 @@ fn load_word_xf(idx: u32) -> u32 {
 }
 
 fn xf_f32(idx: u32) -> f32 { return bitcast<f32>(load_word_xf(idx)); }
+
+fn texgen_source(row: u32, position: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, binormal: vec3<f32>, raw: array<vec2<f32>, 8>) -> vec3<f32> {
+    switch row {
+        case 0u: { return position; }
+        case 1u: { return normal; }
+        case 3u: { return binormal; }
+        case 4u: { return tangent; }
+        case 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u: { let t = raw[row - 5u]; return vec3<f32>(t.x, t.y, 1.0); }
+        default: { return vec3<f32>(0.0, 0.0, 1.0); }
+    }
+}
 "#
     .to_string()
+}
+
+fn texgen_block(tg: usize, key: &VertexDecodeKey) -> String {
+    let stride = key.stride;
+    let ram_base = key.ram_base;
+    let r = format!("tg{tg}");
+    let mtx_idx = if key.tex_mtxidx[tg].count > 0 {
+        byte_attr_expr(&key.tex_mtxidx[tg], stride, ram_base)
+    } else if tg < 4 {
+        format!("(load_word_xf(0x1018u) >> {}u) & 0x3Fu", 6 + tg * 6)
+    } else {
+        format!("(load_word_xf(0x1019u) >> {}u) & 0x3Fu", (tg - 4) * 6)
+    };
+    format!(
+        r#"    if ({tg}u < num_texgens) {{
+        let {r} = load_word_xf({reg}u);
+        if ((({r} >> 4u) & 7u) == 1u) {{
+            let light_base = 0x600u + (({r} >> 15u) & 7u) * 16u;
+            let light_pos = vec3<f32>(xf_f32(light_base + 10u), xf_f32(light_base + 11u), xf_f32(light_base + 12u));
+            let ldir_v = light_pos - pos_view;
+            let ldir_len = length(ldir_v);
+            let ldir = select(vec3<f32>(0.0), ldir_v / ldir_len, ldir_len > 1e-10);
+            let src_tc = raw_tc[({r} >> 12u) & 7u];
+            texcoords[{tg}] = vec3<f32>(src_tc.x + dot(ldir, t3), src_tc.y + dot(ldir, b3), 1.0);
+        }} else {{
+            let src = texgen_source(({r} >> 7u) & 31u, position, normal_in, tangent_in, binormal_in, raw_tc);
+            let input = select(vec4<f32>(src.x, src.y, 1.0, 1.0), vec4<f32>(src.x, src.y, src.z, 1.0), (({r} >> 2u) & 1u) == 1u);
+            let mtx = ({mtx_idx}) * 4u;
+            let s = xf_f32(mtx) * input.x + xf_f32(mtx + 1u) * input.y + xf_f32(mtx + 2u) * input.z + xf_f32(mtx + 3u) * input.w;
+            let t = xf_f32(mtx + 4u) * input.x + xf_f32(mtx + 5u) * input.y + xf_f32(mtx + 6u) * input.z + xf_f32(mtx + 7u) * input.w;
+            var stq = vec3<f32>(s, t, 1.0);
+            if ((({r} >> 1u) & 1u) == 1u) {{
+                let q = xf_f32(mtx + 8u) * input.x + xf_f32(mtx + 9u) * input.y + xf_f32(mtx + 10u) * input.z + xf_f32(mtx + 11u) * input.w;
+                stq = vec3<f32>(s, t, q);
+            }}
+            if (load_word_xf(0x1012u) != 0u) {{
+                let dt = load_word_xf(0x1050u + {tg}u);
+                if (((dt >> 8u) & 1u) == 1u) {{
+                    let inv_q = select(1.0, 1.0 / stq.z, abs(stq.z) > 1.1920929e-7);
+                    stq = vec3<f32>(stq.x * inv_q, stq.y * inv_q, inv_q);
+                }}
+                let post = 0x500u + (dt & 0x3Fu) * 4u;
+                stq = vec3<f32>(
+                    xf_f32(post) * stq.x + xf_f32(post + 1u) * stq.y + xf_f32(post + 2u) * stq.z + xf_f32(post + 3u),
+                    xf_f32(post + 4u) * stq.x + xf_f32(post + 5u) * stq.y + xf_f32(post + 6u) * stq.z + xf_f32(post + 7u),
+                    xf_f32(post + 8u) * stq.x + xf_f32(post + 9u) * stq.y + xf_f32(post + 10u) * stq.z + xf_f32(post + 11u));
+            }}
+            if (abs(stq.z) < 1.1920929e-7) {{
+                texcoords[{tg}] = vec3<f32>(clamp(stq.x / 2.0, -1.0, 1.0), clamp(stq.y / 2.0, -1.0, 1.0), 0.0);
+            }} else {{
+                texcoords[{tg}] = stq;
+            }}
+        }}
+    }} else {{
+        texcoords[{tg}] = vec3<f32>(raw_tc[{tg}], 1.0);
+    }}
+"#,
+        reg = 0x1040 + tg,
+    )
 }
 
 /// Generates the compute shader that decodes `key`'s vertex stream.
@@ -374,6 +472,16 @@ pub fn decode_shader(key: &VertexDecodeKey) -> String {
     for (slot, tex) in key.tex.iter().enumerate() {
         attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base));
     }
+    let nbt = key.nrm.count == 9;
+    if nbt {
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2));
+    }
+    let (binormal_in, tangent_in) = if nbt {
+        ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")
+    } else {
+        ("vec3<f32>(0.0, 1.0, 0.0)", "vec3<f32>(1.0, 0.0, 0.0)")
+    };
 
     let color0_let = match key.clr0 {
         Some(color) => {
@@ -417,15 +525,16 @@ pub fn decode_shader(key: &VertexDecodeKey) -> String {
     }
     for slot in 0..8 {
         stores.push_str(&format!(
-            "    dst[base + {}u] = tc{slot}.x;\n    dst[base + {}u] = tc{slot}.y;\n    dst[base + {}u] = 1.0;\n",
+            "    dst[base + {}u] = texcoords[{slot}].x;\n    dst[base + {}u] = texcoords[{slot}].y;\n    dst[base + {}u] = texcoords[{slot}].z;\n",
             TEXCOORD_BASE + slot as u32 * 3,
             TEXCOORD_BASE + slot as u32 * 3 + 1,
             TEXCOORD_BASE + slot as u32 * 3 + 2
         ));
     }
-    let texcoord_lets: String = (0..8)
-        .map(|slot| format!("    let tc{slot} = fetch_tex{slot}(vidx);\n"))
+    let raw_lets: String = (0..8)
+        .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
+    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key)).collect();
 
     format!(
         r#"@group(0) @binding(0) var<storage, read> src: array<u32>;
@@ -477,7 +586,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let n_len = length(n3);
     let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
 
-{texcoord_lets}
+    let binormal_in = {binormal_in};
+    let tangent_in = {tangent_in};
+    let b3 = vec3<f32>(
+        xf_f32(nrm_base) * binormal_in.x + xf_f32(nrm_base + 1u) * binormal_in.y + xf_f32(nrm_base + 2u) * binormal_in.z,
+        xf_f32(nrm_base + 3u) * binormal_in.x + xf_f32(nrm_base + 4u) * binormal_in.y + xf_f32(nrm_base + 5u) * binormal_in.z,
+        xf_f32(nrm_base + 6u) * binormal_in.x + xf_f32(nrm_base + 7u) * binormal_in.y + xf_f32(nrm_base + 8u) * binormal_in.z);
+    let t3 = vec3<f32>(
+        xf_f32(nrm_base) * tangent_in.x + xf_f32(nrm_base + 1u) * tangent_in.y + xf_f32(nrm_base + 2u) * tangent_in.z,
+        xf_f32(nrm_base + 3u) * tangent_in.x + xf_f32(nrm_base + 4u) * tangent_in.y + xf_f32(nrm_base + 5u) * tangent_in.z,
+        xf_f32(nrm_base + 6u) * tangent_in.x + xf_f32(nrm_base + 7u) * tangent_in.y + xf_f32(nrm_base + 8u) * tangent_in.z);
+
+    var raw_tc: array<vec2<f32>, 8>;
+{raw_lets}
+    let num_texgens = min(load_word_xf(0x103Fu), 8u);
+    var texcoords: array<vec3<f32>, 8>;
+{texgen_blocks}
 {stores}}}
 "#
     )
@@ -702,8 +826,11 @@ mod tests {
         };
         assert!(key.supported());
         key.num_texgens = 1;
-        assert!(!key.supported());
+        assert!(key.supported());
         key.num_texgens = 0;
+        key.nrm_index3 = true;
+        assert!(!key.supported());
+        key.nrm_index3 = false;
         key.pos.count = 2;
         assert!(!key.supported());
     }
@@ -749,8 +876,15 @@ mod shader_validation {
                 format: ScalarFormat::U8,
                 ..Default::default()
             },
+            tex_mtxidx: std::array::from_fn(|i| Attribute {
+                offset: 96 + i as u32,
+                count: 1,
+                format: ScalarFormat::U8,
+                ..Default::default()
+            }),
+            nrm_index3: false,
             ram_base: 0x1000,
-            num_texgens: 0,
+            num_texgens: 8,
         }
     }
 

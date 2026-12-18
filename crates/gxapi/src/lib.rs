@@ -2909,9 +2909,11 @@ mod tests {
                 for k in 0..3 {
                     assert!(
                         close(g.texcoords[tc][k], c.texcoords[tc][k]),
-                        "v{i} tex{tc}[{k}] {} != {}",
+                        "v{i} tex{tc}[{k}] {} != {} (gpu {:?} cpu {:?})",
                         g.texcoords[tc][k],
-                        c.texcoords[tc][k]
+                        c.texcoords[tc][k],
+                        g.texcoords,
+                        c.texcoords
                     );
                 }
             }
@@ -3205,8 +3207,86 @@ mod tests {
             clr1: None,
             tex: [Attribute::default(); 8],
             pnmtxidx: Attribute::default(),
+            tex_mtxidx: [Attribute::default(); 8],
+            nrm_index3: false,
             ram_base: 0,
             num_texgens: 0,
+        };
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
+    }
+
+    const TEX_MTX0: [f32; 12] = [0.5, 0.1, 0.0, 1.0, -0.2, 0.4, 0.0, 2.0, 0.0, 0.0, 0.25, 3.0];
+    const TEX_MTX1: [f32; 12] = [0.3, 0.0, 0.2, -1.0, 0.0, 0.6, 0.1, 0.5, 0.1, 0.0, 0.4, -2.0];
+    const POST_MTX: [f32; 12] = [1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, -0.5, 0.0, 0.0, 1.0, 0.25];
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_texgen() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            common_setup(gx);
+            gx.load_pos_mtx_imm(&POS_MTX, 0);
+            gx.load_nrm_mtx_imm(&NRM_MTX, 0);
+            gx.set_current_mtx(0);
+            gx.load_tex_mtx_imm(&TEX_MTX0, 0, gx::MTX3X4);
+            gx.load_tex_mtx_imm(&TEX_MTX1, 1, gx::MTX3X4);
+            gx.load_tex_mtx_imm(&POST_MTX, 64, gx::MTX3X4);
+            gx.set_num_tex_gens(3);
+            gx.set_tex_coord_gen2(0, gx::TG_MTX3X4, gx::TG_POS, 0, false, 125);
+            gx.set_tex_coord_gen2(1, gx::TG_MTX3X4, gx::TG_TEX0, 1, true, 64);
+            gx.set_tex_coord_gen2(2, gx::TG_BUMP0, gx::TG_TEX0, 2, false, 125);
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0 + 1, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0 + 2, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0 + 1, gx::TEX_ST, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0 + 2, gx::TEX_ST, gx::F32, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, z, s, t) in &[
+                (1.0f32, 2.0f32, 3.0f32, 0.25f32, 0.5f32),
+                (-1.0, 0.5, 2.0, -2.0, 3.5),
+                (0.0, -4.0, 1.5, 7.0, -0.125),
+            ] {
+                gx.position_3f32(x, y, z);
+                gx.normal_3f32(0.6, 0.8, 0.0);
+                gx.color_1u32(0xFF804020);
+                gx.tex_coord_2f32(s, t);
+                gx.tex_coord_2f32(s * 2.0, t * 0.5);
+                gx.tex_coord_2f32(t, s);
+            }
+            gx.end();
+        };
+        let key = VertexDecodeKey {
+            stride: 52,
+            pos: attr(0, 3, ScalarFormat::F32, 0),
+            nrm: attr(12, 3, ScalarFormat::F32, 0),
+            clr0: Some(ColorAttribute {
+                offset: 24,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
+            }),
+            clr1: None,
+            tex: std::array::from_fn(|i| match i {
+                0 => attr(28, 2, ScalarFormat::F32, 0),
+                1 => attr(36, 2, ScalarFormat::F32, 0),
+                2 => attr(44, 2, ScalarFormat::F32, 0),
+                _ => Attribute::default(),
+            }),
+            pnmtxidx: Attribute::default(),
+            tex_mtxidx: [Attribute::default(); 8],
+            nrm_index3: false,
+            ram_base: 0,
+            num_texgens: 3,
         };
         run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
