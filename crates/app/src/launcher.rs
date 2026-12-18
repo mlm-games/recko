@@ -1,10 +1,16 @@
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::rc::Rc;
+
+use futures::stream::Stream;
+use futures::{FutureExt, StreamExt};
 
 use repose_core::{Modifier, PaddingValues, RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
+use crate::cache::LibraryCache;
 use crate::config::Config;
+use crate::library::{self, ScanProgress};
 use crate::game::{CpuMode, Game};
 use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
@@ -33,6 +39,7 @@ pub enum Action {
     InputTab(InputTab),
     ToggleInvert(InvertTarget),
     ToggleInputSettings,
+    Rescan,
 }
 
 /// One row of an open menu.
@@ -72,6 +79,9 @@ pub struct Launcher {
     pub search: Rc<RefCell<TextFieldState>>,
     pub open_menu: Option<Menu>,
     pub config: Config,
+    pub cache: LibraryCache,
+    pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
+    pub runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     pub input_tab: InputTab,
     pub show_input: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
@@ -145,6 +155,70 @@ impl Launcher {
                 },
             ],
         }
+    }
+
+    /// Roots the library scan walks.
+    pub fn library_roots(&self) -> Vec<std::path::PathBuf> {
+        [self.config.gcn_library.clone(), self.config.wii_library.clone()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Show the games the cached library already knows.
+    pub fn adopt_cache(&mut self) {
+        self.games = self.cache.entries.values().map(|entry| entry.game.clone()).collect();
+        self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
+    }
+
+    /// Kick off a library scan on the tokio runtime the app owns.
+    pub fn start_scan(&mut self) {
+        if self.scanning {
+            return;
+        }
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        let _enter = runtime.enter();
+        let roots = self.library_roots();
+        if roots.is_empty() {
+            return;
+        }
+        self.scan_rx = Some(Box::pin(library::scan_library_stream(
+            roots,
+            self.cache.clone(),
+        )));
+        self.scanning = true;
+    }
+
+    /// Apply whatever the scan has produced since the last frame.
+    pub fn poll_scan(&mut self) {
+        let mut ready = Vec::new();
+        if let Some(rx) = self.scan_rx.as_mut() {
+            while let Some(Some(progress)) = rx.next().now_or_never() {
+                ready.push(progress);
+            }
+        }
+        for progress in ready {
+            match progress {
+                ScanProgress::Started { cached, .. } => {
+                    self.games = cached;
+                }
+                ScanProgress::Loaded(game) => self.games.push(*game),
+                ScanProgress::Checkpoint(cache) => self.cache = *cache,
+                ScanProgress::Finished(cache) => {
+                    self.cache = *cache;
+                    self.scanning = false;
+                    self.scan_rx = None;
+                }
+                ScanProgress::Error(err) => {
+                    tracing::warn!(%err, "library scan failed");
+                    self.scanning = false;
+                    self.scan_rx = None;
+                }
+            }
+        }
+        self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
     }
 
     /// Boot the game at `index` into the embedded player.

@@ -60,7 +60,14 @@ fn main() -> anyhow::Result<()> {
         enable_inspector: false,
     };
 
+    let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
     let launcher = std::rc::Rc::new(std::cell::RefCell::new(launcher::Launcher::default()));
+    {
+        let mut launcher = launcher.borrow_mut();
+        launcher.runtime = Some(runtime);
+        launcher.cache = cache::load(&cache::cache_path());
+        launcher.adopt_cache();
+    }
     let actions: launcher::Actions = Default::default();
     let root = {
         let launcher = launcher.clone();
@@ -89,6 +96,7 @@ fn main() -> anyhow::Result<()> {
             }
             let view = {
                 let mut launcher = launcher.borrow_mut();
+                launcher.poll_scan();
                 launcher.sync_query();
                 launcher.view(ctx, &actions)
             };
@@ -107,6 +115,7 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     launcher::Action::ClosePlayer => launcher.borrow_mut().player = None,
+                    launcher::Action::Rescan => launcher.borrow_mut().start_scan(),
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
                     launcher::Action::ToggleInputSettings => {
                         let mut launcher = launcher.borrow_mut();
