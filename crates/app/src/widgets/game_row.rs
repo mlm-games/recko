@@ -1,4 +1,5 @@
-use repose_core::{AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, UnitExt, View};
+use repose_core::{AlignItems, JustifyContent, Modifier, RenderContext, UnitExt, View};
+use repose_material::material3;
 use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 
 use crate::game::Game;
@@ -28,44 +29,25 @@ pub fn game_row(
         game.game_id, game.maker_code, disc_marker, game.file_name
     );
 
-    let info = Column(Modifier::new().gap(3.dp())).child(vec![
-        Text(game.title.clone())
-            .size(16.sp())
-            .color(palette.text)
-            .single_line()
-            .overflow_ellipsize(),
-        Text(meta)
-            .size(11.sp())
-            .color(palette.text_mute)
-            .single_line()
-            .overflow_ellipsize(),
-    ]);
-
-    let centered =
-        |width: f32, child: View| Box(Modifier::new().width(width.dp()).align_items(AlignItems::CENTER)).child(child);
-
-    let body = Row(Modifier::new().gap(16.dp()).align_items(AlignItems::CENTER)).child(vec![
-        cover::cover(palette, game, ctx),
-        Box(Modifier::new().weight(1.0)).child(info),
-        centered(REGION_COL_WIDTH, badge::region_badge(palette, game.region)),
-        centered(PLATFORM_COL_WIDTH, badge::platform_badge(palette, game.platform)),
-        centered(FORMAT_COL_WIDTH, badge::format_badge(palette, game.format)),
+    let badges = Row(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(vec![
+        badge::region_badge(palette, game.region),
+        badge::platform_badge(palette, game.platform),
+        badge::format_badge(palette, game.format),
     ]);
 
     let clicked = actions.clone();
-    Box(Modifier::new()
-        .fill_max_width()
-        .background(if selected { palette.surface } else { Color(0, 0, 0, 0) })
-        .padding_values(PaddingValues {
-            left: 12.dp(),
-            right: 12.dp(),
-            top: 10.dp(),
-            bottom: 10.dp(),
-        })
-        .on_pointer_up(move |_| {
+    material3::SelectableListItem(
+        game.title.clone(),
+        selected,
+        Some(meta),
+        None,
+        Some(cover::cover(palette, game, ctx)),
+        Some(badges),
+        Some(std::rc::Rc::new(move || {
             clicked.borrow_mut().push(crate::launcher::Action::GameClicked(index));
-        }))
-    .child(body)
+        })),
+        material3::ListItemConfig::default(),
+    )
 }
 
 pub fn empty_state(palette: &Palette, msg: &str, hint: &str) -> View {
