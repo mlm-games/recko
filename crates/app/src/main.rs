@@ -9,8 +9,15 @@ use repose_core::{Modifier, RenderContext, UnitExt, View};
 use repose_ui::{Column, Text, ViewExt};
 use tracing_subscriber::EnvFilter;
 
+mod banner;
+mod cache;
+mod config;
+mod game;
 mod keybinds;
+mod library;
+mod library_disc;
 mod theme;
+mod update;
 
 #[derive(Parser, Debug, Clone)]
 #[command(version, about = "Recko: A humble GameCube/Wii emulator")]

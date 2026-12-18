@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use backend_wgpu::sink::TargetAspect;
-use iced::widget::image::Handle;
 use image::dvd::Header;
+use repose_core::{ImageHandle, RenderContext};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,7 +181,7 @@ pub struct Game {
     #[serde(skip)]
     pub game_id_lc: String,
     #[serde(skip, default)]
-    pub banner_handle: Arc<OnceLock<Handle>>,
+    pub banner_handle: Arc<OnceLock<ImageHandle>>,
 }
 
 impl Game {
@@ -288,12 +288,14 @@ impl Game {
         }
     }
 
-    pub fn banner_handle(&self) -> Option<Handle> {
+    pub fn banner_handle(&self, ctx: &RenderContext) -> Option<ImageHandle> {
         let banner = self.banner.as_ref()?;
-        let handle = self
-            .banner_handle
-            .get_or_init(|| Handle::from_rgba(banner.width, banner.height, banner.rgba.clone()));
-        Some(handle.clone())
+        let handle = self.banner_handle.get_or_init(|| {
+            let handle = ctx.alloc_image_handle();
+            ctx.set_image_rgba8(handle, banner.width, banner.height, banner.rgba.clone(), true);
+            handle
+        });
+        Some(*handle)
     }
 }
 
