@@ -374,7 +374,9 @@ impl RenderSink for ThreadedSink {
 
         let action = match action {
             GxAction::Draw(mut draw) if draw.state.is_none() && draw.raw.is_none() => {
-                if let Some(GxAction::Draw(previous)) = self.pending_actions.last_mut() {
+                if let Some(GxAction::Draw(previous)) = self.pending_actions.last_mut()
+                    && previous.raw.is_none()
+                {
                     previous.segments.append(&mut draw.segments);
                     self.immediate_draw_data = Some(draw);
 
@@ -499,6 +501,7 @@ impl RenderSink for ThreadedSink {
         }
 
         let mut draw = self.take_draw_data();
+        draw.raw = None;
         draw.segments.clear();
         draw.segments.extend_from_slice(segments);
         draw.state = state;
@@ -611,15 +614,13 @@ impl RenderSink for ThreadedSink {
         if count == 0 {
             return false;
         }
-        let base = self.scratch.len() as u32;
-
         let mut key = *key;
         key.ram_base = start;
         let mut draw = self.take_draw_data();
         draw.segments.clear();
         for segment in segments {
             draw.segments.push(DrawSegment {
-                base_vertex: segment.base_vertex + base,
+                base_vertex: segment.base_vertex,
                 ..*segment
             });
         }
@@ -1037,15 +1038,13 @@ impl RenderSink for InlineSink {
         if count == 0 {
             return false;
         }
-        let base = self.scratch.len() as u32;
-
         let mut key = *key;
         key.ram_base = start;
         let mut draw = self.take_draw_data();
         draw.segments.clear();
         for segment in segments {
             draw.segments.push(DrawSegment {
-                base_vertex: segment.base_vertex + base,
+                base_vertex: segment.base_vertex,
                 ..*segment
             });
         }
@@ -1078,6 +1077,8 @@ pub fn action_resets_vertex_scratch(action: &GxAction) -> bool {
     match action {
         GxAction::InvalidateStateCaches
         | GxAction::InvalidateCaches
+        | GxAction::InvalidateEfbCopies { .. }
+        | GxAction::InvalidateTexRegion { .. }
         | GxAction::BeginOffscreen { .. }
         | GxAction::EndOffscreen
         | GxAction::FlushFrame

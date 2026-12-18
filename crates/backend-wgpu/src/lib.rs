@@ -1341,6 +1341,10 @@ impl GxRenderer {
         }
 
         self.upload_belt.recall();
+        self.raw_src.clear();
+        self.raw_xf.clear();
+        self.raw_ram.clear();
+        self.raw_xf_last_offset = 0;
 
         Some(submission_index).flatten()
     }

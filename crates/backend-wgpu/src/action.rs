@@ -771,7 +771,7 @@ impl GxRenderer {
                     };
 
                     let previous_index = self.scratch_draws.len().checked_sub(1);
-                    let can_merge = previous_index.is_some_and(|previous| {
+                    let can_merge = !batch_is_raw && previous_index.is_some_and(|previous| {
                         let previous_draw = self.scratch_draws[previous];
                         let previous_draw_start = previous * draw_stride;
                         previous_draw.src_vertex_index + previous_draw.vertex_count == first_vertex
@@ -1001,10 +1001,6 @@ impl GxRenderer {
         self.execute_action_render_pass(device);
 
         self.scratch_indices.clear();
-        self.raw_src.clear();
-        self.raw_xf.clear();
-        self.raw_xf_last_offset = 0;
-        self.raw_ram.clear();
         self.scratch_draws.clear();
         self.scratch_uniform_bytes.clear();
         self.frame_uniform_bytes.clear();
@@ -1262,12 +1258,13 @@ impl GxRenderer {
                     index_count,
                     packed_vertex_byte_offset,
                     packed_vertex_stride,
-                    src_vertex_index: _,
+                    src_vertex_index,
                     uncullable: _,
-                    raw: _,
+                    raw,
                 } = draw;
 
-                let first_vertex = 0u32;
+                let first_vertex = if raw { src_vertex_index } else { 0 };
+
                 let vertex_bytes = u64::from(vertex_count) * u64::from(packed_vertex_stride);
                 let vertex_slice_start = vertex_section_off + u64::from(packed_vertex_byte_offset);
                 let vertex_slice_end = vertex_slice_start + vertex_bytes;
