@@ -5,7 +5,7 @@ use std::rc::Rc;
 use futures::stream::Stream;
 use futures::{FutureExt, StreamExt};
 
-use repose_core::{Modifier, PaddingValues, RenderContext, UnitExt, View};
+use repose_core::{AlignItems, Color, Modifier, PaddingValues, RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
@@ -50,6 +50,7 @@ pub enum Action {
     SetPointerSource(&'static str),
     AdjustSensitivity(f32),
     ToggleSetting(Setting),
+    ToggleAbout,
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,
@@ -128,6 +129,7 @@ pub struct Launcher {
     pub keyboard_tab: KeyboardTab,
     pub capture: Option<KeyTarget>,
     pub show_input: bool,
+    pub show_about: bool,
     pub overlay: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
     pub last_click: Option<(usize, std::time::Instant)>,
@@ -218,6 +220,12 @@ impl Launcher {
                 },
             ],
             Menu::Help => vec![
+                MenuRow::Entry {
+                    label: "About",
+                    checked: None,
+                    action: Action::ToggleAbout,
+                },
+                MenuRow::Separator,
                 MenuRow::Entry {
                     label: "Check for updates",
                     checked: None,
@@ -589,10 +597,95 @@ impl Launcher {
             Scroll(Modifier::new().fill_max_size()).child(list)
         };
 
-        Column(Modifier::new().fill_max_size().background(palette.bg)).child(vec![
+        let main = Column(Modifier::new().fill_max_size().background(palette.bg)).child(vec![
+            menubar::menubar(&palette, self, actions),
             search_bar::search_bar(&palette, &self.search),
             Box(Modifier::new().weight(1.0)).child(body),
             statusbar::statusbar(&palette, self.cpu, self.games.len(), self.scanning, &self.update),
-        ])
+        ]);
+
+        if self.show_about {
+            let close = actions.clone();
+            return ZStack(Modifier::new().fill_max_size()).child(vec![
+                main,
+                overlay::modal(
+                    &palette,
+                    320.0,
+                    24.0,
+                    move || close.borrow_mut().push(Action::ToggleAbout),
+                    about_view(&palette, actions),
+                ),
+            ]);
+        }
+
+        if self.show_input {
+            let close = actions.clone();
+            return ZStack(Modifier::new().fill_max_size()).child(vec![
+                main,
+                overlay::modal(
+                    &palette,
+                    560.0,
+                    12.0,
+                    move || close.borrow_mut().push(Action::ToggleInputSettings),
+                    input_settings::settings(&palette, self, actions),
+                ),
+            ]);
+        }
+
+        main
     }
+}
+
+fn about_view(palette: &Palette, actions: &Actions) -> View {
+    let dim = palette.text_dim;
+    let label = |text: &str, size: f32, color: Color| Text(text.to_owned()).size(size.sp()).color(color);
+
+    let link_actions = actions.clone();
+    let link = Box(Modifier::new().clip_rounded(3.dp()).on_pointer_up(move |_| {
+        link_actions
+            .borrow_mut()
+            .push(Action::OpenUrl("https://github.com/ioncodes/recko"));
+    }))
+    .child(
+        Text("github.com/ioncodes/recko".to_owned())
+            .size(12.sp())
+            .color(palette.accent),
+    );
+
+    let divider = Box(Modifier::new()
+        .fill_max_width()
+        .height(1.dp())
+        .background(palette.border));
+
+    let credits = |title: &str, names: &[&str]| {
+        Column(Modifier::new().gap(2.dp()).align_items(AlignItems::CENTER)).child(
+            std::iter::once(label(title, 13.0, palette.text))
+                .chain(names.iter().map(|name| label(name, 12.0, dim)))
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let close_actions = actions.clone();
+    let close = Box(Modifier::new()
+        .padding_values(PaddingValues {
+            left: 14.dp(),
+            right: 14.dp(),
+            top: 6.dp(),
+            bottom: 6.dp(),
+        })
+        .background(palette.surface)
+        .border(1.dp(), palette.border_2, 6.dp())
+        .on_pointer_up(move |_| close_actions.borrow_mut().push(Action::ToggleAbout)))
+    .child(label("Close", 13.0, palette.text));
+
+    Column(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(vec![
+        label("Recko", 28.0, palette.text),
+        label("GameCube / Wii emulator", 13.0, dim),
+        link,
+        divider,
+        credits("Author", &["Layle"]),
+        credits("Acknowledgements", &["zayd", "vxpm", "hazelwiss", "Dolphin team"]),
+        label(&format!("v{}", env!("CARGO_PKG_VERSION")), 11.0, palette.text_mute),
+        close,
+    ])
 }

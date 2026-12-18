@@ -210,6 +210,10 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
+                    launcher::Action::ToggleAbout => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.show_about = !launcher.show_about;
+                    }
                     launcher::Action::ToggleSetting(setting) => {
                         let mut launcher = launcher.borrow_mut();
                         let config = &mut launcher.config;
