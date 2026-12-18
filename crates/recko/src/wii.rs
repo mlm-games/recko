@@ -396,8 +396,9 @@ impl Wii {
         // Game ID dup.
         emu.mmio.phys_write_u32(0x0000_3180, game_id);
 
-        // Data partition magic + offset (Sonic Colors / NSMBW read these).
-        emu.mmio.phys_write_u32(0x0000_3194, 0x8000_0000);
+        // Data partition type + offset (Sonic Colors / NSMBW read these).
+        // The type is 0, as Dolphin writes it (`Boot_BS2Emu.cpp:577`).
+        emu.mmio.phys_write_u32(0x0000_3194, 0);
         emu.mmio
             .phys_write_u32(0x0000_3198, (dvd.data_partition_offset() >> 2) as u32);
     }
