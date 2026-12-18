@@ -6,7 +6,7 @@ use jit_rt::DataMemory;
 use rustc_hash::FxHashMap;
 
 use crate::jit::cache::{self, CachedBlockDsp};
-use crate::system::{System, SystemId};
+use crate::system::{ExecutionMode, System, SystemId};
 
 use super::Dsp;
 use frontend::DspFrontend;
@@ -64,10 +64,13 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
 
         self.jit.frontend().wait.set(dsp.wait_table[pc as usize]);
 
-        let compilation = self
-            .jit
-            .precompile(dsp, pc as u64)
-            .unwrap_or_else(|error| panic!("DSP JIT block {pc:#06X}: {error}"));
+        let compilation = match self.jit.precompile(dsp, pc as u64) {
+            Ok(compilation) => compilation,
+            Err(error) => {
+                tracing::error!(pc = format!("{pc:#06X}"), %error, "DSP JIT block failed to compile");
+                return false;
+            }
+        };
 
         if !compilation.compiled {
             return false;
@@ -90,7 +93,15 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
         let mut location = system.dsp.registers.pc as u64;
 
         while let Some(missing) = self.jit.run_cached(location, system).expect("DSP JIT execution") {
-            self.compile(&system.dsp, missing as u16);
+            if !self.compile(&system.dsp, missing as u16) {
+                tracing::error!(
+                    pc = format!("{missing:#06X}"),
+                    "DSP block unavailable, falling back to the interpreter"
+                );
+                system.set_execution_mode(ExecutionMode::Interpreter);
+                break;
+            }
+
             location = missing;
         }
 
