@@ -195,6 +195,9 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::PickFolder(platform) => launcher
                         .borrow_mut()
                         .request_pick(launcher::PickRequest::Folder(platform)),
+                    launcher::Action::CaptureBind(target) => {
+                        launcher.borrow_mut().arm_pad_capture(target);
+                    }
                     launcher::Action::PickDol(platform) => {
                         launcher.borrow_mut().request_pick(launcher::PickRequest::Dol(platform))
                     }

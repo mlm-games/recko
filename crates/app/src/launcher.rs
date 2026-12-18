@@ -17,7 +17,7 @@ use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
 use crate::setup::{Field, Setup, SetupResult, Step};
 use crate::theme::Palette;
-use crate::widgets::input_settings::{InputTab, InvertTarget, KeyboardTab};
+use crate::widgets::input_settings::{BindTarget, InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
 
 /// Top-level menus the menubar can open.
@@ -60,6 +60,7 @@ pub enum Action {
     ToggleNunchuk,
     ToggleLeftStickDpad,
     ToggleStickDpad,
+    CaptureBind(BindTarget),
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,
@@ -139,6 +140,8 @@ pub struct Launcher {
     pub input_tab: InputTab,
     pub keyboard_tab: KeyboardTab,
     pub capture: Option<KeyTarget>,
+    pub pad_capture: Option<BindTarget>,
+    pub pad_baseline: u32,
     pub show_input: bool,
     pub show_about: bool,
     pub overlay: bool,
@@ -364,6 +367,39 @@ impl Launcher {
             let _ = tx.send(picked);
         });
         self.pick_rx = Some(rx);
+    }
+
+    /// Arm a controller-button capture for `target`, ignoring buttons that
+    /// are already held.
+    pub fn arm_pad_capture(&mut self, target: BindTarget) {
+        let held = hostinput::sdl::service()
+            .shared
+            .lock()
+            .unwrap()
+            .map(|port| port.state.buttons)
+            .unwrap_or(0);
+        self.pad_capture = Some(target);
+        self.pad_baseline = held;
+    }
+
+    /// Assign the first newly pressed controller button to the armed target.
+    pub fn poll_pad_capture(&mut self) {
+        let Some(target) = self.pad_capture else {
+            return;
+        };
+        let held = hostinput::sdl::service()
+            .shared
+            .lock()
+            .unwrap()
+            .map(|port| port.state.buttons)
+            .unwrap_or(0);
+        self.pad_baseline &= held;
+        let fresh = held & !self.pad_baseline;
+        if let Some(button) = crate::widgets::input_settings::pressed_button(fresh) {
+            *crate::widgets::input_settings::field(&mut self.config.input, target) =
+                Some(hostinput::config::button_name(button).to_owned());
+            self.pad_capture = None;
+        }
     }
 
     /// Open the file dialog a setup field asks for.

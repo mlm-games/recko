@@ -232,14 +232,22 @@ fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions:
     .child(Text(label.to_owned()).size(12.sp()).color(foreground))
 }
 
-fn bind_row(palette: &Palette, label: &str, value: &str) -> View {
+fn bind_row(palette: &Palette, label: &str, value: &str, target: BindTarget, armed: bool, actions: &Actions) -> View {
+    let actions = actions.clone();
     Row(Modifier::new()
         .fill_max_width()
         .gap(8.dp())
-        .align_items(AlignItems::CENTER))
+        .align_items(AlignItems::CENTER)
+        .on_pointer_up(move |_| actions.borrow_mut().push(Action::CaptureBind(target))))
     .child(vec![
         Box(Modifier::new().width(130.dp())).child(Text(label.to_owned()).size(12.sp()).color(palette.text)),
-        Text(value.to_owned()).size(12.sp()).color(palette.text_mute),
+        Text(if armed {
+            "press a button...".to_owned()
+        } else {
+            value.to_owned()
+        })
+        .size(12.sp())
+        .color(if armed { palette.accent } else { palette.text_mute }),
     ])
 }
 
@@ -467,7 +475,16 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
     let binds = Column(Modifier::new().gap(4.dp())).child(
         targets
             .iter()
-            .map(|(target, label)| bind_row(palette, label, &effective(&gc, &wii, *target)))
+            .map(|(target, label)| {
+                bind_row(
+                    palette,
+                    label,
+                    &effective(&gc, &wii, *target),
+                    *target,
+                    launcher.pad_capture == Some(*target),
+                    actions,
+                )
+            })
             .collect::<Vec<_>>(),
     );
 
