@@ -248,6 +248,9 @@ fn decode_pcm(dsp: &mut Dsp, raw_sample: i32, coef1: i32, coef2: i32, mode: Samp
     (val, 2)
 }
 
+const RAW_READ_OVERFLOW_EXCEPTION: u8 = 3;
+const RAW_WRITE_OVERFLOW_EXCEPTION: u8 = 4;
+
 pub fn read_raw<const SYSTEM: SystemId>(dsp: &mut Dsp, ram: RamView<'_>) -> u16 {
     let val = self::fetch_sample_word::<SYSTEM>(dsp, &ram);
 
@@ -260,7 +263,7 @@ pub fn read_raw<const SYSTEM: SystemId>(dsp: &mut Dsp, ram: RamView<'_>) -> u16 
 
     if dsp.accelerator.current_addr.wrapping_sub(1) == dsp.accelerator.end_addr {
         dsp.accelerator.current_addr = dsp.accelerator.start_addr;
-        // TODO: raise DSP exception
+        dsp.pending_exceptions |= 1 << RAW_READ_OVERFLOW_EXCEPTION;
     }
 
     dsp.accelerator.set_current_addr(dsp.accelerator.current_addr);
@@ -274,7 +277,7 @@ pub fn write_raw<const SYSTEM: SystemId>(dsp: &mut Dsp, mut ram: RamViewMut<'_>,
         write_source_byte::<SYSTEM>(dsp, &mut ram, off, (value >> 8) as u8);
         write_source_byte::<SYSTEM>(dsp, &mut ram, off.wrapping_add(1), value as u8);
         dsp.accelerator.current_addr = dsp.accelerator.current_addr.wrapping_add(1);
-        // TODO: raise DSP exception
+        dsp.pending_exceptions |= 1 << RAW_WRITE_OVERFLOW_EXCEPTION;
     } else {
         tracing::warn!(
             addr = format!("{:08X}", dsp.accelerator.current_addr),
