@@ -95,6 +95,12 @@ fn main() -> anyhow::Result<()> {
             let playing = launcher.borrow().player.clone();
             match playing {
                 Some(player) => {
+                    // Clicking after a release re-captures the mouse, and that
+                    // click must not also reach the emulated pad.
+                    if !captured && sched.mouse_primary {
+                        captured = true;
+                        sched.mouse_primary = false;
+                    }
                     let mut hotkeys = Vec::new();
                     game_input.sync(&player, sched, |hotkey| hotkeys.push(hotkey));
                     for hotkey in hotkeys {
