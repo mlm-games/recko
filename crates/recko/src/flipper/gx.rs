@@ -914,6 +914,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn savestate_round_trips() {
+        let mut source = GraphicsProcessor::new();
+        let mut w = crate::savestate::StateWriter::new();
+        source.save_state(&mut w);
+        let bytes = w.into_inner();
+
+        let mut target = GraphicsProcessor::new();
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        target.load_state(&mut r).expect("state loads");
+
+        let mut w2 = crate::savestate::StateWriter::new();
+        target.save_state(&mut w2);
+        assert_eq!(bytes, w2.into_inner(), "save and load must cover the same fields in the same order");
+    }
+
+    #[test]
     fn load_reprimes_xfb_presenter_state() {
         let mut source = GraphicsProcessor::new();
         source.xfb_regions.insert(

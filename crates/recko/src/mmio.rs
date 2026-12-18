@@ -1108,3 +1108,26 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn savestate_round_trips() {
+        let mut source = Mmio::<{ crate::system::GC }>::new();
+        source.ram_write_u32(0x1000, 0xDEAD_BEEF);
+        let mut w = crate::savestate::StateWriter::new();
+        source.save_state(&mut w);
+        let bytes = w.into_inner();
+
+        let mut target = Mmio::<{ crate::system::GC }>::new();
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        target.load_state(&mut r).expect("state loads");
+        assert_eq!(target.ram_read_u32(0x1000), 0xDEAD_BEEF);
+
+        let mut w2 = crate::savestate::StateWriter::new();
+        target.save_state(&mut w2);
+        assert_eq!(bytes, w2.into_inner(), "save and load must cover the same fields in the same order");
+    }
+}
