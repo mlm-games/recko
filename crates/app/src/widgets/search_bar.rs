@@ -1,41 +1,30 @@
-use iced::widget::{container, text_input};
-use iced::{Background, Border, Element, Length, Padding};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use crate::app::Message;
+use repose_core::{Modifier, PaddingValues, TextFieldLineLimits, UnitExt, View};
+use repose_ui::{BasicTextField, Box, TextFieldConfig, TextFieldState, ViewExt};
+
 use crate::theme::Palette;
 
-pub fn search_bar<'a>(palette: &Palette, value: &'a str) -> Element<'a, Message> {
-    let bg = palette.surface;
-    let border = palette.border;
-    let icon = palette.text_mute;
-    let placeholder = palette.text_mute;
-    let value_color = palette.text;
-    let selection = palette.accent;
+pub fn search_bar(palette: &Palette, state: &Rc<RefCell<TextFieldState>>) -> View {
+    let input = BasicTextField(
+        state.clone(),
+        Modifier::new()
+            .fill_max_width()
+            .padding_values(PaddingValues {
+                left: 12.dp(),
+                right: 12.dp(),
+                top: 8.dp(),
+                bottom: 8.dp(),
+            })
+            .background(palette.surface)
+            .border(1.dp(), palette.border, 8.dp()),
+        "Search games",
+        TextFieldConfig {
+            line_limits: TextFieldLineLimits::SingleLine,
+            ..TextFieldConfig::default()
+        },
+    );
 
-    let input = text_input("Search games", value)
-        .on_input(Message::SearchChanged)
-        .padding(Padding::from([8, 12]))
-        .size(14)
-        .style(move |_, _status| text_input::Style {
-            background: Background::Color(bg),
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            icon,
-            placeholder,
-            value: value_color,
-            selection,
-        });
-
-    container(input)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 10.0,
-            right: 10.0,
-            bottom: 10.0,
-            left: 10.0,
-        })
-        .into()
+    Box(Modifier::new().fill_max_width().padding(10.dp())).child(input)
 }
