@@ -105,7 +105,7 @@ impl super::device::ExiDevice for ExiMacronix {
             IPL_START..=IPL_END => {
                 if !self.is_write() {
                     let offset = (addr as usize + self.cursor) % self.rom.len().max(1);
-                    *byte = self.rom[offset];
+                    *byte = self.rom.get(offset).copied().unwrap_or(0);
                     tracing::debug!(
                         addr = format!("{:06X}", addr),
                         cursor = self.cursor,
@@ -163,8 +163,9 @@ impl super::device::ExiDevice for ExiMacronix {
         match addr {
             IPL_START..=IPL_END => {
                 let start = addr as usize;
+                let len = self.rom.len().max(1);
                 for (i, b) in buf.iter_mut().enumerate() {
-                    *b = self.rom[start + i];
+                    *b = self.rom.get((start + i) % len).copied().unwrap_or(0);
                 }
                 tracing::debug!(
                     addr = format!("{:06X}", addr),
