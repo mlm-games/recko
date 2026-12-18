@@ -33,22 +33,19 @@ pub fn process(file: &str, output: Option<&str>, action: Action) {
 
     scramble(&mut data);
 
-    let out_path = match output {
-        Some(p) => p.to_string(),
-        None => {
-            let p = Path::new(file);
-            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = p
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            let suffix = match action {
-                Action::Encode => ".encoded",
-                Action::Decode => ".decoded",
-            };
-            format!("{}{}{}", stem, suffix, ext)
-        }
-    };
+    let out_path = crate::resolve_output(file, output, |name| {
+        let p = Path::new(name);
+        let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = p
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let suffix = match action {
+            Action::Encode => ".encoded",
+            Action::Decode => ".decoded",
+        };
+        format!("{}{}{}", stem, suffix, ext)
+    });
 
     fs::write(&out_path, &data).unwrap_or_else(|e| {
         eprintln!("failed to write {}: {}", out_path, e);
