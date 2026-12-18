@@ -108,25 +108,37 @@ impl AccessPoint {
     }
 
     pub(super) fn receive(&mut self, bytes: &[u8]) -> Reply {
-        let frame = GenericFrame::new(bytes, false).expect("invalid outgoing Wi-Fi frame");
+        let Ok(frame) = GenericFrame::new(bytes, false) else {
+            tracing::error!("invalid outgoing Wi-Fi frame");
+            return Reply::default();
+        };
         if frame.address_1() != BSSID {
             return Reply::default();
         }
 
         if let Some(request) = frame.parse_to_typed::<AuthenticationFrame>() {
-            return self.authenticate(request.expect("invalid Wi-Fi authentication request"));
+            let Ok(request) = request else {
+                tracing::error!("invalid Wi-Fi authentication request");
+                return Reply::default();
+            };
+            return self.authenticate(request);
         }
 
         if let Some(request) = frame.parse_to_typed::<AssociationRequestFrame>() {
-            return self.associate(request.expect("invalid Wi-Fi association request"));
+            let Ok(request) = request else {
+                tracing::error!("invalid Wi-Fi association request");
+                return Reply::default();
+            };
+            return self.associate(request);
         }
 
         match frame.frame_control_field().frame_type() {
             FrameType::Data(DataFrameSubtype::Null) => self.acknowledge_data(frame.address_2()),
             FrameType::Data(DataFrameSubtype::Data) => {
-                let request = bytes
-                    .pread_with::<DataFrame>(0, false)
-                    .expect("invalid Wi-Fi data frame");
+                let Ok(request) = bytes.pread_with::<DataFrame>(0, false) else {
+                    tracing::error!("invalid Wi-Fi data frame");
+                    return Reply::default();
+                };
                 self.receive_data(request)
             }
             kind => {
@@ -163,14 +175,12 @@ impl AccessPoint {
     }
 
     fn authenticate(&mut self, request: AuthenticationFrame) -> Reply {
-        assert_eq!(
-            request.body.authentication_algorithm_number,
-            IEEE80211AuthenticationAlgorithmNumber::OpenSystem
-        );
-        assert_eq!(
-            request.body.authentication_transaction_sequence_number,
-            AUTHENTICATION_REQUEST_SEQUENCE
-        );
+        if request.body.authentication_algorithm_number != IEEE80211AuthenticationAlgorithmNumber::OpenSystem
+            || request.body.authentication_transaction_sequence_number != AUTHENTICATION_REQUEST_SEQUENCE
+        {
+            tracing::error!("unsupported Wi-Fi authentication request");
+            return Reply::default();
+        }
 
         let station = request.header.transmitter_address;
         self.reset_network();
@@ -194,11 +204,10 @@ impl AccessPoint {
 
     fn associate(&mut self, request: AssociationRequestFrame) -> Reply {
         let station = request.header.transmitter_address;
-        assert_eq!(
-            self.station.as_ref().map(Station::address),
-            Some(station),
-            "Wi-Fi association before authentication"
-        );
+        if self.station.as_ref().map(Station::address) != Some(station) {
+            tracing::error!("Wi-Fi association before authentication");
+            return Reply::default();
+        }
 
         let response = AssociationResponseFrame {
             header: self.header(station),
@@ -242,12 +251,15 @@ impl AccessPoint {
             return reply;
         }
 
-        assert!(
-            frame.header.fcf_flags.to_ds() && !frame.header.fcf_flags.from_ds(),
-            "unsupported Wi-Fi data direction"
-        );
+        if !frame.header.fcf_flags.to_ds() || frame.header.fcf_flags.from_ds() {
+            tracing::error!("unsupported Wi-Fi data direction");
+            return reply;
+        }
 
-        let payload = frame.payload.expect("Wi-Fi data frame without a payload");
+        let Some(payload) = frame.payload else {
+            tracing::error!("Wi-Fi data frame without a payload");
+            return reply;
+        };
         let Some((protocol, packet)) = decapsulate(payload) else {
             tracing::error!("unsupported Wi-Fi LLC header");
             return reply;
