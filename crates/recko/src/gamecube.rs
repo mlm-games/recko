@@ -98,13 +98,26 @@ impl GameCube {
         let apploader_code_start = image::dvd::DVD_APPLOADER_OFFSET + 0x20;
         let apploader_size = (dvd.apploader().size.get() + dvd.apploader().trailer_size.get()) as usize;
         let apploader_entry = dvd.apploader().entrypoint.get();
-        dvd.read_disc_into(
-            apploader_code_start,
-            &mut emulator.mmio.ram[APPLOADER_LOAD as usize..][..apploader_size],
-        );
+        match emulator
+            .mmio
+            .ram
+            .get_mut(APPLOADER_LOAD as usize..)
+            .and_then(|rest| rest.get_mut(..apploader_size))
+        {
+            Some(dst) => dvd.read_disc_into(apploader_code_start, dst),
+            None => tracing::warn!(apploader_size, "apploader does not fit in RAM"),
+        }
 
         // Load custom IPL binary into RAM
-        emulator.mmio.ram[IPL_LOAD as usize..][..IPL_HLE.len()].copy_from_slice(IPL_HLE);
+        match emulator
+            .mmio
+            .ram
+            .get_mut(IPL_LOAD as usize..)
+            .and_then(|rest| rest.get_mut(..IPL_HLE.len()))
+        {
+            Some(dst) => dst.copy_from_slice(IPL_HLE),
+            None => tracing::warn!(len = IPL_HLE.len(), "custom IPL does not fit in RAM"),
+        }
 
         // R0 = apploader entry (read by IPL)
         emulator.gekko.gprs[0] = apploader_entry;
