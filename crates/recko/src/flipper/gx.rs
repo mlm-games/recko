@@ -854,6 +854,7 @@ impl GraphicsProcessor {
         self.cached_material_color = r.pod()?;
         self.cached_lights = r.pod()?;
 
+        self.pending_efb_writeback_ranges.clear();
         self.dl_scratch.clear();
         self.draw_batch_data.clear();
         self.draw_batch_entries.clear();

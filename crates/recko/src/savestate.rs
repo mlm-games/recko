@@ -2,7 +2,7 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 6;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -293,6 +293,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         // Version 5 preserves drive errors across command completion and RequestError.
         w.u32(self.di.drive_error);
         w.bool(self.di.pending_device_error);
+        // Version 6 keeps the vertex array endianness mask across loads.
+        w.u32(self.gx.array_le_mask);
 
         self::pack(SYSTEM, &w.into_inner())
     }
@@ -336,6 +338,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.gx.load_tmem_tail(&mut r, version >= 4)?;
         self.di.drive_error = if version >= 5 { r.u32()? } else { 0 };
         self.di.pending_device_error = if version >= 5 { r.bool()? } else { false };
+        self.gx.array_le_mask = if version >= 6 { r.u32()? } else { 0 };
 
         if r.remaining() != 0 {
             return Err(StateError::Corrupt("trailing data"));
