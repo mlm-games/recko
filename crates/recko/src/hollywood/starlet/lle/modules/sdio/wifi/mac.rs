@@ -266,7 +266,7 @@ impl Mac {
                     OBJECT_INCREMENT_STREAM => self
                         .object_address
                         .set_index(self.object_address.index().wrapping_add(1)),
-                    mode => unimplemented!("Wi-Fi object write increment mode {mode}"),
+                    mode => tracing::warn!(mode, "unsupported Wi-Fi object write increment mode"),
                 }
             }
             CFP_START | CFP_START_LOW => self.cfp_start = value,
