@@ -36,14 +36,21 @@ impl ChunkedData {
     }
 
     pub fn slice(&self, range: Range<usize>) -> Cow<'_, [u8]> {
+        let len = range.end.saturating_sub(range.start);
         let chunk = range.start / self.chunk_size;
         let start = range.start % self.chunk_size;
 
-        if start + range.len() <= self.chunk_size {
-            return Cow::Borrowed(&self.chunks[chunk][start..start + range.len()]);
+        if range.end <= self.len
+            && self.chunks.get(chunk).is_some_and(|chunk| {
+                start
+                    .checked_add(len)
+                    .is_some_and(|end| end <= self.chunk_size && end <= chunk.len())
+            })
+        {
+            return Cow::Borrowed(&self.chunks[chunk][start..start + len]);
         }
 
-        let mut buf = vec![0; range.len()];
+        let mut buf = vec![0; len];
         self.read(range.start, &mut buf);
         Cow::Owned(buf)
     }
@@ -52,7 +59,12 @@ impl ChunkedData {
         let mut done = 0;
 
         while done < buf.len() {
-            let position = offset + done;
+            let Some(position) = offset.checked_add(done) else {
+                break;
+            };
+            if position >= self.len {
+                break;
+            }
             let chunk = &self.chunks[position / self.chunk_size];
             let start = position % self.chunk_size;
             let count = (chunk.len() - start).min(buf.len() - done);
@@ -60,6 +72,8 @@ impl ChunkedData {
             buf[done..done + count].copy_from_slice(&chunk[start..start + count]);
             done += count;
         }
+
+        buf[done..].fill(0);
     }
 
     pub fn into_vec(mut self) -> Vec<u8> {
