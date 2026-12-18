@@ -1,5 +1,16 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::game::{CpuMode, Game};
 use crate::theme::{Mode, Palette};
+
+/// UI actions the Repose views queue while building; the root drains them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    GameClicked(usize),
+}
+
+pub type Actions = Rc<RefCell<Vec<Action>>>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum UpdateState {
