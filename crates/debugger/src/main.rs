@@ -238,6 +238,8 @@ fn run<const SYSTEM: SystemId>(
 
     emulator.apply_host_input(&input);
 
+    emulator.apply_host_input(&input);
+
     let shutdown = Arc::new(AtomicBool::new(false));
     {
         let shutdown = shutdown.clone();
@@ -271,8 +273,14 @@ fn run<const SYSTEM: SystemId>(
     let root = ui::root(emulator.clone(), input, ui, shared_render, shutdown, game_id.clone());
     repose_platform::run_desktop_app_with_config(root, config).expect("failed to run the Repose app");
 
-    if let Some(ref id) = game_id {
-        match emulator.borrow().save_jit_cache(id) {
+    finish_session(&mut emulator.borrow_mut(), game_id.as_deref());
+
+    std::mem::forget(emulator);
+}
+
+fn finish_session<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, game_id: Option<&str>) {
+    if let Some(id) = game_id {
+        match emulator.save_jit_cache(id) {
             Ok((ppc, dsp, vtx)) => {
                 eprintln!("saved JIT cache: ppc {ppc} dsp {dsp} vtx {vtx}");
             }
@@ -280,9 +288,7 @@ fn run<const SYSTEM: SystemId>(
         }
     }
 
-    emulator.borrow_mut().audio_sink = Box::new(EmptyAudioSink);
-
-    std::mem::forget(emulator);
+    emulator.audio_sink = Box::new(EmptyAudioSink);
 }
 
 fn initial_window_size(target_aspect: TargetAspect) -> (u32, u32) {

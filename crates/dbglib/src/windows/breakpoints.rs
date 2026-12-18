@@ -4,7 +4,9 @@ use std::rc::Rc;
 use repose_core::{AlignItems, Dp, Modifier, View};
 use repose_ui::{Column, Row, TextFieldState, ViewExt};
 
-use super::{ActionQueue, WindowAction, caption, checkbox, fixed, mono, push_action, separator, text_input, vscroll};
+use super::{
+    ActionQueue, WindowAction, caption, checkbox, fixed, mono, push_action, separator, text_input_hint, vscroll,
+};
 use crate::Debugger;
 
 pub fn breakpoints_window(
@@ -52,7 +54,8 @@ pub fn breakpoints_window(
     };
 
     Column(Modifier::new().fill_max_size().gap(Dp(4.0))).child((
-        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((text_input(addr_input, 100.0), add)),
+        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER))
+            .child((text_input_hint(addr_input, 100.0, "address"), add)),
         separator(),
         list,
     ))

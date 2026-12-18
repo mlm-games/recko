@@ -33,7 +33,6 @@ enum Menu {
     Help,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn root<const SYSTEM: SystemId>(
     emulator: Rc<RefCell<System<SYSTEM>>>,
     input: HostInput,
@@ -60,11 +59,7 @@ pub fn root<const SYSTEM: SystemId>(
         last_frame = now;
 
         if shutdown.load(Ordering::Relaxed) {
-            let mut emu = emulator.borrow_mut();
-            if let Some(id) = game_id.as_deref() {
-                let _ = emu.save_jit_cache(id);
-            }
-            emu.audio_sink = Box::new(recko::audio::EmptyAudioSink);
+            crate::finish_session(&mut emulator.borrow_mut(), game_id.as_deref());
             std::process::exit(0);
         }
 
@@ -361,7 +356,7 @@ fn default_geometry(kind: WindowKind) -> (f32, f32, f32, f32) {
     let (x, y) = match kind {
         WindowKind::Cpu => (16.0, 36.0),
         WindowKind::Controls => (16.0, 504.0),
-        WindowKind::About => (884.0, 36.0),
+        WindowKind::About => (250.0, 504.0),
         _ => (120.0 + index * 22.0, 64.0 + index * 16.0),
     };
     let (w, h) = match kind {
@@ -377,7 +372,7 @@ fn default_geometry(kind: WindowKind) -> (f32, f32, f32, f32) {
         WindowKind::Breakpoints => (380.0, 300.0),
         WindowKind::FifoRecorder => (320.0, 260.0),
         WindowKind::Lua => (680.0, 500.0),
-        WindowKind::About => (320.0, 280.0),
+        WindowKind::About => (320.0, 200.0),
     };
     (x, y, w, h)
 }
@@ -448,7 +443,7 @@ fn key_event(
         }
     }
 
-    if focused {
+    if focused && pressed {
         return;
     }
 
@@ -726,8 +721,8 @@ fn menu_dropdown(menu: Menu, ui: &DebuggerUi, menu_state: &Rc<RefCell<Option<Men
 
     let x = match menu {
         Menu::Emulator => 6.0,
-        Menu::Windows => 78.0,
-        Menu::Help => 152.0,
+        Menu::Windows => 82.0,
+        Menu::Help => 156.0,
     };
 
     ReposeBox(
@@ -752,7 +747,12 @@ fn notice(ui: &DebuggerUi) -> Option<View> {
         Column(
             Modifier::new()
                 .fill_max_width()
-                .padding(Dp(12.0))
+                .padding_values(PaddingValues {
+                    left: Dp(12.0),
+                    right: Dp(12.0),
+                    top: Dp(36.0),
+                    bottom: Dp(12.0),
+                })
                 .align_items(AlignItems::CENTER)
                 .justify_content(JustifyContent::START),
         )

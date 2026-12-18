@@ -4,10 +4,9 @@ use std::rc::Rc;
 use repose_core::{AlignItems, Dp, Modifier, Sp, View};
 use repose_ui::{Column, Row, Text, TextFieldState, TextStyle, ViewExt};
 
-use super::{ActionQueue, WindowAction, push_action, separator, text_input, vscroll_fill, wide_button};
+use super::{ActionQueue, WindowAction, push_action, separator, text_input_hint, vscroll_fill, wide_button};
 use crate::EmulatorState;
 
-#[allow(clippy::too_many_arguments)]
 pub fn controls_window(
     state: EmulatorState,
     run_until_addr_input: &Rc<RefCell<TextFieldState>>,
@@ -71,7 +70,7 @@ pub fn controls_window(
             ),
             separator(),
             Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                text_input(run_until_addr_input, 90.0),
+                text_input_hint(run_until_addr_input, 90.0, "address"),
                 super::button("Run", true, run_until),
             )),
             separator(),

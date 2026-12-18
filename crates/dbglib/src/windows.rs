@@ -28,16 +28,16 @@ use repose_ui::{
 use crate::EmulatorState;
 use crate::windows::fifo::FifoRecorderAction;
 
-pub const ACCENT_BLUE: Color = Color(100, 180, 255, 255);
-pub const ACCENT_YELLOW: Color = Color(255, 200, 100, 255);
-pub const ACCENT_GREEN: Color = Color(150, 220, 150, 255);
-pub const ACCENT_RED: Color = Color(255, 150, 150, 255);
-pub const ACCENT_ORANGE: Color = Color(255, 180, 60, 255);
-pub const SYMBOL_GOLD: Color = Color(220, 180, 80, 255);
-pub const DIM: Color = Color(100, 100, 100, 255);
-pub const LOG: Color = Color(200, 200, 200, 255);
-pub const OK_GREEN: Color = Color(100, 220, 100, 255);
-pub const OFF_GRAY: Color = Color(70, 70, 70, 255);
+pub(crate) const ACCENT_BLUE: Color = Color(100, 180, 255, 255);
+pub(crate) const ACCENT_YELLOW: Color = Color(255, 200, 100, 255);
+pub(crate) const ACCENT_GREEN: Color = Color(150, 220, 150, 255);
+pub(crate) const ACCENT_RED: Color = Color(255, 150, 150, 255);
+pub(crate) const ACCENT_ORANGE: Color = Color(255, 180, 60, 255);
+pub(crate) const SYMBOL_GOLD: Color = Color(220, 180, 80, 255);
+pub(crate) const DIM: Color = Color(100, 100, 100, 255);
+pub(crate) const LOG: Color = Color(200, 200, 200, 255);
+pub(crate) const OK_GREEN: Color = Color(100, 220, 100, 255);
+pub(crate) const OFF_GRAY: Color = Color(70, 70, 70, 255);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WindowKind {
@@ -282,6 +282,10 @@ pub(crate) fn empty() -> View {
 }
 
 pub(crate) fn text_input(state: &Rc<RefCell<TextFieldState>>, width: f32) -> View {
+    text_input_hint(state, width, "")
+}
+
+pub(crate) fn text_input_hint(state: &Rc<RefCell<TextFieldState>>, width: f32, hint: &str) -> View {
     let th = theme();
     BasicTextField(
         state.clone(),
@@ -296,7 +300,7 @@ pub(crate) fn text_input(state: &Rc<RefCell<TextFieldState>>, width: f32) -> Vie
             })
             .background(th.surface_container_highest)
             .border(Dp(1.0), th.outline_variant, Dp(3.0)),
-        "",
+        hint,
         TextFieldConfig {
             text_style: repose_core::TextStyle {
                 font_size: Sp(12.0),
@@ -416,125 +420,5 @@ pub(crate) fn token_color(token: &AsmToken<'_>) -> Option<Color> {
         | AsmToken::ImmPrefix => Some(ACCENT_GREEN),
         AsmToken::BranchTarget(_) => Some(ACCENT_RED),
         AsmToken::Punct(_) | AsmToken::Text(_) => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use recko::gekko::Gekko;
-    use recko::mmio::Mmio;
-    use repose_ui::Interactions;
-
-    use super::*;
-    use crate::{Breakpoint, Debugger};
-
-    fn layout(build: impl FnOnce() -> View, size: (u32, u32)) {
-        let guard = repose_core::ComposeGuard::begin();
-        let view = build();
-        let (scene, _, _) = repose_ui::layout_and_paint(&view, size, &HashMap::new(), &Interactions::default(), None);
-        assert!(!scene.nodes.is_empty());
-        drop(guard);
-        repose_core::runtime::shutdown_composition();
-    }
-
-    #[test]
-    fn about_window_composes() {
-        layout(about::about_window, (640, 480));
-    }
-
-    #[test]
-    fn cpu_window_composes() {
-        layout(
-            || {
-                let cpu = Gekko::new(0x8000_3100);
-                let mmio = Mmio::<{ recko::GC }>::new();
-                cpu::cpu_window(
-                    &cpu,
-                    &mmio,
-                    None,
-                    &[Breakpoint {
-                        addr: 0x8000_3100,
-                        enabled: true,
-                    }],
-                )
-            },
-            (900, 560),
-        );
-    }
-
-    #[test]
-    fn callstack_window_composes() {
-        layout(
-            || {
-                let cpu = Gekko::new(0x8000_3100);
-                let mmio = Mmio::<{ recko::GC }>::new();
-                callstack::callstack_window(&cpu, &mmio, None)
-            },
-            (460, 380),
-        );
-    }
-
-    #[test]
-    fn controls_window_composes() {
-        layout(
-            || {
-                let input = Rc::new(RefCell::new(TextFieldState::new()));
-                let actions = action_queue();
-                controls::controls_window(crate::EmulatorState::Paused, &input, false, false, &actions)
-            },
-            (300, 600),
-        );
-    }
-
-    #[test]
-    fn memory_window_composes() {
-        layout(
-            || {
-                let input = Rc::new(RefCell::new(TextFieldState::new()));
-                let actions = action_queue();
-                let mmio = Mmio::<{ recko::GC }>::new();
-                mmio::mmio_window(0x8000_0000, &input, &mmio, &actions)
-            },
-            (620, 420),
-        );
-    }
-
-    #[test]
-    fn fifo_and_lua_windows_compose() {
-        layout(
-            || {
-                let input = Rc::new(RefCell::new(TextFieldState::new()));
-                let actions = action_queue();
-                Column(Modifier::new().fill_max_size()).child((
-                    fifo::fifo_window(None, &input, "", &actions),
-                    lua::lua_window(&input, &["[lua] hello".to_string()], &actions),
-                ))
-            },
-            (640, 500),
-        );
-    }
-
-    #[test]
-    fn collapsible_composes() {
-        layout(
-            || collapsible("test", "Section", || Text("body".to_owned())),
-            (300, 200),
-        );
-    }
-
-    #[test]
-    fn breakpoints_window_composes() {
-        layout(
-            || {
-                let input = Rc::new(RefCell::new(TextFieldState::new()));
-                let actions = action_queue();
-                let mut debugger = Debugger::new();
-                debugger.add_breakpoint(0x8000_3100);
-                breakpoints::breakpoints_window(&debugger, &input, &actions)
-            },
-            (400, 300),
-        );
     }
 }

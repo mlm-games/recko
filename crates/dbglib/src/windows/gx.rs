@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use glam::{Mat3, Mat4, Vec3};
 use recko::SystemId;
@@ -7,8 +9,9 @@ use recko::flipper::gx::GraphicsProcessor;
 use recko::flipper::gx::draw::{TextureDescriptor, TlutRef};
 use recko::mmio::Mmio;
 use repose_core::input::PhysicalKey;
-use repose_core::{AlignItems, Dp, ImageHandle, Modifier, RenderContext, Sp, Vec2, View};
-use repose_ui::{Column, Image, Row, Text, TextStyle, ViewExt};
+use repose_core::locals::theme;
+use repose_core::{AlignItems, Color, Dp, ImageHandle, Modifier, RenderContext, Sp, Vec2, View};
+use repose_ui::{Box as ReposeBox, Column, Image, Row, Text, TextStyle, ViewExt};
 
 use super::{ActionQueue, WindowAction, caption, collapsible, fixed, mono, push_action, separator, vscroll_fill};
 
@@ -149,11 +152,11 @@ impl TexturePreviewCache {
             recko::flipper::gx::texture::decode_to_rgba(ram, tex.width, tex.height, tex.format, palette, tlut.format);
 
         let handle = if let Some((_, old)) = self.entries.remove(&slot) {
-            ctx.set_image_rgba8(old, tex.width, tex.height, rgba, false);
+            ctx.set_image_rgba8(old, tex.width, tex.height, rgba, true);
             old
         } else {
             let handle = ctx.alloc_image_handle();
-            ctx.set_image_rgba8(handle, tex.width, tex.height, rgba, false);
+            ctx.set_image_rgba8(handle, tex.width, tex.height, rgba, true);
             handle
         };
         self.entries.insert(slot, (key, handle));
@@ -173,7 +176,7 @@ fn texture_preview(
     let key = (tex.ram_addr, tex.width, tex.height, tlut.tmem_offset);
     let handle = cache.image(ctx, slot, key, tex, ram, palette, tlut);
 
-    let scale = 256.0 / tex.width.max(tex.height) as f32;
+    let scale = 256.0 / tex.width.max(tex.height).max(1) as f32;
 
     Column(Modifier::new().gap(Dp(2.0))).child((
         Image(
@@ -203,6 +206,41 @@ fn matrix_grid(m: [[f32; 4]; 4]) -> View {
     )
 }
 
+fn speed_slider(speed: f32, actions: &ActionQueue) -> View {
+    const MIN: f32 = 0.01;
+    const MAX: f32 = 1_000_000.0;
+    const WIDTH: f32 = 120.0;
+
+    let th = theme();
+    let actions = actions.clone();
+    let current = Rc::new(Cell::new(speed));
+    let frac = ((speed.clamp(MIN, MAX).log10() - MIN.log10()) / (MAX.log10() - MIN.log10())).clamp(0.0, 1.0);
+
+    let track = ReposeBox(
+        Modifier::new()
+            .width(Dp(WIDTH))
+            .height(Dp(10.0))
+            .background(th.surface_container_highest)
+            .border(Dp(1.0), th.outline, Dp(5.0))
+            .draggable(move |delta: Vec2| {
+                let next = (current.get() * 1.01f32.powf(delta.x)).clamp(MIN, MAX);
+                if next != current.get() {
+                    current.set(next);
+                    push_action(&actions, WindowAction::SetFreecamSpeed(next));
+                }
+            }),
+    )
+    .child(ReposeBox(
+        Modifier::new()
+            .absolute_offset(Dp((WIDTH - 10.0) * frac), Dp(-1.0))
+            .size(Dp(8.0), Dp(10.0))
+            .background(th.primary)
+            .border(Dp(0.0), Color::TRANSPARENT, Dp(4.0)),
+    ));
+
+    Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((track, mono(format!("{speed:.1}"))))
+}
+
 pub fn gx_window<const SYSTEM: SystemId>(
     gx: &GraphicsProcessor,
     mmio: &Mmio<SYSTEM>,
@@ -223,16 +261,9 @@ pub fn gx_window<const SYSTEM: SystemId>(
         super::labeled_checkbox("Unlock camera", freecam_enabled, move || {
             push_action(&enabled_actions, WindowAction::SetFreecamEnabled(!freecam_enabled));
         }),
-        Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             Text("Speed".to_owned()).size(Sp(12.0)),
-            repose_ui::DragValue(
-                freecam_speed,
-                (0.01, 1_000_000.0),
-                (freecam_speed * 0.02).max(0.01),
-                move |v| {
-                    push_action(&speed_actions, WindowAction::SetFreecamSpeed(v));
-                },
-            ),
+            speed_slider(freecam_speed, &speed_actions),
         )),
         super::button("Reset view", true, move || {
             push_action(&reset_actions, WindowAction::ResetFreecam);

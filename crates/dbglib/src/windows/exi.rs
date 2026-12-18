@@ -177,7 +177,7 @@ fn show_channel(ch: &ChannelInfo) -> View {
             "RW",
             value(ch.transfer_type),
             "TLEN",
-            value(format!("{} B", ch.transfer_length + 1)),
+            value(format!("{} B", u16::from(ch.transfer_length) + 1)),
         ),
         separator(),
         field_row("Addr", value(format!("{:#010X}", ch.dma_addr)), "", empty()),
@@ -189,7 +189,7 @@ fn show_channel(ch: &ChannelInfo) -> View {
 pub fn exi_window(exi: &ExternalInterface) -> View {
     vscroll_fill(
         "exi:body",
-        Row(Modifier::new().fill_max_size().gap(Dp(8.0))).child(
+        Row(Modifier::new().fill_max_width().gap(Dp(8.0))).child(
             (0..3)
                 .map(|i| {
                     let ch = channel_info(exi, i);
