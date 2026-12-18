@@ -44,6 +44,7 @@ impl InputManager {
     fn refresh(&mut self, config: &InputConfig) {
         self.gc_profile = config.gc_profile();
         self.wii_profile = config.wii_profile();
+        self.service = config.gamepads.then(sdl::service);
         self.sync_motion_settings();
     }
 
