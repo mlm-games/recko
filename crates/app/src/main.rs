@@ -210,6 +210,21 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
+                    launcher::Action::ToggleNunchuk => {
+                        let mut launcher = launcher.borrow_mut();
+                        let wii = &mut launcher.config.input.wii;
+                        wii.nunchuk_attached = Some(!wii.nunchuk_attached.unwrap_or(true));
+                    }
+                    launcher::Action::ToggleLeftStickDpad => {
+                        let mut launcher = launcher.borrow_mut();
+                        let wii = &mut launcher.config.input.wii;
+                        wii.left_stick_dpad = Some(!wii.left_stick_dpad.unwrap_or(false));
+                    }
+                    launcher::Action::ToggleStickDpad => {
+                        let mut launcher = launcher.borrow_mut();
+                        let wii = &mut launcher.config.input.wii;
+                        wii.stick_dpad = Some(!wii.stick_dpad.unwrap_or(false));
+                    }
                     launcher::Action::WiiPreset(id) => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.config.select_wii_preset(id);

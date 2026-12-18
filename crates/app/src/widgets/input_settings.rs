@@ -324,6 +324,24 @@ fn preset_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -> 
     ])
 }
 
+fn toggles_section(palette: &Palette, config: &InputConfig, actions: &Actions) -> View {
+    let nunchuk = config.wii.nunchuk_attached.unwrap_or(true);
+    let left_stick = config.wii.left_stick_dpad.unwrap_or(false);
+    let stick = config.wii.stick_dpad.unwrap_or(false);
+
+    Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(vec![
+        chip(palette, "Nunchuk", nunchuk, Action::ToggleNunchuk, actions),
+        chip(
+            palette,
+            "Left stick D-pad",
+            left_stick,
+            Action::ToggleLeftStickDpad,
+            actions,
+        ),
+        chip(palette, "Stick D-pad", stick, Action::ToggleStickDpad, actions),
+    ])
+}
+
 fn pointer_section(palette: &Palette, config: &InputConfig, actions: &Actions) -> View {
     let current = config.wii.pointer.as_deref().unwrap_or("auto");
     let sources = Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(
@@ -483,6 +501,7 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
         if tab == InputTab::Wii {
             Column(Modifier::new().gap(8.dp())).child(vec![
                 preset_section(palette, launcher, actions),
+                toggles_section(palette, config, actions),
                 pointer_section(palette, config, actions),
             ])
         } else {
