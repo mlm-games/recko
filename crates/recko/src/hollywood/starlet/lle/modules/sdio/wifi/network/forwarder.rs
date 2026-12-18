@@ -243,9 +243,14 @@ impl Forwarder {
 
     pub(super) fn receive_tcp(&mut self, ip: &Ipv4Repr, packet: &Ipv4Packet<&[u8]>) {
         let checksums = ChecksumCapabilities::default();
-        let tcp_packet = TcpPacket::new_checked(packet.payload()).expect("invalid forwarded TCP packet");
-        let tcp = TcpRepr::parse(&tcp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums)
-            .expect("invalid forwarded TCP checksum");
+        let Ok(tcp_packet) = TcpPacket::new_checked(packet.payload()) else {
+            tracing::error!("invalid forwarded TCP packet");
+            return;
+        };
+        let Ok(tcp) = TcpRepr::parse(&tcp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums) else {
+            tracing::error!("invalid forwarded TCP checksum");
+            return;
+        };
         let flow = Flow::new(ip, tcp.src_port, tcp.dst_port);
 
         if tcp.control == TcpControl::Syn

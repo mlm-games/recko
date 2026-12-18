@@ -124,20 +124,31 @@ impl Network {
 
     fn ipv4(&mut self, bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         let checksums = ChecksumCapabilities::default();
-        let packet = Ipv4Packet::new_checked(bytes).expect("invalid Wi-Fi IPv4 packet");
-        let ip = Ipv4Repr::parse(&packet, &checksums).expect("invalid Wi-Fi IPv4 header or checksum");
+        let Ok(packet) = Ipv4Packet::new_checked(bytes) else {
+            tracing::error!("invalid Wi-Fi IPv4 packet");
+            return None;
+        };
+        let Ok(ip) = Ipv4Repr::parse(&packet, &checksums) else {
+            tracing::error!("invalid Wi-Fi IPv4 header or checksum");
+            return None;
+        };
 
         match ip.next_header {
             IpProtocol::Udp => {
-                let udp_packet = UdpPacket::new_checked(packet.payload()).expect("invalid Wi-Fi UDP packet");
-                let udp = UdpRepr::parse(&udp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums)
-                    .expect("invalid Wi-Fi UDP header or checksum");
+                let Ok(udp_packet) = UdpPacket::new_checked(packet.payload()) else {
+                    tracing::error!("invalid Wi-Fi UDP packet");
+                    return None;
+                };
+                let Ok(udp) = UdpRepr::parse(&udp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums) else {
+                    tracing::error!("invalid Wi-Fi UDP header or checksum");
+                    return None;
+                };
 
                 if udp.src_port == DHCP_CLIENT_PORT && udp.dst_port == DHCP_SERVER_PORT {
-                    assert!(
-                        ip.dst_addr == Ipv4Address::BROADCAST || ip.dst_addr == SERVER_ADDRESS,
-                        "unexpected DHCP destination"
-                    );
+                    if ip.dst_addr != Ipv4Address::BROADCAST && ip.dst_addr != SERVER_ADDRESS {
+                        tracing::error!(destination = %ip.dst_addr, "unexpected DHCP destination");
+                        return None;
+                    }
                     return dhcp(udp_packet.payload(), self.lease(), station);
                 }
 
@@ -164,23 +175,30 @@ impl Network {
 }
 
 fn arp(bytes: &[u8], lease: Lease, station: EthernetAddress, gateway: EthernetAddress) -> Option<Frame> {
-    let packet = ArpPacket::new_checked(bytes).expect("invalid Wi-Fi ARP packet");
-    let ArpRepr::EthernetIpv4 {
+    let Ok(packet) = ArpPacket::new_checked(bytes) else {
+        tracing::error!("invalid Wi-Fi ARP packet");
+        return None;
+    };
+    let Ok(ArpRepr::EthernetIpv4 {
         operation,
         source_hardware_addr,
         source_protocol_addr,
         target_protocol_addr,
         ..
-    } = ArpRepr::parse(&packet).expect("unsupported Wi-Fi ARP format")
+    }) = ArpRepr::parse(&packet)
     else {
-        unimplemented!("unsupported Wi-Fi ARP representation");
+        tracing::error!("unsupported Wi-Fi ARP representation");
+        return None;
     };
 
     if operation != ArpOperation::Request || target_protocol_addr == lease.client {
         return None;
     }
 
-    assert_eq!(source_hardware_addr, station);
+    if source_hardware_addr != station {
+        tracing::error!(?source_hardware_addr, ?station, "Wi-Fi ARP sender mismatch");
+        return None;
+    }
 
     let response = ArpRepr::EthernetIpv4 {
         operation: ArpOperation::Reply,
@@ -203,12 +221,27 @@ fn arp(bytes: &[u8], lease: Lease, station: EthernetAddress, gateway: EthernetAd
 }
 
 fn dhcp(bytes: &[u8], lease: Lease, station: EthernetAddress) -> Option<Frame> {
-    let packet = DhcpPacket::new_checked(bytes).expect("invalid DHCP packet");
-    assert_eq!(packet.opcode(), DhcpOpCode::Request);
+    let Ok(packet) = DhcpPacket::new_checked(bytes) else {
+        tracing::error!("invalid DHCP packet");
+        return None;
+    };
+    if packet.opcode() != DhcpOpCode::Request {
+        tracing::error!(opcode = ?packet.opcode(), "unsupported DHCP opcode");
+        return None;
+    }
 
-    let request = DhcpRepr::parse(&packet).expect("invalid DHCP request");
-    assert_eq!(request.client_hardware_address, station);
-    assert!(request.relay_agent_ip.is_unspecified(), "DHCP relay is unsupported");
+    let Ok(request) = DhcpRepr::parse(&packet) else {
+        tracing::error!("invalid DHCP request");
+        return None;
+    };
+    if request.client_hardware_address != station {
+        tracing::error!("DHCP client address mismatch");
+        return None;
+    }
+    if !request.relay_agent_ip.is_unspecified() {
+        tracing::error!("DHCP relay is unsupported");
+        return None;
+    }
 
     if request.server_identifier.is_some_and(|server| server != SERVER_ADDRESS) {
         return None;
