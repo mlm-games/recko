@@ -6,12 +6,21 @@ use repose_ui::{Box, Column, Scroll, TextFieldState, ViewExt};
 
 use crate::game::{CpuMode, Game};
 use crate::theme::{Mode, Palette};
-use crate::widgets::{game_row, search_bar, statusbar};
+use crate::widgets::{game_row, menubar, search_bar, statusbar};
+
+/// Top-level menus the menubar can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    File,
+    Settings,
+    Help,
+}
 
 /// UI actions the Repose views queue while building; the root drains them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     GameClicked(usize),
+    ToggleMenu(Menu),
 }
 
 pub type Actions = Rc<RefCell<Vec<Action>>>;
@@ -38,6 +47,7 @@ pub struct Launcher {
     pub update: UpdateState,
     pub theme: Mode,
     pub search: Rc<RefCell<TextFieldState>>,
+    pub open_menu: Option<Menu>,
 }
 
 impl Launcher {
@@ -53,6 +63,11 @@ impl Launcher {
             .enumerate()
             .filter(|(_, game)| game.matches_lc(&query))
             .collect()
+    }
+
+    /// Open `menu`, or close it when it is already open.
+    pub fn toggle_menu(&mut self, menu: Menu) {
+        self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
     }
 
     /// The text field owns the query; mirror it before filtering.

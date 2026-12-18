@@ -75,6 +75,9 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::GameClicked(index) => {
                         launcher.borrow_mut().selected = index;
                     }
+                    launcher::Action::ToggleMenu(menu) => {
+                        launcher.borrow_mut().toggle_menu(menu);
+                    }
                 }
             }
             view
