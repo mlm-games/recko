@@ -1,12 +1,12 @@
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
 use std::ops::{BitAndAssign, BitOrAssign, Not};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use egui::ViewportId;
+use backend_wgpu::sink::TargetAspect;
+use image::{ChunkedData, Dol};
 use recko::audio::{AidBlock, AudioSink};
 use recko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use recko::flipper::vi::regs::RefreshRate;
@@ -14,14 +14,13 @@ use recko::hollywood::starlet::hle::usb;
 use recko::host::{DrawVertex, GxAction, RenderSink};
 use recko::sdcard::SdCard;
 use recko::{ConsoleFiles, GC, GameCube, HostInput, System, SystemId, WII, Wii};
-use image::{ChunkedData, Dol};
+use repose_core::input::PhysicalKey;
+use repose_core::runtime::Scheduler;
+use repose_core::{Color, Dp, JustifyContent, Modifier, PaddingValues, RenderContext, Sp, View};
+use repose_platform::web::{WebOptions, run_web_app};
+use repose_render_wgpu::{Callback, CallbackRenderPass, CallbackResources, ScreenDescriptor, WgpuCallback};
+use repose_ui::{Box as ReposeBox, Column, Embedded, Row, Text, TextStyle, ViewExt, ZStack};
 use wasm_bindgen::prelude::*;
-use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
-use winit::window::{Window, WindowId};
 
 mod allocator;
 #[cfg(feature = "debug")]
@@ -49,13 +48,19 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
     var out: VsOut;
     out.position = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
-    out.uv = vec2<f32>(uv.x, 1.0 - uv.y);
+    out.uv = uv;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let color = textureSample(src_tex, src_samp, in.uv);
+    return vec4<f32>(color.rgb, 1.0);
+}
+
+@fragment
+fn fs_main_flip(in: VsOut) -> @location(0) vec4<f32> {
+    let color = textureSample(src_tex, src_samp, vec2<f32>(in.uv.x, 1.0 - in.uv.y));
     return vec4<f32>(color.rgb, 1.0);
 }
 ";
@@ -71,10 +76,10 @@ struct ActionMessage {
     vertices: Vec<DrawVertex>,
 }
 
-/// Shared between [`WebSink`] (running on the emulator side) and the main
-/// thread that drains the queue. The `epoch` is bumped each time the main
-/// thread drains; the sink uses it to know when to reset its mirrored
-/// vertex scratch.
+/// Shared between [`WebSink`] (running on the emulator side) and the
+/// render callback that drains the queue. The `epoch` is bumped each time
+/// the callback drains; the sink uses it to know when to reset its
+/// mirrored vertex scratch.
 struct WebSinkShared {
     messages: Vec<ActionMessage>,
     epoch: u64,
@@ -83,13 +88,14 @@ struct WebSinkShared {
 
 type WebSinkQueue = Arc<Mutex<WebSinkShared>>;
 
-/// RenderSink that queues actions for synchronous processing on the main thread.
+/// RenderSink that queues actions for synchronous processing in the render
+/// callback.
 struct WebSink {
     shared: WebSinkQueue,
     /// Vertex scratch handed to the recko side via
-    /// [`RenderSink::vertex_scratch`]. Cleared when the main thread bumps
+    /// [`RenderSink::vertex_scratch`]. Cleared when the callback bumps
     /// `shared.epoch` (frame boundary) and again on any action that resets
-    /// the renderer's scratch — keeping the recko side's `base_vertex` in
+    /// the renderer's scratch - keeping the recko side's `base_vertex` in
     /// step with the per-message deltas we ship to the drainer.
     scratch: Vec<DrawVertex>,
     /// How much of `scratch` has been shipped in a prior `exec` message.
@@ -138,24 +144,18 @@ impl RenderSink for WebSink {
     }
 }
 
-struct State {
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    gx_renderer: backend_wgpu::GxRenderer,
-    blit_pipeline: wgpu::RenderPipeline,
-    blit_bind_group_layout: wgpu::BindGroupLayout,
-    blit_sampler: wgpu::Sampler,
-    egui_ctx: egui::Context,
-    egui_renderer: egui_wgpu::Renderer,
-    egui_winit: egui_winit::State,
-    fps_history: VecDeque<f64>,
-    last_frame_ms: f64,
-    lag_ms: f64,
-    uncapped: bool,
-    fresh: bool,
+struct GameRenderer {
+    gx: backend_wgpu::GxRenderer,
     spare_vertices: Vec<DrawVertex>,
+}
+
+/// State shared between the app loop and the render callback. The GxRenderer
+/// is created lazily from the wgpu device Repose owns.
+struct Shared {
+    action_queue: WebSinkQueue,
+    renderer: Mutex<Option<GameRenderer>>,
+    aspect: TargetAspect,
+    efb_scale: u32,
 }
 
 struct AudioQueue {
@@ -229,346 +229,82 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-impl State {
-    async fn new(window: Arc<Window>, efb_scale: u32) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+struct GameGpu {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_bind_group_layout: wgpu::BindGroupLayout,
+    blit_sampler: wgpu::Sampler,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+}
 
-        let surface = instance.create_surface(window.clone()).unwrap();
+/// The emulator output as a Repose paint callback: the GX renderer draws into
+/// its XFB through the same wgpu device Repose uses, and this view blits it.
+struct GameView {
+    shared: Arc<Shared>,
+}
 
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::default(),
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .expect("failed to find a suitable GPU adapter");
+impl GameView {
+    fn view(shared: Arc<Shared>) -> View {
+        Embedded(Modifier::new().fill_max_size(), Callback::new(Self { shared }))
+    }
+}
 
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .expect("failed to create device");
+impl WgpuCallback for GameView {
+    fn resource_key(&self) -> Option<&str> {
+        Some("recko.web")
+    }
 
-        let size = window.inner_size();
-        let surface_caps = surface.get_capabilities(&adapter);
-
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-            format: surface_format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: Default::default(),
-        };
-        surface.configure(&device, &surface_config);
-
-        let gx_renderer = backend_wgpu::GxRenderer::new(&device, &queue, surface_format, efb_scale);
-
-        // Blit pipeline (same as sink::Renderer)
-        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("blit_shader"),
-            source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
-        });
-        let blit_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("blit_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&blit_bind_group_layout)],
-            immediate_size: 0,
-        });
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit_pipeline"),
-            layout: Some(&blit_layout),
-            vertex: wgpu::VertexState {
-                module: &blit_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("blit_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let egui_ctx = egui::Context::default();
-        #[cfg(feature = "debug")]
-        {
-            let mut fonts = egui::FontDefinitions::default();
-            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-            fonts.font_data.insert(
-                "phosphor-fill".into(),
-                egui_phosphor::Variant::Fill.font_data().into(),
-            );
-            fonts.families.insert(
-                egui::FontFamily::Name("phosphor-fill".into()),
-                vec!["phosphor-fill".into()],
-            );
-            egui_ctx.set_fonts(fonts);
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &ScreenDescriptor,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let size = [screen.size_in_pixels[0].max(1), screen.size_in_pixels[1].max(1)];
+        let format = screen.target_format;
+        let samples = screen.sample_count.max(1);
+        let stale = resources
+            .get::<GameGpu>()
+            .is_none_or(|gpu| gpu.size != size || gpu.format != format || gpu.samples != samples);
+        if stale {
+            resources.insert(build_gpu(device, size, format, samples));
         }
-        let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, egui_wgpu::RendererOptions::default());
-        let egui_winit = egui_winit::State::new(egui_ctx.clone(), ViewportId::ROOT, window.as_ref(), None, None, None);
 
-        let now = now_ms();
-
-        State {
-            surface,
-            surface_config,
-            device,
-            queue,
-            gx_renderer,
-            blit_pipeline,
-            blit_bind_group_layout,
-            blit_sampler,
-            egui_ctx,
-            egui_renderer,
-            egui_winit,
-            fps_history: VecDeque::new(),
-            last_frame_ms: now,
-            lag_ms: 0.0,
-            uncapped: false,
-            fresh: false,
+        let mut slot = self.shared.renderer.lock().unwrap();
+        let renderer = slot.get_or_insert_with(|| GameRenderer {
+            gx: backend_wgpu::GxRenderer::new(device, queue, format, self.shared.efb_scale),
             spare_vertices: Vec::new(),
-        }
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        let width = width.max(1);
-        let height = height.max(1);
-        self.surface_config.width = width;
-        self.surface_config.height = height;
-        self.surface.configure(&self.device, &self.surface_config);
-    }
-
-    fn emulate<const S: SystemId>(
-        &mut self,
-        emulator: &mut System<S>,
-        action_queue: &WebSinkQueue,
-        #[cfg(feature = "debug")] debug_state: &mut debug_ui::DebugState,
-    ) {
-        let start_cycles = emulator.scheduler.cycles;
-
-        #[cfg(feature = "debug")]
-        debug_state.tick(emulator);
-        #[cfg(not(feature = "debug"))]
-        emulator.run_until_vsync();
-
-        let emulated = recko::scheduler::cycles_to_duration(S, emulator.scheduler.cycles - start_cycles);
-        self.lag_ms -= emulated.as_secs_f64() * 1000.0;
-
-        let now = now_ms();
-        self.fps_history.push_back(now);
-        while self.fps_history.front().is_some_and(|&time| now - time > 1000.0) {
-            self.fps_history.pop_front();
-        }
-
-        // Drain queued action messages.
-        let (messages, reset_efb) = {
-            let mut s = action_queue.lock().unwrap();
-            s.epoch = s.epoch.wrapping_add(1);
-            (std::mem::take(&mut s.messages), std::mem::take(&mut s.reset_efb))
-        };
-        if reset_efb {
-            self.gx_renderer.reset_efb(&self.device, &self.queue);
-        }
-
-        // Start the frame with an empty external scratch; each message
-        // contributes its vertex delta to it before its action runs, and
-        // actions that flush the renderer's scratch truncate the external
-        // one back to zero in lockstep.
-        let mut spare = std::mem::take(&mut self.spare_vertices);
-        spare.clear();
-        let mut external_scratch = self.gx_renderer.replace_vertex_scratch(spare);
-        external_scratch.clear();
-        for msg in messages {
-            external_scratch.extend_from_slice(&msg.vertices);
-            self.gx_renderer.process_action_with_external_scratch(
-                &self.device,
-                &self.queue,
-                &msg.action,
-                &mut external_scratch,
-            );
-        }
-
-        self.gx_renderer.flush_pending_draws(&self.device);
-        self.spare_vertices = external_scratch;
-        self.fresh = true;
-    }
-
-    fn present<const S: SystemId>(
-        &mut self,
-        emulator: &mut System<S>,
-        #[cfg(feature = "debug")] debug_state: &mut debug_ui::DebugState,
-        window: &Window,
-    ) {
-        if !std::mem::take(&mut self.fresh) {
-            return;
-        }
-
-        let fps = self.fps_history.len() as f64;
-        let native_hz = match emulator.vi.dcr.video_format().refresh_rate() {
-            RefreshRate::Hz60 => 60.0_f64,
-            RefreshRate::Hz50 => 50.0_f64,
-        };
-        let native_pct = (fps / native_hz) * 100.0;
-
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            _ => return,
-        };
-        let view = frame.texture.create_view(&Default::default());
-
-        // Blit the GxRenderer's XFB output to the swapchain.
-        self.blit_xfb(&view, backend_wgpu::sink::TargetAspect::auto(S == WII));
-
-        // egui overlay
-        let raw_input = self.egui_winit.take_egui_input(window);
-        let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
-            let ctx = ui.ctx().clone();
-            let frame_style =
-                egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_rgba_unmultiplied(20, 20, 20, 180));
-            egui::Window::new("perf_hud")
-                .title_bar(false)
-                .resizable(false)
-                .movable(false)
-                .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
-                .frame(frame_style)
-                .show(&ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{fps:.0} FPS  {native_pct:.0}%")).monospace());
-                        ui.toggle_value(&mut self.uncapped, "Uncapped (Tab)");
-                    });
-                });
-
-            #[cfg(feature = "debug")]
-            debug_state.show(&ctx, emulator);
         });
 
-        self.egui_winit
-            .handle_platform_output(window, full_output.platform_output);
+        drain_actions(&self.shared.action_queue, renderer, device, queue);
 
-        let screen_desc = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.surface_config.width, self.surface_config.height],
-            pixels_per_point: window.scale_factor() as f32,
-        };
-        let tris = self
-            .egui_ctx
-            .tessellate(full_output.shapes, screen_desc.pixels_per_point);
-
-        for (id, deltas) in &full_output.textures_delta.set {
-            for delta in deltas {
-                self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
-            }
-        }
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.egui_renderer
-            .update_buffers(&self.device, &self.queue, &mut encoder, &tris, &screen_desc);
-        {
-            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+        if let Some(gpu) = resources.get::<GameGpu>() {
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blit_bg"),
+                layout: &gpu.blit_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&renderer.gx.xfb_view),
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&gpu.blit_sampler),
+                    },
+                ],
             });
-            self.egui_renderer
-                .render(&mut rpass.forget_lifetime(), &tris, &screen_desc);
-        }
-        self.queue.submit([encoder.finish()]);
 
-        for id in &full_output.textures_delta.free {
-            self.egui_renderer.free_texture(id);
-        }
-
-    }
-
-    fn blit_xfb(&self, target: &wgpu::TextureView, aspect: backend_wgpu::sink::TargetAspect) {
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blit_bg"),
-            layout: &self.blit_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.gx_renderer.xfb_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
-                },
-            ],
-        });
-
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("xfb_blit"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: &gpu.view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -581,21 +317,215 @@ impl State {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            let (x, y, width, height) = backend_wgpu::sink::viewport_for_aspect(
-                (self.surface_config.width, self.surface_config.height),
-                aspect,
-            );
+            let (x, y, width, height) = backend_wgpu::sink::viewport_for_aspect((size[0], size[1]), self.shared.aspect);
             rpass.set_viewport(x, y, width, height, 0.0, 1.0);
-            rpass.set_pipeline(&self.blit_pipeline);
+            rpass.set_pipeline(&gpu.blit_pipeline);
             rpass.set_bind_group(0, &bind_group, &[]);
             rpass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        info: repose_core::PaintCallbackInfo,
+        render_pass: &mut CallbackRenderPass<'_, '_>,
+        resources: &CallbackResources,
+    ) {
+        let Some(gpu) = resources.get::<GameGpu>() else {
+            return;
+        };
+        let viewport = info.viewport;
+        render_pass.set_viewport(
+            viewport.x,
+            viewport.y,
+            viewport.w.max(1.0),
+            viewport.h.max(1.0),
+            0.0,
+            1.0,
+        );
+        render_pass.set_pipeline(&gpu.pipeline);
+        render_pass.set_bind_group(0, &gpu.bind, &[]);
+        render_pass.draw(0..3, 0..1);
     }
 }
 
-// shared between async wgpu init and the winit event loop
-type SharedState = Rc<RefCell<Option<State>>>;
+fn drain_actions(action_queue: &WebSinkQueue, renderer: &mut GameRenderer, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let (messages, reset_efb) = {
+        let mut s = action_queue.lock().unwrap();
+        s.epoch = s.epoch.wrapping_add(1);
+        (std::mem::take(&mut s.messages), std::mem::take(&mut s.reset_efb))
+    };
+    if reset_efb {
+        renderer.gx.reset_efb(device, queue);
+    }
+
+    // Start the frame with an empty external scratch; each message
+    // contributes its vertex delta to it before its action runs, and
+    // actions that flush the renderer's scratch truncate the external
+    // one back to zero in lockstep.
+    let mut spare = std::mem::take(&mut renderer.spare_vertices);
+    spare.clear();
+    let mut external_scratch = renderer.gx.replace_vertex_scratch(spare);
+    external_scratch.clear();
+    for msg in messages {
+        external_scratch.extend_from_slice(&msg.vertices);
+        renderer
+            .gx
+            .process_action_with_external_scratch(device, queue, &msg.action, &mut external_scratch);
+    }
+
+    renderer.gx.flush_pending_draws(device, queue);
+    renderer.spare_vertices = external_scratch;
+}
+
+fn build_gpu(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat, samples: u32) -> GameGpu {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("recko_web_target"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&Default::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("recko_web_sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("recko_web_blit_layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("recko_web_blit_bind"),
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("recko_web_blit"),
+        source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("recko_web_blit_pl"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("recko_web_blit"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main_flip"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        // The repose callback pass carries a depth-stencil attachment, and
+        // the pipeline's format has to match it even when unused.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("recko_web_xfb_blit"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    GameGpu {
+        _texture: texture,
+        view,
+        bind,
+        pipeline,
+        blit_pipeline,
+        blit_bind_group_layout: layout,
+        blit_sampler: sampler,
+        size,
+        format,
+        samples,
+    }
+}
 
 struct PendingPromise {
     resolve: js_sys::Function,
@@ -617,233 +547,317 @@ enum Command {
     SetPaused(bool),
 }
 
+type CommandQueue = Rc<RefCell<Vec<Command>>>;
+
 struct App<const S: SystemId> {
     emulator: System<S>,
     input: HostInput,
-    action_queue: WebSinkQueue,
-    window: Option<Arc<Window>>,
-    state: SharedState,
+    shared: Arc<Shared>,
+    commands: CommandQueue,
     audio: Option<AudioOutput>,
-    efb_scale: u32,
     paused: bool,
+    uncapped: Rc<Cell<bool>>,
+    held: HashSet<PhysicalKey>,
+    primary: bool,
+    secondary: bool,
+    pointer_left: Rc<Cell<bool>>,
+    #[cfg(feature = "debug")]
+    last_pointer: Option<(f32, f32)>,
+    last_frame_ms: f64,
+    lag_ms: f64,
+    fps_history: VecDeque<f64>,
     #[cfg(feature = "debug")]
     debug_state: debug_ui::DebugState,
     #[cfg(feature = "debug")]
     freecam_input_blocked: bool,
+    #[cfg(feature = "debug")]
+    debug_scroll: Rc<RefCell<f32>>,
 }
 
-impl<const S: SystemId> ApplicationHandler<Command> for App<S> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+impl<const S: SystemId> App<S> {
+    fn frame(&mut self, sched: &mut Scheduler, ctx: &RenderContext) -> View {
+        self.process_commands();
 
-        let window = Arc::new(
-            event_loop
-                .create_window(Window::default_attributes().with_title("Recko").with_append(true))
-                .unwrap(),
-        );
-
-        let shared = self.state.clone();
-        let win = window.clone();
-        let efb_scale = self.efb_scale;
-        wasm_bindgen_futures::spawn_local(async move {
-            let state = State::new(win.clone(), efb_scale).await;
-            *shared.borrow_mut() = Some(state);
-            win.request_redraw();
-        });
-
-        self.window = Some(window);
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        {
-            if let Some(state) = self.state.borrow_mut().as_mut() {
-                if let Some(window) = self.window.as_ref() {
-                    let _ = state.egui_winit.on_window_event(window, &event);
-                }
-            }
-        }
-
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(state) = self.state.borrow_mut().as_mut() {
-                    state.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(audio) = &self.audio {
-                    let _ = audio.context.resume();
-                }
-
-                let pressed = event.state.is_pressed();
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    if key == KeyCode::Tab && pressed && !event.repeat {
-                        if let Some(state) = self.state.borrow_mut().as_mut() {
-                            state.uncapped = !state.uncapped;
-                        }
-                    }
-
-                    match &mut self.input {
-                        HostInput::Gc(pad) => update_pad(pad, key, pressed),
-                        HostInput::Wii {
-                            wiimote_buttons,
-                            wiimote_shake,
-                            nunchuk_buttons,
-                            nunchuk_stick_x,
-                            nunchuk_stick_y,
-                            ..
-                        } => {
-                            update_wiimote(
-                                wiimote_buttons,
-                                wiimote_shake,
-                                nunchuk_buttons,
-                                (nunchuk_stick_x, nunchuk_stick_y),
-                                key,
-                                pressed,
-                            );
-                        }
-                    }
-
-                    #[cfg(feature = "debug")]
-                    if self.debug_state.freecam.enabled {
-                        return;
-                    }
-
-                    self.emulator.apply_host_input(&self.input);
-                }
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                if let (HostInput::Wii { ir_pointer, .. }, Some(window)) = (&mut self.input, &self.window) {
-                    let size = window.inner_size();
-                    let aim = (
-                        position.x as f32 / size.width.max(1) as f32,
-                        position.y as f32 / size.height.max(1) as f32,
-                    );
-                    *ir_pointer = Some(recko::input::aim_to_ir(aim.0, aim.1));
-                    self.emulator.apply_host_input(&self.input);
-                }
-            }
-            WindowEvent::CursorLeft { .. } => {
-                if let HostInput::Wii { ir_pointer, .. } = &mut self.input {
-                    *ir_pointer = None;
-                    self.emulator.apply_host_input(&self.input);
-                }
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(audio) = &self.audio {
-                    let _ = audio.context.resume();
-                }
-
-                let mask = match button {
-                    MouseButton::Left => usb::BTN_A,
-                    MouseButton::Right => usb::BTN_B,
-                    _ => return,
-                };
-
-                if let HostInput::Wii { wiimote_buttons, .. } = &mut self.input {
-                    set_bits(wiimote_buttons, mask, state == ElementState::Pressed);
-                    self.emulator.apply_host_input(&self.input);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Some(window) = self.window.clone() {
-                    if let Some(state) = self.state.borrow_mut().as_mut() {
-                        state.present(
-                            &mut self.emulator,
-                            #[cfg(feature = "debug")]
-                            &mut self.debug_state,
-                            &window,
-                        );
-                    }
-
-                    #[cfg(feature = "debug")]
-                    if self.debug_state.freecam.enabled != self.freecam_input_blocked {
-                        self.freecam_input_blocked = self.debug_state.freecam.enabled;
-
-                        if self.freecam_input_blocked {
-                            self.emulator.apply_host_input(&HostInput::neutral_for(S));
-                        } else {
-                            self.emulator.apply_host_input(&self.input);
-                        }
-                    }
-
-                    window.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, command: Command) {
-        match command {
-            Command::SaveState(promise) => {
-                let result = self.emulator.save_state();
-                promise.settle(result.map(|data| js_sys::Uint8Array::from(data.as_slice()).into()));
-            }
-            Command::LoadState(data, promise) => {
-                let result = self.emulator.load_state(&data);
-                self.emulator.apply_host_input(&self.input);
-                promise.settle(result.map(|()| JsValue::UNDEFINED));
-            }
-            Command::SetPaused(paused) => {
-                self.paused = paused;
-
-                if let Some(audio) = &self.audio {
-                    let _ = if paused {
-                        audio.context.suspend()
-                    } else {
-                        audio.context.resume()
-                    };
-                }
-
-                if let Some(state) = self.state.borrow_mut().as_mut() {
-                    state.last_frame_ms = now_ms();
-                    state.lag_ms = 0.0;
-                }
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.paused {
-            event_loop.set_control_flow(ControlFlow::Wait);
-            return;
-        }
-
-        let mut state = self.state.borrow_mut();
-        let Some(state) = state.as_mut() else {
-            return;
-        };
+        #[cfg(feature = "debug")]
+        self.debug_state.process_actions(&mut self.emulator);
 
         let now = now_ms();
-        state.lag_ms = (state.lag_ms + now - state.last_frame_ms).min(MAX_LAG_MS);
-        state.last_frame_ms = now;
+        let text_focused = text_input_focused();
+        let mut input_changed = false;
 
-        if state.uncapped || state.lag_ms > 0.0 {
-            state.emulate(
-                &mut self.emulator,
-                &self.action_queue,
-                #[cfg(feature = "debug")]
-                &mut self.debug_state,
-            );
+        let pressed = sched.held_keys.difference(&self.held).copied().collect::<Vec<_>>();
+        for key in pressed {
+            if key == PhysicalKey::Tab {
+                self.uncapped.set(!self.uncapped.get());
+            } else if !text_focused {
+                self.key_event(key, true);
+                input_changed = true;
+            }
+        }
+        let released = self.held.difference(&sched.held_keys).copied().collect::<Vec<_>>();
+        for key in released {
+            if !text_focused {
+                self.key_event(key, false);
+                input_changed = true;
+            }
+        }
+        self.held.clone_from(&sched.held_keys);
 
-            if let Some(audio) = &mut self.audio {
-                let _ = audio.flush();
+        if sched.mouse_primary != self.primary {
+            self.primary = sched.mouse_primary;
+            self.wiimote_button(usb::BTN_A, self.primary);
+            input_changed = true;
+        }
+        if sched.mouse_secondary != self.secondary {
+            self.secondary = sched.mouse_secondary;
+            self.wiimote_button(usb::BTN_B, self.secondary);
+            input_changed = true;
+        }
+
+        let pointer_left = self.pointer_left.replace(false);
+        if let HostInput::Wii { ir_pointer, .. } = &mut self.input {
+            let target = if pointer_left {
+                None
+            } else {
+                sched.pointer_pos_px.and_then(|(x, y)| {
+                    let (width, height) = sched.size;
+                    (width > 0 && height > 0).then(|| recko::input::aim_to_ir(x / width as f32, y / height as f32))
+                })
+            };
+            if *ir_pointer != target {
+                *ir_pointer = target;
+                input_changed = true;
             }
         }
 
-        if state.uncapped {
-            state.lag_ms = 0.0;
+        #[cfg(feature = "debug")]
+        let freecam_enabled = {
+            use repose_core::Vec2;
+
+            let scale = sched.scale.max(0.0001);
+            let pointer_delta = match (sched.pointer_pos_px, self.last_pointer) {
+                (Some(cur), Some(prev)) => Vec2 {
+                    x: (cur.0 - prev.0) / scale,
+                    y: (cur.1 - prev.1) / scale,
+                },
+                _ => Vec2::default(),
+            };
+            self.last_pointer = sched.pointer_pos_px;
+
+            let dt = ((now - self.last_frame_ms).max(0.0) / 1000.0) as f32;
+            let scroll_y = std::mem::take(&mut *self.debug_scroll.borrow_mut());
+            self.debug_state.update_freecam(
+                dt,
+                pointer_delta,
+                scroll_y,
+                sched.mouse_secondary,
+                &sched.held_keys,
+                text_focused,
+            );
+            let enabled = self.debug_state.freecam.enabled;
+
+            if enabled != self.freecam_input_blocked {
+                self.freecam_input_blocked = enabled;
+                if enabled {
+                    self.emulator.apply_host_input(&HostInput::neutral_for(S));
+                } else {
+                    self.emulator.apply_host_input(&self.input);
+                }
+            }
+
+            enabled
+        };
+        #[cfg(not(feature = "debug"))]
+        let freecam_enabled = false;
+
+        if input_changed && !freecam_enabled {
+            if let Some(audio) = &self.audio {
+                let _ = audio.context.resume();
+            }
+            self.emulator.apply_host_input(&self.input);
         }
 
-        let control_flow = if state.uncapped || state.lag_ms > 0.0 {
-            ControlFlow::Poll
-        } else {
-            ControlFlow::wait_duration(Duration::from_secs_f64(-state.lag_ms / 1000.0))
+        if !self.paused {
+            self.lag_ms = (self.lag_ms + now - self.last_frame_ms).min(MAX_LAG_MS);
+        }
+        self.last_frame_ms = now;
+
+        if !self.paused && (self.uncapped.get() || self.lag_ms > 0.0) {
+            self.emulate();
+        }
+
+        if self.uncapped.get() {
+            self.lag_ms = 0.0;
+        }
+
+        let fps = self.fps_history.len() as f64;
+        let native_hz = match self.emulator.vi.dcr.video_format().refresh_rate() {
+            RefreshRate::Hz60 => 60.0_f64,
+            RefreshRate::Hz50 => 50.0_f64,
         };
-        event_loop.set_control_flow(control_flow);
+        let native_pct = (fps / native_hz) * 100.0;
+
+        #[cfg(feature = "debug")]
+        let debug_layer = Some(self.debug_state.view(&self.emulator, ctx));
+        #[cfg(not(feature = "debug"))]
+        let debug_layer: Option<View> = {
+            let _ = ctx;
+            None
+        };
+
+        let layers = [self.game_view(), self.hud(fps, native_pct)]
+            .into_iter()
+            .chain(debug_layer)
+            .collect::<Vec<_>>();
+
+        let view = ZStack(Modifier::new().fill_max_size()).child(layers);
+        if !self.paused {
+            repose_core::request_frame();
+        }
+        view
+    }
+
+    fn process_commands(&mut self) {
+        let commands = std::mem::take(&mut *self.commands.borrow_mut());
+        for command in commands {
+            match command {
+                Command::SaveState(promise) => {
+                    let result = self.emulator.save_state();
+                    promise.settle(result.map(|data| js_sys::Uint8Array::from(data.as_slice()).into()));
+                }
+                Command::LoadState(data, promise) => {
+                    let result = self.emulator.load_state(&data);
+                    self.emulator.apply_host_input(&self.input);
+                    promise.settle(result.map(|()| JsValue::UNDEFINED));
+                }
+                Command::SetPaused(paused) => {
+                    self.paused = paused;
+
+                    if let Some(audio) = &self.audio {
+                        let _ = if paused {
+                            audio.context.suspend()
+                        } else {
+                            audio.context.resume()
+                        };
+                    }
+
+                    self.last_frame_ms = now_ms();
+                    self.lag_ms = 0.0;
+                }
+            }
+        }
+    }
+
+    fn emulate(&mut self) {
+        let start_cycles = self.emulator.scheduler.cycles;
+
+        #[cfg(feature = "debug")]
+        self.debug_state.tick(&mut self.emulator);
+        #[cfg(not(feature = "debug"))]
+        self.emulator.run_until_vsync();
+
+        let emulated = recko::scheduler::cycles_to_duration(S, self.emulator.scheduler.cycles - start_cycles);
+        self.lag_ms -= emulated.as_secs_f64() * 1000.0;
+
+        let now = now_ms();
+        self.fps_history.push_back(now);
+        while self.fps_history.front().is_some_and(|&time| now - time > 1000.0) {
+            self.fps_history.pop_front();
+        }
+
+        if let Some(audio) = &mut self.audio {
+            let _ = audio.flush();
+        }
+    }
+
+    fn game_view(&self) -> View {
+        let pointer_left = self.pointer_left.clone();
+        let modifier = Modifier::new()
+            .fill_max_size()
+            .on_pointer_leave(move |_| pointer_left.set(true));
+
+        #[cfg(feature = "debug")]
+        let modifier = {
+            use repose_core::Vec2;
+
+            let scroll = self.debug_scroll.clone();
+            modifier.on_scroll(move |delta: Vec2| {
+                *scroll.borrow_mut() += delta.y;
+                Vec2::default()
+            })
+        };
+
+        ReposeBox(modifier).child(GameView::view(self.shared.clone()))
+    }
+
+    fn hud(&self, fps: f64, native_pct: f64) -> View {
+        let mode = if self.uncapped.get() {
+            "Uncapped (Tab)"
+        } else {
+            "Capped (Tab)"
+        };
+        let label = format!("{fps:.0} FPS  {native_pct:.0}%  {mode}");
+
+        let uncapped = self.uncapped.clone();
+        Column(Modifier::new().fill_max_size().padding(Dp(8.0))).child(
+            Row(Modifier::new().fill_max_width().justify_content(JustifyContent::END)).child(
+                ReposeBox(
+                    Modifier::new()
+                        .padding_values(PaddingValues {
+                            left: Dp(6.0),
+                            right: Dp(6.0),
+                            top: Dp(3.0),
+                            bottom: Dp(3.0),
+                        })
+                        .background(Color(20, 20, 20, 180))
+                        .on_click(move || {
+                            uncapped.set(!uncapped.get());
+                            repose_core::request_frame();
+                        }),
+                )
+                .child(Text(label).size(Sp(13.0)).color(Color(230, 230, 230, 230))),
+            ),
+        )
+    }
+
+    fn key_event(&mut self, key: PhysicalKey, pressed: bool) {
+        match &mut self.input {
+            HostInput::Gc(pad) => update_pad(pad, key, pressed),
+            HostInput::Wii {
+                wiimote_buttons,
+                wiimote_shake,
+                nunchuk_buttons,
+                nunchuk_stick_x,
+                nunchuk_stick_y,
+                ..
+            } => {
+                update_wiimote(
+                    wiimote_buttons,
+                    wiimote_shake,
+                    nunchuk_buttons,
+                    (nunchuk_stick_x, nunchuk_stick_y),
+                    key,
+                    pressed,
+                );
+            }
+        }
+    }
+
+    fn wiimote_button(&mut self, mask: u16, pressed: bool) {
+        if let HostInput::Wii { wiimote_buttons, .. } = &mut self.input {
+            set_bits(wiimote_buttons, mask, pressed);
+        }
+    }
+}
+
+fn text_input_focused() -> bool {
+    #[cfg(feature = "debug")]
+    {
+        dbglib::windows::text_input_focused()
+    }
+    #[cfg(not(feature = "debug"))]
+    {
+        false
     }
 }
 
@@ -865,7 +879,7 @@ impl FileBuffer {
 
 #[wasm_bindgen]
 pub struct Emulator {
-    proxy: EventLoopProxy<Command>,
+    commands: CommandQueue,
     game_id: String,
     savestates: bool,
 }
@@ -883,23 +897,28 @@ impl Emulator {
     }
 
     pub fn save_state(&self) -> js_sys::Promise {
-        js_sys::Promise::new(&mut |resolve, reject| {
-            let promise = PendingPromise { resolve, reject };
-            let _ = self.proxy.send_event(Command::SaveState(promise));
-        })
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            self.commands
+                .borrow_mut()
+                .push(Command::SaveState(PendingPromise { resolve, reject }));
+        });
+        repose_core::request_frame();
+        promise
     }
 
     pub fn load_state(&self, data: Vec<u8>) -> js_sys::Promise {
-        let mut data = Some(data);
-        js_sys::Promise::new(&mut |resolve, reject| {
-            let data = data.take().unwrap();
-            let promise = PendingPromise { resolve, reject };
-            let _ = self.proxy.send_event(Command::LoadState(data, promise));
-        })
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            self.commands
+                .borrow_mut()
+                .push(Command::LoadState(data.clone(), PendingPromise { resolve, reject }));
+        });
+        repose_core::request_frame();
+        promise
     }
 
     pub fn set_paused(&self, paused: bool) {
-        let _ = self.proxy.send_event(Command::SetPaused(paused));
+        self.commands.borrow_mut().push(Command::SetPaused(paused));
+        repose_core::request_frame();
     }
 }
 
@@ -1052,14 +1071,14 @@ fn spawn_app<const S: SystemId>(
     let input = HostInput::neutral_for(S);
     emulator.apply_host_input(&input);
 
-    let queue = Arc::new(Mutex::new(AudioQueue {
+    let audio_queue = Arc::new(Mutex::new(AudioQueue {
         frames: Vec::new(),
         sample_rate: emulator.ai.control.aid_sample_rate_hz(),
     }));
-    emulator.audio_sink = Box::new(WebAudioSink(queue.clone()));
+    emulator.audio_sink = Box::new(WebAudioSink(audio_queue.clone()));
     let audio = web_sys::AudioContext::new().ok().map(|context| AudioOutput {
         context,
-        queue,
+        queue: audio_queue,
         next_time: 0.0,
     });
 
@@ -1075,30 +1094,48 @@ fn spawn_app<const S: SystemId>(
         last_epoch: 0,
     });
 
-    let event_loop = EventLoop::with_user_event().build().unwrap();
-    let handle = Emulator {
-        proxy: event_loop.create_proxy(),
-        game_id,
-        savestates: emulator.supports_savestates(),
-    };
+    let savestates = emulator.supports_savestates();
+    let commands: CommandQueue = Rc::new(RefCell::new(Vec::new()));
+    let shared = Arc::new(Shared {
+        action_queue,
+        renderer: Mutex::new(None),
+        aspect: TargetAspect::auto(S == WII),
+        efb_scale,
+    });
 
-    let app = App {
+    let mut app = App {
         emulator,
         input,
-        action_queue,
-        window: None,
-        state: Rc::new(RefCell::new(None)),
+        shared,
+        commands: commands.clone(),
         audio,
-        efb_scale,
         paused: false,
+        uncapped: Rc::new(Cell::new(false)),
+        held: HashSet::new(),
+        primary: false,
+        secondary: false,
+        pointer_left: Rc::new(Cell::new(false)),
+        #[cfg(feature = "debug")]
+        last_pointer: None,
+        last_frame_ms: now_ms(),
+        lag_ms: 0.0,
+        fps_history: VecDeque::new(),
         #[cfg(feature = "debug")]
         debug_state: debug_ui::DebugState::default(),
         #[cfg(feature = "debug")]
         freecam_input_blocked: false,
+        #[cfg(feature = "debug")]
+        debug_scroll: Rc::new(RefCell::new(0.0)),
     };
 
-    event_loop.spawn_app(app);
-    handle
+    let root = move |sched: &mut Scheduler, ctx: &RenderContext| app.frame(sched, ctx);
+    run_web_app(root, WebOptions::new(None)).expect("failed to run the Recko web app");
+
+    Emulator {
+        commands,
+        game_id,
+        savestates,
+    }
 }
 
 fn set_bits<T: Copy + BitOrAssign + BitAndAssign + Not<Output = T>>(bits: &mut T, mask: T, on: bool) {
@@ -1109,30 +1146,30 @@ fn set_bits<T: Copy + BitOrAssign + BitAndAssign + Not<Output = T>>(bits: &mut T
     }
 }
 
-fn update_pad(pad: &mut PadStatus, key: KeyCode, pressed: bool) {
+fn update_pad(pad: &mut PadStatus, key: PhysicalKey, pressed: bool) {
     match key {
-        KeyCode::ArrowUp => pad.stick_y = if pressed { STICK_MAX } else { STICK_CENTER },
-        KeyCode::ArrowDown => pad.stick_y = if pressed { STICK_MIN } else { STICK_CENTER },
-        KeyCode::ArrowLeft => pad.stick_x = if pressed { STICK_MIN } else { STICK_CENTER },
-        KeyCode::ArrowRight => pad.stick_x = if pressed { STICK_MAX } else { STICK_CENTER },
-        KeyCode::KeyX => set_bits(&mut pad.buttons, pad::A, pressed),
-        KeyCode::KeyZ => set_bits(&mut pad.buttons, pad::B, pressed),
-        KeyCode::KeyC => set_bits(&mut pad.buttons, pad::X, pressed),
-        KeyCode::KeyV => set_bits(&mut pad.buttons, pad::Y, pressed),
-        KeyCode::Enter => set_bits(&mut pad.buttons, pad::START, pressed),
-        KeyCode::KeyA => {
+        PhysicalKey::ArrowUp => pad.stick_y = if pressed { STICK_MAX } else { STICK_CENTER },
+        PhysicalKey::ArrowDown => pad.stick_y = if pressed { STICK_MIN } else { STICK_CENTER },
+        PhysicalKey::ArrowLeft => pad.stick_x = if pressed { STICK_MIN } else { STICK_CENTER },
+        PhysicalKey::ArrowRight => pad.stick_x = if pressed { STICK_MAX } else { STICK_CENTER },
+        PhysicalKey::KeyX => set_bits(&mut pad.buttons, pad::A, pressed),
+        PhysicalKey::KeyZ => set_bits(&mut pad.buttons, pad::B, pressed),
+        PhysicalKey::KeyC => set_bits(&mut pad.buttons, pad::X, pressed),
+        PhysicalKey::KeyV => set_bits(&mut pad.buttons, pad::Y, pressed),
+        PhysicalKey::Enter => set_bits(&mut pad.buttons, pad::START, pressed),
+        PhysicalKey::KeyA => {
             set_bits(&mut pad.buttons, pad::L, pressed);
             pad.trigger_left = if pressed { TRIGGER_MAX } else { TRIGGER_MIN };
         }
-        KeyCode::KeyS => {
+        PhysicalKey::KeyS => {
             set_bits(&mut pad.buttons, pad::R, pressed);
             pad.trigger_right = if pressed { TRIGGER_MAX } else { TRIGGER_MIN };
         }
-        KeyCode::KeyD => set_bits(&mut pad.buttons, pad::Z, pressed),
-        KeyCode::KeyI => set_bits(&mut pad.buttons, pad::DPAD_UP, pressed),
-        KeyCode::KeyK => set_bits(&mut pad.buttons, pad::DPAD_DOWN, pressed),
-        KeyCode::KeyJ => set_bits(&mut pad.buttons, pad::DPAD_LEFT, pressed),
-        KeyCode::KeyL => set_bits(&mut pad.buttons, pad::DPAD_RIGHT, pressed),
+        PhysicalKey::KeyD => set_bits(&mut pad.buttons, pad::Z, pressed),
+        PhysicalKey::KeyI => set_bits(&mut pad.buttons, pad::DPAD_UP, pressed),
+        PhysicalKey::KeyK => set_bits(&mut pad.buttons, pad::DPAD_DOWN, pressed),
+        PhysicalKey::KeyJ => set_bits(&mut pad.buttons, pad::DPAD_LEFT, pressed),
+        PhysicalKey::KeyL => set_bits(&mut pad.buttons, pad::DPAD_RIGHT, pressed),
         _ => {}
     }
 }
@@ -1142,30 +1179,30 @@ fn update_wiimote(
     shake: &mut bool,
     nunchuk_buttons: &mut u8,
     (stick_x, stick_y): (&mut u8, &mut u8),
-    key: KeyCode,
+    key: PhysicalKey,
     pressed: bool,
 ) {
     let deflect = |direction: u8| if pressed { direction } else { usb::NUNCHUK_STICK_CENTER };
 
     match key {
-        KeyCode::ArrowUp => *stick_y = deflect(usb::NUNCHUK_STICK_MAX),
-        KeyCode::ArrowDown => *stick_y = deflect(usb::NUNCHUK_STICK_MIN),
-        KeyCode::ArrowLeft => *stick_x = deflect(usb::NUNCHUK_STICK_MIN),
-        KeyCode::ArrowRight => *stick_x = deflect(usb::NUNCHUK_STICK_MAX),
-        KeyCode::KeyX => set_bits(buttons, usb::BTN_A, pressed),
-        KeyCode::KeyZ => set_bits(buttons, usb::BTN_B, pressed),
-        KeyCode::KeyC => set_bits(buttons, usb::BTN_ONE, pressed),
-        KeyCode::KeyV => set_bits(buttons, usb::BTN_TWO, pressed),
-        KeyCode::Enter => set_bits(buttons, usb::BTN_PLUS, pressed),
-        KeyCode::Backspace => set_bits(buttons, usb::BTN_MINUS, pressed),
-        KeyCode::KeyH => set_bits(buttons, usb::BTN_HOME, pressed),
-        KeyCode::KeyA => set_bits(nunchuk_buttons, usb::NUNCHUK_BTN_C, pressed),
-        KeyCode::KeyS => set_bits(nunchuk_buttons, usb::NUNCHUK_BTN_Z, pressed),
-        KeyCode::KeyD => *shake = pressed,
-        KeyCode::KeyI => set_bits(buttons, usb::BTN_UP, pressed),
-        KeyCode::KeyK => set_bits(buttons, usb::BTN_DOWN, pressed),
-        KeyCode::KeyJ => set_bits(buttons, usb::BTN_LEFT, pressed),
-        KeyCode::KeyL => set_bits(buttons, usb::BTN_RIGHT, pressed),
+        PhysicalKey::ArrowUp => *stick_y = deflect(usb::NUNCHUK_STICK_MAX),
+        PhysicalKey::ArrowDown => *stick_y = deflect(usb::NUNCHUK_STICK_MIN),
+        PhysicalKey::ArrowLeft => *stick_x = deflect(usb::NUNCHUK_STICK_MIN),
+        PhysicalKey::ArrowRight => *stick_x = deflect(usb::NUNCHUK_STICK_MAX),
+        PhysicalKey::KeyX => set_bits(buttons, usb::BTN_A, pressed),
+        PhysicalKey::KeyZ => set_bits(buttons, usb::BTN_B, pressed),
+        PhysicalKey::KeyC => set_bits(buttons, usb::BTN_ONE, pressed),
+        PhysicalKey::KeyV => set_bits(buttons, usb::BTN_TWO, pressed),
+        PhysicalKey::Enter => set_bits(buttons, usb::BTN_PLUS, pressed),
+        PhysicalKey::Backspace => set_bits(buttons, usb::BTN_MINUS, pressed),
+        PhysicalKey::KeyH => set_bits(buttons, usb::BTN_HOME, pressed),
+        PhysicalKey::KeyA => set_bits(nunchuk_buttons, usb::NUNCHUK_BTN_C, pressed),
+        PhysicalKey::KeyS => set_bits(nunchuk_buttons, usb::NUNCHUK_BTN_Z, pressed),
+        PhysicalKey::KeyD => *shake = pressed,
+        PhysicalKey::KeyI => set_bits(buttons, usb::BTN_UP, pressed),
+        PhysicalKey::KeyK => set_bits(buttons, usb::BTN_DOWN, pressed),
+        PhysicalKey::KeyJ => set_bits(buttons, usb::BTN_LEFT, pressed),
+        PhysicalKey::KeyL => set_bits(buttons, usb::BTN_RIGHT, pressed),
         _ => {}
     }
 }

@@ -1,69 +1,121 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use dbglib::windows::gx::{Freecam, FreecamInput, TexturePreviewCache};
+use dbglib::windows::{ActionQueue, WindowAction, WindowKind, action_queue, push_action};
 use dbglib::{Debugger, EmulatorState};
-use recko::{System, SystemId};
 use image::symbols::SymbolTable;
+use recko::system::{System, SystemId};
+use repose_core::input::PhysicalKey;
+use repose_core::locals::theme;
+use repose_core::{AlignItems, Dp, Modifier, PaddingValues, RenderContext, Sp, Vec2, View};
+use repose_ui::scroll::{ScrollArea, remember_scroll_state};
+use repose_ui::{Box as ReposeBox, Column, Row, Text, TextFieldState, TextStyle, ViewExt};
+
+const DEBUG_WINDOWS: [WindowKind; 10] = [
+    WindowKind::Cpu,
+    WindowKind::Callstack,
+    WindowKind::Dsp,
+    WindowKind::Gx,
+    WindowKind::Memory,
+    WindowKind::Dvd,
+    WindowKind::Exi,
+    WindowKind::Irq,
+    WindowKind::Controls,
+    WindowKind::Breakpoints,
+];
 
 pub struct DebugState {
     pub debugger: Debugger,
     pub symbols: Option<SymbolTable>,
-    pub show_cpu: bool,
-    pub show_dsp: bool,
-    pub show_gx_state: bool,
-    pub show_mmio: bool,
-    pub show_dvd: bool,
-    pub show_exi: bool,
-    pub show_irqs: bool,
-    pub show_controls: bool,
-    pub show_callstack: bool,
-    pub show_breakpoints: bool,
-    pub memory_base: u32,
-    pub memory_addr_input: String,
-    pub run_until_addr_input: String,
-    pub breakpoint_addr_input: String,
-    pub dvd_cover_open: Option<bool>,
-    pub gx_invalidate_requested: bool,
-    pub gx_dump_requested: bool,
-    pub freecam: dbglib::windows::gx::Freecam,
+    open: [bool; DEBUG_WINDOWS.len()],
+    memory_base: u32,
+    memory_addr_input: Rc<RefCell<TextFieldState>>,
+    run_until_addr_input: Rc<RefCell<TextFieldState>>,
+    breakpoint_addr_input: Rc<RefCell<TextFieldState>>,
+    gx_invalidate_requested: bool,
+    gx_dump_requested: bool,
+    gx_preview: TexturePreviewCache,
+    pub freecam: Freecam,
+    actions: ActionQueue,
 }
 
 impl Default for DebugState {
     fn default() -> Self {
         let mut debugger = Debugger::new();
         debugger.set_state(EmulatorState::Running);
+
+        let mut open = [false; DEBUG_WINDOWS.len()];
+        open[DEBUG_WINDOWS
+            .iter()
+            .position(|kind| *kind == WindowKind::Controls)
+            .unwrap()] = true;
+
         DebugState {
             debugger,
             symbols: None,
-            show_cpu: false,
-            show_dsp: false,
-            show_controls: true,
-            show_gx_state: false,
-            show_mmio: false,
-            show_dvd: false,
-            show_exi: false,
-            show_irqs: false,
-            show_callstack: false,
-            show_breakpoints: false,
+            open,
             memory_base: 0x8000_0000,
-            memory_addr_input: "80000000".to_string(),
-            run_until_addr_input: String::new(),
-            breakpoint_addr_input: String::new(),
-            dvd_cover_open: None,
+            memory_addr_input: text_field("80000000"),
+            run_until_addr_input: text_field(""),
+            breakpoint_addr_input: text_field(""),
             gx_invalidate_requested: false,
             gx_dump_requested: false,
-            freecam: Default::default(),
+            gx_preview: TexturePreviewCache::default(),
+            freecam: Freecam::default(),
+            actions: action_queue(),
         }
     }
 }
 
+fn text_field(text: &str) -> Rc<RefCell<TextFieldState>> {
+    let mut state = TextFieldState::new();
+    state.text = text.to_owned();
+    state.selection = text.len()..text.len();
+    Rc::new(RefCell::new(state))
+}
+
 impl DebugState {
-    pub fn tick<const S: SystemId>(&mut self, emulator: &mut System<S>) {
-        if let Some(open) = self.dvd_cover_open.take() {
-            if open {
-                emulator.open_cover();
-            } else {
-                emulator.close_cover();
-            }
+    fn is_open(&self, kind: WindowKind) -> bool {
+        DEBUG_WINDOWS
+            .iter()
+            .position(|candidate| *candidate == kind)
+            .is_some_and(|index| self.open[index])
+    }
+
+    fn set_open(&mut self, kind: WindowKind, value: bool) {
+        if let Some(index) = DEBUG_WINDOWS.iter().position(|candidate| *candidate == kind) {
+            self.open[index] = value;
         }
-        
+    }
+
+    pub fn update_freecam(
+        &mut self,
+        dt: f32,
+        pointer_delta: Vec2,
+        scroll_y: f32,
+        secondary_down: bool,
+        keys: &HashSet<PhysicalKey>,
+        text_focused: bool,
+    ) {
+        self.freecam.update_input(FreecamInput {
+            dt,
+            pointer_delta,
+            scroll_y,
+            secondary_down,
+            keys,
+            pointer_free: !text_focused,
+            keys_free: !text_focused,
+        });
+    }
+
+    pub fn process_actions<const S: SystemId>(&mut self, emulator: &mut System<S>) {
+        let actions = std::mem::take(&mut *self.actions.borrow_mut());
+        for action in actions {
+            self.apply(action, emulator);
+        }
+
         if std::mem::take(&mut self.gx_invalidate_requested) {
             emulator.gx.texture_hashes.clear();
             emulator.render_sink.exec(recko::host::GxAction::InvalidateCaches);
@@ -73,114 +125,186 @@ impl DebugState {
         self.gx_dump_requested = false;
 
         if let Some((matrix, enabled)) = self.freecam.take_action() {
-            emulator.render_sink.exec(recko::host::GxAction::SetFreelook { matrix, enabled });
+            emulator
+                .render_sink
+                .exec(recko::host::GxAction::SetFreelook { matrix, enabled });
         }
+    }
 
+    pub fn tick<const S: SystemId>(&mut self, emulator: &mut System<S>) {
+        self.process_actions(emulator);
         self.debugger.tick(emulator);
     }
 
-    pub fn show<const S: SystemId>(&mut self, ctx: &egui::Context, emulator: &System<S>) {
-        egui::Window::new("Debug")
-            .title_bar(false)
-            .resizable(false)
-            .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.show_controls, "Controls");
-                    ui.checkbox(&mut self.show_cpu, "CPU");
-                    ui.checkbox(&mut self.show_callstack, "Call Stack");
-                    ui.checkbox(&mut self.show_dsp, "DSP");
-                    ui.checkbox(&mut self.show_gx_state, "GX");
-                    ui.checkbox(&mut self.show_mmio, "MMIO");
-                    ui.checkbox(&mut self.show_dvd, "DVD");
-                    ui.checkbox(&mut self.show_exi, "EXI");
-                    ui.checkbox(&mut self.show_irqs, "IRQ");
-                    ui.checkbox(&mut self.show_breakpoints, "Breakpoints");
-                });
-            });
+    fn apply<const S: SystemId>(&mut self, action: WindowAction, emulator: &mut System<S>) {
+        match action {
+            WindowAction::Close(kind) => self.set_open(kind, false),
+            WindowAction::Toggle(kind) => {
+                let open = !self.is_open(kind);
+                self.set_open(kind, open);
+            }
+            WindowAction::SetEmulatorState(state) => self.debugger.set_state(state),
+            WindowAction::SetDvdCover(open) => {
+                if let Some(open) = open {
+                    if open {
+                        emulator.open_cover();
+                    } else {
+                        emulator.close_cover();
+                    }
+                }
+            }
+            WindowAction::AddBreakpoint(addr) => {
+                self.debugger.add_breakpoint(addr);
+                let mut input = self.breakpoint_addr_input.borrow_mut();
+                input.text.clear();
+                input.selection = 0..0;
+            }
+            WindowAction::ToggleBreakpoint(index) => self.debugger.toggle_breakpoint(index),
+            WindowAction::RemoveBreakpoint(index) => self.debugger.remove_breakpoint(index),
+            WindowAction::SetMemoryBase(base) => {
+                self.memory_base = base;
+                let mut input = self.memory_addr_input.borrow_mut();
+                input.text = format!("{:08X}", base);
+                input.selection = input.text.len()..input.text.len();
+            }
+            WindowAction::InvalidateGxCaches => self.gx_invalidate_requested = true,
+            WindowAction::DumpGxTextures => self.gx_dump_requested = true,
+            WindowAction::SetFreecamEnabled(enabled) => self.freecam.enabled = enabled,
+            WindowAction::SetFreecamSpeed(speed) => self.freecam.speed = speed,
+            WindowAction::ResetFreecam => self.freecam.reset(),
+            _ => {}
+        }
+    }
 
-        if self.show_cpu {
-            dbglib::windows::cpu::show_cpu(
-                ctx,
-                &mut self.show_cpu,
+    pub fn view<const S: SystemId>(&mut self, emulator: &System<S>, ctx: &RenderContext) -> View {
+        let mut toggle_rows = Vec::new();
+        for chunk in DEBUG_WINDOWS.chunks(5) {
+            let toggles = chunk
+                .iter()
+                .map(|&kind| {
+                    let actions = self.actions.clone();
+                    toggle(kind.title(), self.is_open(kind), move || {
+                        push_action(&actions, WindowAction::Toggle(kind));
+                    })
+                })
+                .collect::<Vec<_>>();
+            toggle_rows.push(Row(Modifier::new().gap(Dp(10.0)).align_items(AlignItems::CENTER)).child(toggles));
+        }
+
+        let mut windows = Vec::new();
+        for &kind in DEBUG_WINDOWS.iter() {
+            if self.is_open(kind) {
+                windows.push(panel(kind.title(), self.window(kind, emulator, ctx)));
+            }
+        }
+
+        let scroll = remember_scroll_state("web:debug:windows");
+        let list = Column(Modifier::new().fill_max_width().gap(Dp(6.0))).child(windows);
+        let body = if self.freecam.enabled {
+            list
+        } else {
+            ScrollArea(Modifier::new().fill_max_size(), scroll, list)
+        };
+
+        Column(
+            Modifier::new()
+                .fill_max_size()
+                .padding(Dp(8.0))
+                .gap(Dp(6.0))
+                .align_items(AlignItems::START),
+        )
+        .child(panel(
+            "",
+            Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child(toggle_rows),
+        ))
+        .child(ReposeBox(Modifier::new().fill_max_width().weight(1.0).min_height(Dp(0.0))).child(body))
+    }
+
+    fn window<const S: SystemId>(&mut self, kind: WindowKind, emulator: &System<S>, ctx: &RenderContext) -> View {
+        let actions = &self.actions;
+        match kind {
+            WindowKind::Cpu => dbglib::windows::cpu::cpu_window(
                 &emulator.gekko,
                 &emulator.mmio,
                 self.symbols.as_ref(),
                 self.debugger.breakpoints(),
-            );
-        }
-        if self.show_callstack {
-            dbglib::windows::callstack::show_callstack(
-                ctx,
-                &mut self.show_callstack,
-                &emulator.gekko,
-                &emulator.mmio,
-                self.symbols.as_ref(),
-            );
-        }
-        if self.show_dsp {
-            dbglib::windows::dsp::show_dsp(ctx, &mut self.show_dsp, &emulator.dsp);
-        }
-        if self.show_controls {
-            let mut start_trace = false;
-            let mut stop_trace = false;
-            let mut start_dsp_trace = false;
-            let mut stop_dsp_trace = false;
-            let tracing = self.debugger.is_tracing();
-            let dsp_tracing = self.debugger.is_dsp_tracing();
-            let mut state = self.debugger.state();
-            dbglib::windows::controls::show_controls(
-                ctx,
-                &mut self.show_controls,
-                &mut state,
-                &mut self.run_until_addr_input,
-                &mut self.dvd_cover_open,
-                tracing,
-                &mut start_trace,
-                &mut stop_trace,
-                dsp_tracing,
-                &mut start_dsp_trace,
-                &mut stop_dsp_trace,
-            );
-            self.debugger.set_state(state);
-        }
-        if self.show_gx_state {
-            dbglib::windows::gx::show_gx(
-                ctx,
-                &mut self.show_gx_state,
+            ),
+            WindowKind::Callstack => {
+                dbglib::windows::callstack::callstack_window(&emulator.gekko, &emulator.mmio, self.symbols.as_ref())
+            }
+            WindowKind::Dsp => dbglib::windows::dsp::dsp_window(&emulator.dsp, actions),
+            WindowKind::Gx => dbglib::windows::gx::gx_window(
                 &emulator.gx,
                 &emulator.mmio,
-                &mut self.gx_invalidate_requested,
-                &mut self.gx_dump_requested,
-                &mut self.freecam,
-            );
-        }
-        self.freecam.update_input(ctx);
-        if self.show_mmio {
-            dbglib::windows::mmio::show_mmio(
+                &self.freecam,
                 ctx,
-                &mut self.show_mmio,
-                &mut self.memory_base,
-                &mut self.memory_addr_input,
-                &emulator.mmio,
-            );
-        }
-        if self.show_dvd {
-            dbglib::windows::dvd::show_dvd(ctx, &mut self.show_dvd, &emulator.di);
-        }
-        if self.show_exi {
-            dbglib::windows::exi::show_exi(ctx, &mut self.show_exi, &emulator.exi);
-        }
-        if self.show_irqs {
-            dbglib::windows::irq::show_irq(ctx, &mut self.show_irqs, &emulator.gekko, &emulator.pi);
-        }
-        if self.show_breakpoints {
-            dbglib::windows::breakpoints::show_breakpoints(
-                ctx,
-                &mut self.show_breakpoints,
-                &mut self.debugger,
-                &mut self.breakpoint_addr_input,
-            );
+                &mut self.gx_preview,
+                actions,
+            ),
+            WindowKind::Memory => {
+                dbglib::windows::mmio::mmio_window(self.memory_base, &self.memory_addr_input, &emulator.mmio, actions)
+            }
+            WindowKind::Dvd => dbglib::windows::dvd::dvd_window(&emulator.di),
+            WindowKind::Exi => dbglib::windows::exi::exi_window(&emulator.exi),
+            WindowKind::Irq => dbglib::windows::irq::irq_window(&emulator.gekko, &emulator.pi),
+            WindowKind::Controls => dbglib::windows::controls::controls_window(
+                self.debugger.state(),
+                &self.run_until_addr_input,
+                self.debugger.is_tracing(),
+                self.debugger.is_dsp_tracing(),
+                actions,
+            ),
+            WindowKind::Breakpoints => {
+                dbglib::windows::breakpoints::breakpoints_window(&self.debugger, &self.breakpoint_addr_input, actions)
+            }
+            WindowKind::FifoRecorder | WindowKind::Lua => ReposeBox(Modifier::new()),
+            WindowKind::About => dbglib::windows::about::about_window(),
         }
     }
+}
+
+fn toggle(label: &str, checked: bool, on_toggle: impl Fn() + 'static) -> View {
+    let th = theme();
+    let inner = if checked {
+        ReposeBox(Modifier::new().size(Dp(8.0), Dp(8.0)).background(th.primary))
+    } else {
+        ReposeBox(Modifier::new())
+    };
+
+    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        ReposeBox(
+            Modifier::new()
+                .size(Dp(14.0), Dp(14.0))
+                .border(Dp(1.0), th.outline, Dp(2.0))
+                .align_items(AlignItems::CENTER)
+                .justify_content(repose_core::JustifyContent::CENTER)
+                .on_click(on_toggle),
+        )
+        .child(inner),
+        Text(label.to_owned()).size(Sp(12.0)),
+    ))
+}
+
+fn panel(title: &str, content: View) -> View {
+    let th = theme();
+    let body = if title.is_empty() {
+        content
+    } else {
+        Column(Modifier::new().fill_max_width().gap(Dp(4.0)))
+            .child((Text(title.to_owned()).size(Sp(13.0)).color(th.primary), content))
+    };
+
+    ReposeBox(
+        Modifier::new()
+            .fill_max_width()
+            .background(th.surface_container)
+            .border(Dp(1.0), th.outline_variant, Dp(4.0))
+            .padding_values(PaddingValues {
+                left: Dp(6.0),
+                right: Dp(6.0),
+                top: Dp(4.0),
+                bottom: Dp(4.0),
+            }),
+    )
+    .child(body)
 }
