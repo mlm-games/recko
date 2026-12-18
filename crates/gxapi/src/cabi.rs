@@ -288,7 +288,10 @@ fn ensure_backend(efb_scale: u32) -> bool {
         eprintln!("recko-gx: wgpu validation error (continuing): {err}");
     }));
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let (renderer, sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale);
+    let (renderer, mut sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale);
+    if std::env::var_os("DUSK_RAW_VERTICES").is_some_and(|value| value != "0") {
+        sink.set_raw_vertex_decode(true);
+    }
     renderer.lock().unwrap().set_efb_writeback_enabled(false);
     let mut backend = BACKEND.lock().unwrap();
     if backend.is_some() {
