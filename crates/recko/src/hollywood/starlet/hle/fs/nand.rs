@@ -6,7 +6,6 @@ const BASE_DIRS: [&str; 9] = [
 ];
 
 const SETTING_TXT_PATH: &str = "title/00000001/00000002/data/setting.txt";
-const SETTING_SEED: u32 = 0x73B5_DBFA;
 const SERIAL_NUMBER: &str = "696969420";
 
 pub const WC24_CONFIG_PATH: &str = "shared2/wc24/nwc24msg.cfg";
@@ -41,19 +40,8 @@ pub fn sync_setting_txt(root: &Path, game_code: [u8; 4]) {
 }
 
 fn decode_area(data: &[u8]) -> Option<String> {
-    let mut key = SETTING_SEED;
+    let text = image::settings::decode(data);
 
-    let decoded: Vec<u8> = data
-        .iter()
-        .take(0x100)
-        .map(|&b| {
-            let plain = b ^ (key as u8);
-            key = key.rotate_left(1);
-            plain
-        })
-        .collect();
-
-    let text = String::from_utf8_lossy(&decoded);
     text.lines()
         .find_map(|line| line.strip_prefix("AREA="))
         .map(|value| value.trim_end().to_owned())
@@ -263,73 +251,24 @@ impl RegionSetting {
 
     fn encode(&self) -> Vec<u8> {
         let model = format!("RVL-001({})", self.area);
-        let mut writer = SettingWriter::new();
-        writer.add("AREA", self.area);
-        writer.add("MODEL", &model);
-        writer.add("DVD", "0");
-        writer.add("MPCH", "0x7FFE");
-        writer.add("CODE", self.code);
-        writer.add("SERNO", SERIAL_NUMBER);
-        writer.add("VIDEO", self.video);
-        writer.add("GAME", self.game);
+        let mut writer = image::settings::Writer::new();
+        for (key, value) in [
+            ("AREA", self.area),
+            ("MODEL", &model),
+            ("DVD", "0"),
+            ("MPCH", "0x7FFE"),
+            ("CODE", self.code),
+            ("SERNO", SERIAL_NUMBER),
+            ("VIDEO", self.video),
+            ("GAME", self.game),
+        ] {
+            writer.write_line(&format!("{key}={value}\r\n"));
+        }
+        if writer.overflowed() {
+            tracing::warn!("setting.txt exceeded the buffer, truncating");
+        }
         writer.finish()
     }
 }
 
-struct SettingWriter {
-    buffer: [u8; 0x100],
-    position: usize,
-    key: u32,
-    overflowed: bool,
-}
 
-impl SettingWriter {
-    fn new() -> Self {
-        Self {
-            buffer: [0u8; 0x100],
-            position: 0,
-            key: SETTING_SEED,
-            overflowed: false,
-        }
-    }
-
-    fn add(&mut self, key: &str, value: &str) {
-        self.write_line(&format!("{key}={value}\r\n"));
-    }
-
-    fn write_line(&mut self, line: &str) {
-        loop {
-            let old_position = self.position;
-            let old_key = self.key;
-            for b in line.bytes() {
-                self.write_byte(b);
-            }
-
-            if !self.buffer[old_position..self.position].contains(&0) {
-                return;
-            }
-
-            self.position = old_position;
-            self.key = old_key;
-            self.write_byte(b'\n');
-        }
-    }
-
-    fn write_byte(&mut self, b: u8) {
-        if self.position >= self.buffer.len() {
-            if !self.overflowed {
-                self.overflowed = true;
-                tracing::warn!("setting.txt exceeded the buffer, truncating");
-            }
-            return;
-        }
-
-        self.buffer[self.position] = b ^ (self.key as u8);
-        self.position += 1;
-        self.key = self.key.rotate_left(1);
-    }
-
-    fn finish(self) -> Vec<u8> {
-        self.buffer.to_vec()
-    }
-}

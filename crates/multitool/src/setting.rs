@@ -2,69 +2,10 @@ use crate::cli::Action;
 
 use std::{fs, process};
 
-const SETTING_SIZE: usize = 0x100;
-const SEED: u32 = 0x73B5_DBFA;
+use image::settings::{SIZE, Writer};
 
 fn decode_blob(data: &[u8]) -> String {
-    let content_len = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-
-    let mut key = SEED;
-    let mut out = String::new();
-    for &b in &data[..content_len] {
-        let plain = b ^ (key as u8);
-        key = key.rotate_left(1);
-        if plain != b'\r' {
-            out.push(plain as char);
-        }
-    }
-    out
-}
-
-struct Writer {
-    buffer: [u8; SETTING_SIZE],
-    position: usize,
-    key: u32,
-    overflowed: bool,
-}
-
-impl Writer {
-    fn new() -> Self {
-        Self {
-            buffer: [0u8; SETTING_SIZE],
-            position: 0,
-            key: SEED,
-            overflowed: false,
-        }
-    }
-
-    fn write_line(&mut self, line: &str) {
-        loop {
-            let old_position = self.position;
-            let old_key = self.key;
-            for b in line.bytes() {
-                self.write_byte(b);
-            }
-
-            if !self.buffer[old_position..self.position].contains(&0) {
-                return;
-            }
-
-            self.position = old_position;
-            self.key = old_key;
-            self.write_byte(b'\n');
-        }
-    }
-
-    fn write_byte(&mut self, b: u8) {
-        if self.position >= self.buffer.len() {
-            self.overflowed = true;
-            return;
-        }
-
-        self.buffer[self.position] = b ^ (self.key as u8);
-        self.position += 1;
-        self.key = self.key.rotate_left(1);
-    }
+    image::settings::decode(data)
 }
 
 fn encode_text(text: &str) -> Result<Vec<u8>, String> {
@@ -82,11 +23,11 @@ fn encode_text(text: &str) -> Result<Vec<u8>, String> {
         writer.write_line(&format!("{line}\r\n"));
     }
 
-    if writer.overflowed {
-        return Err(format!("content exceeds the {SETTING_SIZE:#x}-byte setting.txt size"));
+    if writer.overflowed() {
+        return Err(format!("content exceeds the {SIZE:#x}-byte setting.txt size"));
     }
 
-    Ok(writer.buffer.to_vec())
+    Ok(writer.finish())
 }
 
 fn default_output(name: &str, action: Action) -> String {
@@ -115,8 +56,8 @@ pub fn process(file: &str, output: Option<&str>, action: Action) {
 }
 
 fn decode(file: &str, data: &[u8], out_path: &str) -> Result<(), String> {
-    if data.len() != SETTING_SIZE {
-        eprintln!("warning: expected {SETTING_SIZE:#x} bytes, got {:#x}", data.len());
+    if data.len() != SIZE {
+        eprintln!("warning: expected {SIZE:#x} bytes, got {:#x}", data.len());
     }
 
     let text = self::decode_blob(data);
