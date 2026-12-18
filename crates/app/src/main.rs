@@ -65,7 +65,28 @@ fn main() -> anyhow::Result<()> {
     let root = {
         let launcher = launcher.clone();
         let actions = actions.clone();
-        move |_sched: &mut Scheduler, ctx: &RenderContext| -> View {
+        let mut game_input = player::game_view::GameInput::default();
+        let mut capture = player::mouse_capture::MouseCapture::default();
+        let mut captured = true;
+        move |sched: &mut Scheduler, ctx: &RenderContext| -> View {
+            let playing = launcher.borrow().player.clone();
+            match playing {
+                Some(player) => {
+                    let mut hotkeys = Vec::new();
+                    game_input.sync(&player, sched, |hotkey| hotkeys.push(hotkey));
+                    for hotkey in hotkeys {
+                        match hotkey {
+                            keybinds::Hotkey::ReleaseMouse => captured = false,
+                            other => tracing::debug!(?other, "player hotkey not wired yet"),
+                        }
+                    }
+                    capture.set(sched, captured);
+                }
+                None => {
+                    captured = true;
+                    capture.set(sched, false);
+                }
+            }
             let view = {
                 let mut launcher = launcher.borrow_mut();
                 launcher.sync_query();
