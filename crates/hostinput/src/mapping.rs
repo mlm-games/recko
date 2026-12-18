@@ -108,6 +108,7 @@ impl Default for WiiProfile {
 }
 
 pub fn radial(v: (f32, f32), deadzone: f32) -> (f32, f32) {
+    let deadzone = deadzone.clamp(0.0, 0.99);
     let mag = (v.0 * v.0 + v.1 * v.1).sqrt();
 
     if mag <= deadzone {
