@@ -1059,6 +1059,7 @@ impl Dsp {
         self.aram_dma_mmio_addr = aram_dma_mmio_addr & regs::ARAM_DMA_MASK;
         self.aram_dma_aram_addr = aram_dma_aram_addr & regs::ARAM_DMA_MASK;
         self.aram_dma_control = aram_dma_control & regs::ARAM_DMA_CONTROL_MASK;
+        self.aram_dma_request_mask = r.pod()?;
         self.audio_dma_start_addr = r.pod()?;
         self.audio_dma_control = r.pod()?;
 
