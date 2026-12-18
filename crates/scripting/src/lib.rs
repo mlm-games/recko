@@ -19,6 +19,7 @@ pub struct LuaHost {
     bus_read_post: BusHookDispatch,
     bus_write_pre: BusHookDispatch,
     bus_write_post: BusHookDispatch,
+    hook_state: HookState,
 }
 
 type CpuHookDispatch = HashMap<u32, LuaCallback>;
@@ -211,6 +212,7 @@ impl LuaHost {
             bus_read_post: BusHookDispatch::default(),
             bus_write_pre: BusHookDispatch::default(),
             bus_write_post: BusHookDispatch::default(),
+            hook_state: HookState::default(),
         };
         host.reload_dispatches()?;
         Ok(host)
@@ -226,6 +228,7 @@ impl LuaHost {
         self.bus_read_post = loaded.bus_read_post;
         self.bus_write_pre = loaded.bus_write_pre;
         self.bus_write_post = loaded.bus_write_post;
+        self.hook_state = state.clone();
         self.lua.expire_registry_values();
         #[cfg(feature = "hooks-mut-traps")]
         self.refresh_requested.store(false, Ordering::Relaxed);
@@ -515,17 +518,7 @@ impl<const SYSTEM: SystemId> std::ops::DerefMut for SystemRef<SYSTEM> {
 
 impl<const SYSTEM: SystemId> Host<SYSTEM> for LuaHost {
     fn hook_state(&self) -> HookState {
-        HookState {
-            flags: self.flags,
-            filters: HookFilters {
-                cpu_pre: AddressFilter::from_addresses(self.cpu_pre.keys().copied()),
-                cpu_post: AddressFilter::from_addresses(self.cpu_post.keys().copied()),
-                bus_read_pre: self.bus_read_pre.filter(),
-                bus_read_post: self.bus_read_post.filter(),
-                bus_write_pre: self.bus_write_pre.filter(),
-                bus_write_post: self.bus_write_post.filter(),
-            },
-        }
+        self.hook_state.clone()
     }
 
     #[cfg(feature = "hooks-mut-traps")]
