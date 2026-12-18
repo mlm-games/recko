@@ -140,6 +140,14 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
+                    launcher::Action::SetPointerSource(source) => {
+                        launcher.borrow_mut().config.input.wii.pointer = Some(source.to_owned());
+                    }
+                    launcher::Action::AdjustSensitivity(delta) => {
+                        let mut launcher = launcher.borrow_mut();
+                        let current = launcher.config.input.wii.pointer_sensitivity.unwrap_or(1.0);
+                        launcher.config.input.wii.pointer_sensitivity = Some((current + delta).clamp(0.1, 10.0));
+                    }
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
                     launcher::Action::KeyboardTab(tab) => launcher.borrow_mut().keyboard_tab = tab,
                     launcher::Action::CaptureKey(target) => launcher.borrow_mut().capture = Some(target),

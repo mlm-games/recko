@@ -293,6 +293,44 @@ fn key_row(
     )
 }
 
+fn pointer_section(palette: &Palette, config: &InputConfig, actions: &Actions) -> View {
+    let current = config.wii.pointer.as_deref().unwrap_or("auto");
+    let sources = Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(
+        POINTER_SOURCES
+            .iter()
+            .map(|name| chip(palette, name, current == *name, Action::SetPointerSource(name), actions))
+            .collect::<Vec<_>>(),
+    );
+
+    let sensitivity = config.wii.pointer_sensitivity.unwrap_or(1.0);
+    let step = |label: &str, delta: f32| {
+        let actions = actions.clone();
+        Box(Modifier::new()
+            .padding_values(PaddingValues {
+                left: 8.dp(),
+                right: 8.dp(),
+                top: 2.dp(),
+                bottom: 2.dp(),
+            })
+            .background(palette.surface_2)
+            .clip_rounded(4.dp())
+            .on_pointer_up(move |_| actions.borrow_mut().push(Action::AdjustSensitivity(delta))))
+        .child(Text(label.to_owned()).size(12.sp()).color(palette.text_dim))
+    };
+
+    Column(Modifier::new().gap(4.dp())).child(vec![
+        Text("Pointer".to_owned()).size(13.sp()).color(palette.text_dim),
+        sources,
+        Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(vec![
+            Box(Modifier::new().width(130.dp()))
+                .child(Text("Sensitivity".to_owned()).size(12.sp()).color(palette.text)),
+            step("-", -0.1),
+            Text(format!("{sensitivity:.1}")).size(12.sp()).color(palette.text_mute),
+            step("+", 0.1),
+        ]),
+    ])
+}
+
 fn keyboard_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -> View {
     let tab = launcher.keyboard_tab;
     let keymap = launcher.config.keyboard.resolve();
@@ -411,6 +449,11 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
         tabs,
         Scroll(Modifier::new().weight(1.0).fill_max_width()).child(binds),
         invert_rows,
+        if tab == InputTab::Wii {
+            pointer_section(palette, config, actions)
+        } else {
+            Box(Modifier::new())
+        },
         keyboard_section(palette, launcher, actions),
     ])
 }

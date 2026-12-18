@@ -28,7 +28,7 @@ pub enum Menu {
 }
 
 /// UI actions the Repose views queue while building; the root drains them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     GameClicked(usize),
     ToggleMenu(Menu),
@@ -46,6 +46,8 @@ pub enum Action {
     PickFolder(Platform),
     PickGameFile,
     CheckForUpdates,
+    SetPointerSource(&'static str),
+    AdjustSensitivity(f32),
 }
 
 /// A pending native dialog request.
