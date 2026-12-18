@@ -329,18 +329,27 @@ impl Dsp {
             "ARAM DMA"
         );
 
-        let within_bounds = aram_addr + count <= self.aram.len();
+        let within_bounds = aram_addr
+            .checked_add(count)
+            .is_some_and(|end| end <= self.aram.len());
+        let ram_phys = crate::mmio::virt_to_phys(ram_addr as u32);
         match self.aram_dma_control.direction() {
             regs::DmaDirection::AramToRam if within_bounds => {
                 let src = &self.aram[aram_addr..aram_addr + count];
-                let dst = mmio.virt_slice_mut(ram_addr as u32, count);
-                dst.copy_from_slice(src);
-                #[cfg(feature = "jit")]
-                mmio.queue_icbi_for_range(crate::mmio::virt_to_phys(ram_addr as u32), count as u32);
+                match mmio.phys_slice_mut_checked(ram_phys, count) {
+                    Some(dst) => {
+                        dst.copy_from_slice(src);
+                        #[cfg(feature = "jit")]
+                        mmio.queue_icbi_for_range(ram_phys, count as u32);
+                    }
+                    None => tracing::warn!("Ignoring ARAM DMA into unmapped RAM"),
+                }
             }
             regs::DmaDirection::RamToAram if within_bounds => {
-                let src = mmio.virt_slice(ram_addr as u32, count);
-                self.aram[aram_addr..aram_addr + count].copy_from_slice(&src);
+                match mmio.phys_slice_checked(ram_phys, count) {
+                    Some(src) => self.aram[aram_addr..aram_addr + count].copy_from_slice(src),
+                    None => tracing::warn!("Ignoring ARAM DMA from unmapped RAM"),
+                }
             }
             _ => tracing::warn!("Ignoring out-of-bounds ARAM DMA transfer"),
         }
@@ -382,24 +391,61 @@ impl Dsp {
             "DSP DMA"
         );
 
-        let memory = match self.dma_control.memory_type() {
-            core::regs::DspMemoryType::Data => &mut *self.dram,
-            core::regs::DspMemoryType::Instruction => &mut *self.iram,
-        };
-
         let mem_type = self.dma_control.memory_type();
         let direction = self.dma_control.direction();
+        let memory_len = match mem_type {
+            core::regs::DspMemoryType::Data => self.dram.len(),
+            core::regs::DspMemoryType::Instruction => self.iram.len(),
+        };
+        let Some(dsp_end) = dsp_addr.checked_add(len) else {
+            tracing::warn!("Ignoring overflowing DSP DMA");
+            self.dma_length = 0;
+            return;
+        };
+        if dsp_end > memory_len {
+            tracing::warn!(
+                dsp_addr = format!("{dsp_addr:04X}"),
+                len,
+                "Ignoring out-of-bounds DSP DMA"
+            );
+            self.dma_length = 0;
+            return;
+        }
+
+        let ram_phys = crate::mmio::virt_to_phys(ram_addr);
         match direction {
             core::regs::DspDmaDirection::MainToDsp => {
-                let src = mmio.virt_slice(ram_addr, len);
-                memory[dsp_addr..dsp_addr + len].copy_from_slice(&src);
+                let memory = match mem_type {
+                    core::regs::DspMemoryType::Data => &mut *self.dram,
+                    core::regs::DspMemoryType::Instruction => &mut *self.iram,
+                };
+                match mmio.phys_slice_checked(ram_phys, len) {
+                    Some(src) => memory[dsp_addr..dsp_end].copy_from_slice(src),
+                    None => {
+                        tracing::warn!("Ignoring DSP DMA from unmapped RAM");
+                        self.dma_length = 0;
+                        return;
+                    }
+                }
             }
             core::regs::DspDmaDirection::DspToMain => {
-                let src = &memory[dsp_addr..dsp_addr + len];
-                let dst = mmio.virt_slice_mut(ram_addr, len);
-                dst.copy_from_slice(src);
-                #[cfg(feature = "jit")]
-                mmio.queue_icbi_for_range(crate::mmio::virt_to_phys(ram_addr), len as u32);
+                let memory = match mem_type {
+                    core::regs::DspMemoryType::Data => &*self.dram,
+                    core::regs::DspMemoryType::Instruction => &*self.iram,
+                };
+                let src = &memory[dsp_addr..dsp_end];
+                match mmio.phys_slice_mut_checked(ram_phys, len) {
+                    Some(dst) => {
+                        dst.copy_from_slice(src);
+                        #[cfg(feature = "jit")]
+                        mmio.queue_icbi_for_range(ram_phys, len as u32);
+                    }
+                    None => {
+                        tracing::warn!("Ignoring DSP DMA to unmapped RAM");
+                        self.dma_length = 0;
+                        return;
+                    }
+                }
             }
         }
 
