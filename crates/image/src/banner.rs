@@ -43,8 +43,7 @@ pub fn extract(
         return Ok(None);
     }
 
-    let mut fst_buf = vec![0u8; fst_size];
-    read(fst_offset, &mut fst_buf)?;
+    let mut fst_buf = self::read_bounded(&mut read, fst_offset, fst_size)?;
 
     let shift = if header.is_wii() { 2 } else { 0 };
     let Some((file_offset, mut file_size)) = self::find_file(&fst_buf, "opening.bnr", shift) else {
@@ -54,8 +53,7 @@ pub fn extract(
         file_size = file_size.min(GCN_PIXELS_END);
     }
 
-    let mut buf = vec![0u8; file_size];
-    read(file_offset, &mut buf)?;
+    let mut buf = self::read_bounded(&mut read, file_offset, file_size)?;
 
     if buf.len() >= 4 && (&buf[0..4] == b"BNR1" || &buf[0..4] == b"BNR2") {
         return Ok(self::decode_gcn(&buf, decode));
@@ -365,4 +363,24 @@ fn read_cstr_at(buf: &[u8], off: usize) -> Option<&str> {
     let slice = buf.get(off..)?;
     let end = slice.iter().position(|&b| b == 0)?;
     std::str::from_utf8(&slice[..end]).ok()
+}
+
+/// Grows the buffer only as far as the reader actually provides data, so a
+/// header-declared size cannot force a huge up-front allocation.
+fn read_bounded(
+    mut read: impl FnMut(usize, &mut [u8]) -> std::io::Result<()>,
+    offset: usize,
+    size: usize,
+) -> std::io::Result<Vec<u8>> {
+    const CHUNK: usize = 1 << 20;
+
+    let mut out = Vec::new();
+    while out.len() < size {
+        let start = out.len();
+        let take = (size - start).min(CHUNK);
+        out.resize(start + take, 0);
+        read(offset + start, &mut out[start..])?;
+    }
+
+    Ok(out)
 }

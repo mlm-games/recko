@@ -164,6 +164,7 @@ pub fn is_disc_entry(name: &str) -> bool {
 fn extract_from_zip(data: Vec<u8>) -> Vec<u8> {
     use std::io::Read;
 
+    let len = data.len();
     let cursor = std::io::Cursor::new(data);
     let mut archive = zip::ZipArchive::new(cursor).expect("failed to open ZIP archive");
     let index = (0..archive.len())
@@ -171,7 +172,7 @@ fn extract_from_zip(data: Vec<u8>) -> Vec<u8> {
         .expect("no disc image found in ZIP");
     let mut entry = archive.by_index(index).unwrap();
 
-    let mut buf = Vec::with_capacity(entry.size() as usize);
+    let mut buf = Vec::with_capacity((entry.size() as usize).min(len));
     entry.read_to_end(&mut buf).expect("failed to read ZIP entry");
     buf
 }
