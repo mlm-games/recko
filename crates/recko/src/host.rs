@@ -396,6 +396,19 @@ pub struct RawVertexDraw {
     pub xf: Vec<u32>,
 }
 
+impl RawVertexDraw {
+    /// Refills a recycled entry, keeping the allocations of its buffers.
+    pub fn fill(&mut self, key: VertexDecodeKey, data: &[u8], ram: &[u8], xf: &[u32]) {
+        self.key = key;
+        self.data.clear();
+        self.data.extend_from_slice(data);
+        self.ram.clear();
+        self.ram.extend_from_slice(ram);
+        self.xf.clear();
+        self.xf.extend_from_slice(xf);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct DrawData {
     pub segments: Vec<DrawSegment>,

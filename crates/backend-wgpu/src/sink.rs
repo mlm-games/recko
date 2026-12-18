@@ -624,12 +624,9 @@ impl RenderSink for ThreadedSink {
             });
         }
         draw.state = state;
-        draw.raw = Some(Box::new(recko::host::RawVertexDraw {
-            key,
-            data: raw.to_vec(),
-            ram: ram_bytes.to_vec(),
-            xf: xf.to_vec(),
-        }));
+        let mut raw_draw = draw.raw.take().unwrap_or_default();
+        raw_draw.fill(key, raw, ram_bytes, xf);
+        draw.raw = Some(raw_draw);
         self.exec(GxAction::Draw(draw));
         self.raw_draws += 1;
         true
@@ -1039,12 +1036,9 @@ impl RenderSink for InlineSink {
             });
         }
         draw.state = state;
-        draw.raw = Some(Box::new(recko::host::RawVertexDraw {
-            key,
-            data: raw.to_vec(),
-            ram: ram_bytes.to_vec(),
-            xf: xf.to_vec(),
-        }));
+        let mut raw_draw = draw.raw.take().unwrap_or_default();
+        raw_draw.fill(key, raw, ram_bytes, xf);
+        draw.raw = Some(raw_draw);
         self.exec(GxAction::Draw(draw));
         self.raw_draws += 1;
         true
