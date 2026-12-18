@@ -829,9 +829,13 @@ pub extern "C" fn GXSetFogColor(color: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetFogRangeAdj(enable: u8, center: u16, table: *const u16) {
-    let t = unsafe { std::slice::from_raw_parts(table, 10) };
-    let arr: &[u16; 10] = t.try_into().unwrap();
-    gx().set_fog_range_adj(enable != 0, center, arr);
+    let mut arr = [0u16; 10];
+    if !table.is_null() {
+        for (i, slot) in arr.iter_mut().enumerate() {
+            *slot = unsafe { std::ptr::read_unaligned(table.add(i)) };
+        }
+    }
+    gx().set_fog_range_adj(enable != 0, center, &arr);
 }
 
 #[unsafe(no_mangle)]
