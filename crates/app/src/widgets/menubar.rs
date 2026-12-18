@@ -57,7 +57,11 @@ fn menu_panel(palette: &Palette, menu: Menu, rows: &[MenuRow], actions: &Actions
                 .child(Row(Modifier::new().gap(4.dp()).align_items(AlignItems::CENTER)).child(
                     vec![
                         Text(mark.to_owned()).size(13.sp()).color(palette.accent),
-                        Text((*label).to_owned()).size(13.sp()).color(palette.text),
+                        Text((*label).to_owned())
+                            .size(13.sp())
+                            .color(palette.text)
+                            .single_line()
+                            .overflow_ellipsize(),
                     ],
                 ))
             }

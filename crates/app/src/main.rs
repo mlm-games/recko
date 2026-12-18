@@ -213,7 +213,13 @@ fn main() -> anyhow::Result<()> {
                             game::CpuMode::Interpreter => game::CpuMode::Jit,
                         };
                     }
-                    launcher::Action::SetTheme(mode) => launcher.borrow_mut().theme = mode,
+                    launcher::Action::SetTheme(preference) => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.theme = preference;
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
+                    }
                     launcher::Action::OpenUrl(url) => {
                         if let Err(err) = webbrowser::open(url) {
                             tracing::warn!(%err, url, "failed to open url");

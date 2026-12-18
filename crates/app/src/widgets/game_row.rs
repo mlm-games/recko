@@ -22,8 +22,16 @@ pub fn game_row(palette: &Palette, index: usize, game: &Game, ctx: &RenderContex
     );
 
     let info = Column(Modifier::new().gap(3.dp())).child(vec![
-        Text(game.title.clone()).size(16.sp()).color(palette.text),
-        Text(meta).size(11.sp()).color(palette.text_mute),
+        Text(game.title.clone())
+            .size(16.sp())
+            .color(palette.text)
+            .single_line()
+            .overflow_ellipsize(),
+        Text(meta)
+            .size(11.sp())
+            .color(palette.text_mute)
+            .single_line()
+            .overflow_ellipsize(),
     ]);
 
     let centered =

@@ -685,6 +685,7 @@ pub fn view(setup: &Setup, palette: &Palette, actions: &Actions) -> View {
     .child(
         Box(Modifier::new()
             .width(620.dp())
+            .max_width_frac(0.92)
             .padding(20.dp())
             .background(palette.bg_2)
             .border(1.dp(), palette.border_2, 12.dp()))

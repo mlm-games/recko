@@ -17,6 +17,7 @@ pub fn modal(palette: &Palette, width: f32, padding: f32, on_close: impl Fn() + 
 
     let card = Box(Modifier::new()
         .width(width.dp())
+        .max_width_frac(0.92)
         .max_height(640.dp())
         .padding(padding.dp())
         .background(palette.bg)

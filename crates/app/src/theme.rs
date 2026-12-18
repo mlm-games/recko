@@ -1,5 +1,7 @@
 use repose_core::Color;
 
+use crate::game::ThemePreference;
+
 /// Which palette the UI should use, mirroring the old iced mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -65,5 +67,23 @@ impl Palette {
             Mode::Dark => Self::DARK,
             Mode::None | Mode::Light => Self::LIGHT,
         }
+    }
+}
+
+/// Resolve a saved preference against the running system theme.
+///
+/// Repose publishes the platform's colour scheme as its global theme, so
+/// `System` follows it live instead of freezing a guess at startup.
+pub fn resolve(preference: ThemePreference) -> Mode {
+    match preference {
+        ThemePreference::System => {
+            if repose_core::locals::theme().is_dark() {
+                Mode::Dark
+            } else {
+                Mode::Light
+            }
+        }
+        ThemePreference::Light => Mode::Light,
+        ThemePreference::Dark => Mode::Dark,
     }
 }

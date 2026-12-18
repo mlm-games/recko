@@ -10,13 +10,13 @@ use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, Z
 
 use crate::cache::LibraryCache;
 use crate::config::Config;
-use crate::game::{CpuMode, Game, Platform};
+use crate::game::{CpuMode, Game, Platform, ThemePreference};
 use crate::keybinds::KeyTarget;
 use crate::library::{self, ScanProgress};
 use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
 use crate::setup::{Field, Setup, SetupResult, Step};
-use crate::theme::{Mode, Palette};
+use crate::theme::Palette;
 use crate::widgets::input_settings::{InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
 
@@ -34,7 +34,7 @@ pub enum Action {
     GameClicked(usize),
     ToggleMenu(Menu),
     ToggleCpu,
-    SetTheme(Mode),
+    SetTheme(ThemePreference),
     OpenUrl(&'static str),
     Quit,
     ClosePlayer,
@@ -102,7 +102,6 @@ pub struct Launcher {
     pub scanning: bool,
     pub cpu: CpuMode,
     pub update: UpdateState,
-    pub theme: Mode,
     pub search: Rc<RefCell<TextFieldState>>,
     pub open_menu: Option<Menu>,
     pub config: Config,
@@ -124,7 +123,7 @@ pub struct Launcher {
 
 impl Launcher {
     pub fn palette(&self) -> Palette {
-        Palette::for_mode(self.theme)
+        Palette::for_mode(crate::theme::resolve(self.config.theme))
     }
 
     /// Games matching the current search, with their library indices.
@@ -162,18 +161,18 @@ impl Launcher {
                 MenuRow::Header("Appearance"),
                 MenuRow::Entry {
                     label: "Light",
-                    checked: Some(self.theme == Mode::Light),
-                    action: Action::SetTheme(Mode::Light),
+                    checked: Some(self.config.theme == ThemePreference::Light),
+                    action: Action::SetTheme(ThemePreference::Light),
                 },
                 MenuRow::Entry {
                     label: "Dark",
-                    checked: Some(self.theme == Mode::Dark),
-                    action: Action::SetTheme(Mode::Dark),
+                    checked: Some(self.config.theme == ThemePreference::Dark),
+                    action: Action::SetTheme(ThemePreference::Dark),
                 },
                 MenuRow::Entry {
                     label: "System",
-                    checked: Some(self.theme == Mode::None),
-                    action: Action::SetTheme(Mode::None),
+                    checked: Some(self.config.theme == ThemePreference::System),
+                    action: Action::SetTheme(ThemePreference::System),
                 },
             ],
             Menu::Help => vec![

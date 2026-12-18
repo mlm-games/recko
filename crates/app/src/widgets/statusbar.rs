@@ -18,7 +18,11 @@ pub fn statusbar(palette: &Palette, cpu: CpuMode, count: usize, scanning: bool, 
 
     let left = Row(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(vec![
         led,
-        Text(cpu.label().to_owned()).size(11.sp()).color(palette.text_dim),
+        Text(cpu.label().to_owned())
+            .size(11.sp())
+            .color(palette.text_dim)
+            .single_line()
+            .overflow_ellipsize(),
     ]);
 
     let count_label = if count == 1 {
@@ -32,7 +36,11 @@ pub fn statusbar(palette: &Palette, cpu: CpuMode, count: usize, scanning: bool, 
         count_label
     };
     let count_color = if scanning { palette.accent } else { palette.text_dim };
-    let right = Text(count_text).size(11.sp()).color(count_color);
+    let right = Text(count_text)
+        .size(11.sp())
+        .color(count_color)
+        .single_line()
+        .overflow_ellipsize();
 
     let content = Row(Modifier::new().fill_max_width().align_items(AlignItems::CENTER)).child(vec![
         left,
