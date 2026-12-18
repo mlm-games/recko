@@ -321,34 +321,69 @@ impl SdCard {
                 self.response[0] = self.card_status().raw();
             }
             CMD_SEND_IF_COND => self.response[0] = argument,
-            CMD_SEND_CSD => self.response = self.card_specific_data(card),
+            CMD_SEND_CSD => {
+                let Some(response) = self.card_specific_data(card) else {
+                    tracing::error!("SD card CSD requested without an inserted card");
+                    return;
+                };
+                self.response = response;
+            }
             CMD_SET_BLOCK_LENGTH => {
-                assert_eq!(argument, SECTOR_SIZE as u32, "SD card block length");
+                if argument != SECTOR_SIZE as u32 {
+                    tracing::error!(argument, "unsupported SD card block length");
+                    return;
+                }
                 self.response[0] = card_status.raw();
             }
             CMD_READ_SINGLE_BLOCK | CMD_READ_MULTIPLE_BLOCK => {
-                assert!(command.dma() && command.read(), "SD card read requires DMA");
+                if !(command.dma() && command.read()) {
+                    tracing::error!("SD card read requires DMA");
+                    return;
+                }
 
                 let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
-                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
+                if blocks.size() as usize != SECTOR_SIZE {
+                    tracing::error!(size = blocks.size(), "unsupported SD card DMA block size");
+                    return;
+                }
 
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;
-                memory.write(self.registers.dma_address, &card.image()[start..start + length]);
+                let Some(data) = card
+                    .image()
+                    .and_then(|image| start.checked_add(length).and_then(|end| image.get(start..end)))
+                else {
+                    tracing::error!(start, length, "SD card read outside the card image");
+                    return;
+                };
+                memory.write(self.registers.dma_address, data);
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();
             }
             CMD_WRITE_SINGLE_BLOCK | CMD_WRITE_MULTIPLE_BLOCK => {
-                assert!(command.dma() && !command.read(), "SD card write requires DMA");
+                if !(command.dma() && !command.read()) {
+                    tracing::error!("SD card write requires DMA");
+                    return;
+                }
 
                 let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
-                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
+                if blocks.size() as usize != SECTOR_SIZE {
+                    tracing::error!(size = blocks.size(), "unsupported SD card DMA block size");
+                    return;
+                }
 
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;
                 let data = memory.read(self.registers.dma_address, length);
-                card.image_mut()[start..start + length].copy_from_slice(&data);
+                let Some(destination) = card
+                    .image_mut()
+                    .and_then(|image| start.checked_add(length).and_then(|end| image.get_mut(start..end)))
+                else {
+                    tracing::error!(start, length, "SD card write outside the card image");
+                    return;
+                };
+                destination.copy_from_slice(&data);
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();
@@ -380,8 +415,9 @@ impl SdCard {
         self.interrupt_status |= status.raw() & self.registers.status_enable;
     }
 
-    fn card_specific_data(&self, card: &crate::sdcard::SdCard) -> [u32; 4] {
-        let size = card.image().len() / CAPACITY_UNIT - 1;
+    fn card_specific_data(&self, card: &crate::sdcard::SdCard) -> Option<[u32; 4]> {
+        let image = card.image()?;
+        let size = (image.len() / CAPACITY_UNIT).saturating_sub(1);
         let csd = CardSpecificData::zeroed()
             .with_access_time(CSD_ACCESS_TIME)
             .with_transfer_speed(CSD_TRANSFER_SPEED)
@@ -394,6 +430,6 @@ impl SdCard {
             .raw()
             >> CSD_CRC_BITS;
 
-        std::array::from_fn(|word| (csd >> (word as u32 * u32::BITS)) as u32)
+        Some(std::array::from_fn(|word| (csd >> (word as u32 * u32::BITS)) as u32))
     }
 }

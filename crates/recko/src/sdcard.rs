@@ -59,14 +59,12 @@ impl SdCard {
         self.image.is_some()
     }
 
-    pub(crate) fn image(&self) -> &[u8] {
-        self.image.as_deref().expect("SD card command without an inserted card")
+    pub(crate) fn image(&self) -> Option<&[u8]> {
+        self.image.as_deref()
     }
 
-    pub(crate) fn image_mut(&mut self) -> &mut [u8] {
-        self.image
-            .as_deref_mut()
-            .expect("SD card command without an inserted card")
+    pub(crate) fn image_mut(&mut self) -> Option<&mut [u8]> {
+        self.image.as_deref_mut()
     }
 
     fn write_back(&mut self) -> io::Result<()> {
