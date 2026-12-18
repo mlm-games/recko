@@ -3426,6 +3426,16 @@ mod tests {
         setup: impl Fn(&mut Gx),
         emit: impl Fn(&mut Gx),
     ) -> (Vec<u8>, u64) {
+        render_scenes(device, queue, raw, texture_addr, &[(&setup, &emit)])
+    }
+
+    fn render_scenes(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        raw: bool,
+        texture_addr: u32,
+        scenes: &[(&dyn Fn(&mut Gx), &dyn Fn(&mut Gx))],
+    ) -> (Vec<u8>, u64) {
         let (_renderer, mut sink) = backend_wgpu::sink::InlineSink::new(
             device.clone(),
             queue.clone(),
@@ -3469,8 +3479,10 @@ mod tests {
         gx.init_tex_obj(&mut tex, texture_addr, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
         gx.load_tex_obj(&tex, 0);
 
-        setup(&mut gx);
-        emit(&mut gx);
+        for (setup, emit) in scenes {
+            setup(&mut gx);
+            emit(&mut gx);
+        }
         gx.flush(&mut sink);
 
         let raw_draws = sink.raw_draws();
@@ -3512,32 +3524,21 @@ mod tests {
             eprintln!("no wgpu adapter; skipping raw vertex render test");
             return;
         };
-        let setup = |gx: &mut Gx| {
-            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
-            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
-            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
-            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
-            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
-            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
-            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
-            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, direct_setup, direct_emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, direct_setup, direct_emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
+
+    #[test]
+    fn raw_vertex_render_matches_cpu_mixed() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
         };
-        let emit = |gx: &mut Gx| {
-            gx.begin(gx::TRIANGLES, 0, 3);
-            for &(x, y, s, t, c) in &[
-                (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
-                (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
-                (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
-            ] {
-                gx.position_3f32(x, y, -1.0);
-                gx.normal_3f32(0.0, 0.0, 1.0);
-                gx.color_1u32(c);
-                gx.tex_coord_2f32(s, t);
-            }
-            gx.end();
-        };
-        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, setup, emit);
-        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
+        let scenes: Vec<(&dyn Fn(&mut Gx), &dyn Fn(&mut Gx))> =
+            vec![(&direct_setup, &direct_emit), (&texgen_setup, &texgen_emit)];
+        let (cpu_pixels, cpu_raw) = render_scenes(&device, &queue, false, 0x1000, &scenes);
+        let (raw_pixels, raw_raw) = render_scenes(&device, &queue, true, 0x1000, &scenes);
         assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
     }
 
@@ -3620,8 +3621,13 @@ mod tests {
             eprintln!("no wgpu adapter; skipping raw vertex render test");
             return;
         };
-        let setup = |gx: &mut Gx| {
-            gx.set_num_tex_gens(2);
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, texgen_setup, texgen_emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, texgen_setup, texgen_emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
+
+    fn texgen_setup(gx: &mut Gx) {
+        gx.set_num_tex_gens(2);
             gx.load_tex_mtx_imm(&TEX_MTX_SANE0, 0, gx::MTX3X4);
             gx.load_tex_mtx_imm(&TEX_MTX_SANE1, 1, gx::MTX3X4);
             gx.set_tex_coord_gen2(0, gx::TG_MTX2X4, gx::TG_TEX0, 0, false, 125);
@@ -3639,25 +3645,22 @@ mod tests {
             gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
             gx.set_vtx_desc(gx::VA_TEX0 + 1, gx::DIRECT);
             gx.set_vtx_attr_fmt(0, gx::VA_TEX0 + 1, gx::TEX_ST, gx::F32, 0);
-        };
-        let emit = |gx: &mut Gx| {
-            gx.begin(gx::TRIANGLES, 0, 3);
-            for &(x, y, s, t, c) in &[
-                (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
-                (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
-                (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
-            ] {
-                gx.position_3f32(x, y, -1.0);
-                gx.normal_3f32(0.6, 0.8, 0.0);
-                gx.color_1u32(c);
-                gx.tex_coord_2f32(s, t);
-                gx.tex_coord_2f32(t, s);
-            }
-            gx.end();
-        };
-        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, setup, emit);
-        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
-        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
+
+    fn texgen_emit(gx: &mut Gx) {
+        gx.begin(gx::TRIANGLES, 0, 3);
+        for &(x, y, s, t, c) in &[
+            (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
+            (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
+            (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
+        ] {
+            gx.position_3f32(x, y, -1.0);
+            gx.normal_3f32(0.6, 0.8, 0.0);
+            gx.color_1u32(c);
+            gx.tex_coord_2f32(s, t);
+            gx.tex_coord_2f32(t, s);
+        }
+        gx.end();
     }
 
     #[test]
@@ -3693,5 +3696,30 @@ mod tests {
         let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
         assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
     }
-}
 
+    fn direct_setup(gx: &mut Gx) {
+        gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+        gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+        gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+        gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+    }
+
+    fn direct_emit(gx: &mut Gx) {
+        gx.begin(gx::TRIANGLES, 0, 3);
+        for &(x, y, s, t, c) in &[
+            (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
+            (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
+            (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
+        ] {
+            gx.position_3f32(x, y, -1.0);
+            gx.normal_3f32(0.0, 0.0, 1.0);
+            gx.color_1u32(c);
+            gx.tex_coord_2f32(s, t);
+        }
+        gx.end();
+    }
+}
