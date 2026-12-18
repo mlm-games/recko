@@ -1,16 +1,14 @@
 use std::fs;
+
+use repose_core::Color;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use iced::widget::{Space, button, column, container, opaque, row, scrollable, text};
-use iced::{Alignment, Background, Border, Color, Element, Length};
 
-use crate::app::Message;
 use crate::config::{
     self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, NAND_IMAGE_FILE, OTP_FILE, SEEPROM_FILE,
 };
-use crate::theme::Palette;
 use crate::widgets::overlay;
 
 const BOOT0_SIZE: usize = 0x2000;
@@ -26,7 +24,7 @@ const KEYS_MAGIC: &[u8] = b"BackupMii";
 const KEYS_OTP_OFFSET: usize = 0x100;
 const KEYS_SEEPROM_OFFSET: usize = 0x200;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Dsp,
     Coef,
@@ -233,358 +231,6 @@ impl Setup {
         !cfg.setup_completed
             && (!config_exists || (cfg.gcn_library.is_some() && !cfg.ipl_hle && self.sources.ipl.is_none()))
     }
-
-    pub fn view(&self, palette: &Palette, cfg: &Config) -> Element<'static, Message> {
-        let heading = text("Set up Recko").size(24).font(self::semibold()).color(palette.text);
-
-        let mut steps = row![].spacing(16);
-        for (index, &step) in Step::all(self.advanced).iter().enumerate() {
-            let color = if step == self.step {
-                palette.text
-            } else {
-                palette.text_mute
-            };
-            let line = if step <= self.step {
-                palette.accent
-            } else {
-                palette.border
-            };
-            steps = steps.push(
-                column![
-                    text(format!("{}  {}", index + 1, step.label())).size(12).color(color),
-                    self::divider(line),
-                ]
-                .spacing(10)
-                .width(Length::Fill),
-            );
-        }
-
-        let title = match self.step {
-            Step::System => "Add system files",
-            Step::Folders => "Add game folders",
-            Step::Console => "Add Wii console files",
-            Step::Finish => "Review setup",
-        };
-        let mut content = column![text(title).size(17).font(self::semibold()).color(palette.text)].spacing(12);
-
-        let fields_and_note = match self.step {
-            Step::System => Some((
-                &[Field::Dsp, Field::Coef, Field::Ipl][..],
-                "Leave DSP files empty to use Dolphin's DSP ROM. Leave IPL empty to use IPL HLE for GameCube. Encoded IPLs are decoded automatically.",
-            )),
-            Step::Folders => Some((
-                &[Field::GameCube, Field::Wii, Field::Nand][..],
-                "NAND is optional. Choose a root with title/ and shared2/, or leave it empty to use existing storage.",
-            )),
-            Step::Console => Some((
-                &[Field::NandImage, Field::Boot0][..],
-                "Starlet LLE and the Wii System Menu run on dumps from your console. nand.bin is a raw NAND image with spare data such as a BootMii backup. Choose BootMii's keys.bin or separate otp.bin and seeprom.bin dumps.",
-            )),
-            Step::Finish => None,
-        };
-
-        if let Some((fields, note)) = fields_and_note {
-            let mut rows = column![];
-            for (index, &field) in fields.iter().enumerate() {
-                if index > 0 {
-                    rows = rows.push(self::divider(palette.border));
-                }
-                rows = rows.push(self.path_row(field, palette));
-            }
-            content = content.push(rows);
-            if self.step == Step::Console {
-                content = content.push(self.keys_choice(palette));
-            }
-            content = content.push(self::note(note, palette));
-        } else {
-            let names = [
-                (self.sources.dsp.is_some(), DSP_ROM_FILE),
-                (self.sources.coef.is_some(), DSP_COEF_FILE),
-                (self.sources.ipl.is_some(), IPL_FILE),
-            ]
-            .into_iter()
-            .filter_map(|(selected, name)| selected.then_some(name))
-            .collect::<Vec<_>>();
-            let names = if names.is_empty() {
-                "None, using Dolphin's DSP ROM and IPL HLE".to_string()
-            } else {
-                names.join(" · ")
-            };
-            content = content
-                .push(self::summary_row("System files", &cfg.system_dir_resolved(), palette))
-                .push(self::note(names, palette))
-                .push(self::divider(palette.border));
-
-            for (label, path) in [("GameCube games", &self.sources.gcn), ("Wii games", &self.sources.wii)] {
-                if let Some(path) = path {
-                    content = content.push(self::summary_row(label, path, palette));
-                }
-            }
-            if self.sources.nand.is_some() {
-                content = content.push(self::summary_row(
-                    "Import Wii NAND to",
-                    &recko::paths::fs_root(),
-                    palette,
-                ));
-            }
-            let console = self.advanced && self.sources.has_console();
-            if console {
-                let mut names = vec![BOOT0_FILE, OTP_FILE];
-                if self.sources.seeprom.is_some() || self.sources.keys.is_some() {
-                    names.push(SEEPROM_FILE);
-                }
-                names.push(NAND_IMAGE_FILE);
-                content = content
-                    .push(self::summary_row(
-                        "Starlet LLE files",
-                        &cfg.starlet_dir_resolved(),
-                        palette,
-                    ))
-                    .push(self::note(names.join(" · "), palette));
-            }
-
-            let mut notes = column![].spacing(8);
-            if self.sources.gcn.is_none() && self.sources.wii.is_none() {
-                notes = notes.push(self::note("Add game folders later from the File menu.", palette));
-            }
-            if self.sources.nand.is_none() {
-                notes = notes.push(self::note(
-                    "Wii storage will be kept or created on first boot.",
-                    palette,
-                ));
-            }
-            notes = notes.push(self::note("System files with these names will be replaced.", palette));
-            if console {
-                notes = notes.push(self::note(
-                    "Boot the System Menu from File > Boot Wii System Menu. Enable Settings > Boot > Starlet LLE (Wii) to also run Wii games on it.",
-                    palette,
-                ));
-            }
-            if self.sources.ipl.is_none() || cfg.ipl_hle {
-                notes = notes.push(self::note(
-                    "GameCube games will use IPL HLE. Change this in Settings > Boot.",
-                    palette,
-                ));
-            }
-            content = content.push(
-                container(column![self::divider(palette.border), notes].spacing(16))
-                    .padding(iced::Padding::default().top(8)),
-            );
-        }
-
-        let enabled = !self.busy;
-        let mut actions = row![
-            self::action("Set up later", Message::SetupClose, palette, ButtonKind::Quiet, enabled),
-            self::action(
-                if self.advanced {
-                    "Hide advanced"
-                } else {
-                    "Show advanced"
-                },
-                Message::SetupToggleAdvanced,
-                palette,
-                ButtonKind::Quiet,
-                enabled,
-            ),
-            Space::new().width(Length::Fill),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if self.step > Step::System {
-            actions = actions.push(self::action(
-                "Back",
-                Message::SetupBack,
-                palette,
-                ButtonKind::Secondary,
-                enabled,
-            ));
-        }
-        let (label, message) = if self.step == Step::Finish {
-            ("Finish setup", Message::SetupInstall)
-        } else {
-            ("Continue", Message::SetupNext)
-        };
-        actions = actions.push(self::action(label, message, palette, ButtonKind::Primary, enabled));
-
-        let mut body = column![heading, steps, scrollable(content).height(Length::Fill).spacing(10)].spacing(24);
-        if let Some(error) = &self.error {
-            body = body.push(text(error.clone()).size(12).color(palette.purple));
-        }
-        if self.busy {
-            body = body.push(self::note("Working... Keep Recko open.", palette));
-        }
-        let body = body.push(column![self::divider(palette.border), actions].spacing(16));
-
-        opaque(overlay::modal(
-            palette,
-            600.0,
-            24.0,
-            Message::Noop,
-            container(body).height(466).into(),
-        ))
-        .into()
-    }
-
-    fn keys_choice(&self, palette: &Palette) -> Element<'static, Message> {
-        let border = palette.border_2;
-        let separator = row![
-            self::divider(palette.border),
-            text("OR").size(11).font(self::semibold()).color(palette.text_mute),
-            self::divider(palette.border),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        container(column![
-            self.path_row(Field::Keys, palette),
-            separator,
-            self.path_row(Field::Otp, palette),
-            self::divider(palette.border),
-            self.path_row(Field::Seeprom, palette),
-        ])
-        .padding([0, 14])
-        .style(move |_| container::Style {
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        })
-        .into()
-    }
-
-    fn path_row(&self, field: Field, palette: &Palette) -> Element<'static, Message> {
-        let (label, hint) = field.info();
-        let path = self.sources.path(field);
-
-        let value: Element<'static, Message> = match path {
-            Some(path) => self::path_text(path, palette),
-            None => text("No selection").size(12).color(palette.text_mute).into(),
-        };
-        let info = column![
-            row![
-                text(label).size(13).font(self::semibold()).color(palette.text),
-                text(hint).size(11).color(palette.text_mute)
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            value,
-        ]
-        .spacing(6)
-        .width(Length::Fill);
-
-        let mut controls = row![].spacing(4).align_y(Alignment::Center);
-        if path.is_some() {
-            controls = controls.push(self::action(
-                "Clear",
-                Message::SetupClear(field),
-                palette,
-                ButtonKind::Quiet,
-                !self.busy,
-            ));
-        } else {
-            controls = controls.push(Space::new().width(53));
-        }
-        controls = controls.push(self::action(
-            if path.is_some() { "Change..." } else { "Choose..." },
-            Message::SetupPick(field),
-            palette,
-            ButtonKind::Secondary,
-            !self.busy,
-        ));
-
-        container(row![info, controls].spacing(14).align_y(Alignment::Center))
-            .padding([14, 0])
-            .into()
-    }
-}
-
-fn semibold() -> iced::Font {
-    iced::Font {
-        weight: iced::font::Weight::Semibold,
-        ..iced::Font::DEFAULT
-    }
-}
-
-fn divider(color: Color) -> Element<'static, Message> {
-    container(Space::new())
-        .height(1)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(color.into()),
-            ..Default::default()
-        })
-        .into()
-}
-
-fn note(message: impl text::IntoFragment<'static>, palette: &Palette) -> Element<'static, Message> {
-    text(message).size(12).color(palette.text_dim).into()
-}
-
-fn path_text(path: &Path, palette: &Palette) -> Element<'static, Message> {
-    let full = path.display().to_string();
-    let short = match full.char_indices().nth_back(44) {
-        Some((start, _)) if full.chars().count() > 46 => format!("...{}", &full[start..]),
-        _ => full,
-    };
-
-    self::note(short, palette)
-}
-
-fn summary_row(label: &'static str, path: &Path, palette: &Palette) -> Element<'static, Message> {
-    column![
-        text(label).size(13).font(self::semibold()).color(palette.text),
-        self::path_text(path, palette)
-    ]
-    .spacing(5)
-    .into()
-}
-
-#[derive(Clone, Copy)]
-enum ButtonKind {
-    Primary,
-    Secondary,
-    Quiet,
-}
-
-fn action(
-    label: &'static str,
-    message: Message,
-    palette: &Palette,
-    kind: ButtonKind,
-    enabled: bool,
-) -> Element<'static, Message> {
-    let p = *palette;
-
-    button(text(label).size(12).font(self::semibold()))
-        .padding([8, 12])
-        .on_press_maybe(enabled.then_some(message))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let disabled = matches!(status, button::Status::Disabled);
-            let (background, foreground, border) = match kind {
-                ButtonKind::Primary => (if hovered { p.text_dim } else { p.text }, p.bg, Color::TRANSPARENT),
-                ButtonKind::Secondary => (if hovered { p.surface_2 } else { p.surface }, p.text, p.border_2),
-                ButtonKind::Quiet => (
-                    if hovered { p.surface } else { Color::TRANSPARENT },
-                    p.text_dim,
-                    Color::TRANSPARENT,
-                ),
-            };
-
-            button::Style {
-                background: Some(Background::Color(if disabled { p.surface } else { background })),
-                text_color: if disabled { p.text_mute } else { foreground },
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            }
-        })
-        .into()
 }
 
 pub async fn pick(field: Field) -> Option<PathBuf> {
@@ -887,4 +533,168 @@ pub async fn run_install(sources: Sources, cfg: Config) -> Result<Config, String
     tokio::task::spawn_blocking(move || self::install(sources, cfg, &path, &nand).map_err(|e| format!("{e:#}")))
         .await
         .map_err(|e| e.to_string())?
+}
+
+use repose_core::{AlignItems, JustifyContent, Modifier, PaddingValues, UnitExt, View};
+use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
+
+use crate::launcher::{Action, Actions};
+use crate::theme::Palette;
+
+/// What a native dialog or the install thread reports back.
+pub enum SetupResult {
+    Picked(Field, Option<PathBuf>),
+    Installed(Result<Config, String>),
+}
+
+fn step_fields(step: Step) -> &'static [Field] {
+    match step {
+        Step::System => &[Field::Dsp, Field::Coef, Field::Ipl],
+        Step::Folders => &[Field::GameCube, Field::Wii],
+        Step::Console => &[
+            Field::Nand,
+            Field::Boot0,
+            Field::NandImage,
+            Field::Keys,
+            Field::Otp,
+            Field::Seeprom,
+        ],
+        Step::Finish => &[],
+    }
+}
+
+fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
+    let background = if selected { palette.accent } else { palette.surface_2 };
+    let foreground = if selected { palette.bg } else { palette.text_dim };
+    let actions = actions.clone();
+    Box(Modifier::new()
+        .padding_values(PaddingValues {
+            left: 10.dp(),
+            right: 10.dp(),
+            top: 4.dp(),
+            bottom: 4.dp(),
+        })
+        .background(background)
+        .clip_rounded(5.dp())
+        .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
+    .child(Text(label.to_owned()).size(12.sp()).color(foreground))
+}
+
+fn path_row(setup: &Setup, field: Field, palette: &Palette, actions: &Actions) -> View {
+    let (title, hint) = field.info();
+    let path = match setup.sources.path(field) {
+        Some(path) => path.display().to_string(),
+        None => format!("Not set ({hint})"),
+    };
+    let actions = actions.clone();
+    Row(Modifier::new()
+        .fill_max_width()
+        .gap(10.dp())
+        .align_items(AlignItems::CENTER))
+    .child(vec![
+        Box(Modifier::new().width(150.dp())).child(Text(title.to_owned()).size(13.sp()).color(palette.text)),
+        Box(Modifier::new().weight(1.0)).child(Text(path).size(12.sp()).color(palette.text_mute)),
+        Box(Modifier::new()
+            .padding_values(PaddingValues {
+                left: 10.dp(),
+                right: 10.dp(),
+                top: 4.dp(),
+                bottom: 4.dp(),
+            })
+            .background(palette.surface_2)
+            .clip_rounded(5.dp())
+            .on_pointer_up(move |_| actions.borrow_mut().push(Action::SetupPick(field))))
+        .child(Text("Choose".to_owned()).size(12.sp()).color(palette.text_dim)),
+    ])
+}
+
+/// The first-run wizard as a Repose view: step chips, the fields of the
+/// current step, and the back/next/install controls.
+pub fn view(setup: &Setup, palette: &Palette, actions: &Actions) -> View {
+    let heading = Text("Set up Recko".to_owned()).size(24.sp()).color(palette.text);
+
+    let steps = Row(Modifier::new().gap(10.dp()).align_items(AlignItems::CENTER)).child(
+        Step::all(setup.advanced)
+            .iter()
+            .map(|step| {
+                let selected = *step == setup.step;
+                Box(Modifier::new().clip_rounded(4.dp())).child(
+                    Text(step.label().to_owned()).size(12.sp()).color(if selected {
+                        palette.accent
+                    } else {
+                        palette.text_mute
+                    }),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+
+    let fields = Column(Modifier::new().gap(6.dp())).child(
+        step_fields(setup.step)
+            .iter()
+            .map(|field| path_row(setup, *field, palette, actions))
+            .collect::<Vec<_>>(),
+    );
+
+    let summary = if setup.step == Step::Finish {
+        Text("Files are ready to install.".to_owned())
+            .size(13.sp())
+            .color(palette.text_dim)
+    } else {
+        Box(Modifier::new())
+    };
+
+    let advanced = chip(
+        palette,
+        if setup.advanced {
+            "Advanced: on"
+        } else {
+            "Advanced: off"
+        },
+        setup.advanced,
+        Action::SetupToggleAdvanced,
+        actions,
+    );
+
+    let mut controls = vec![advanced];
+    if setup.step != Step::System {
+        controls.push(chip(palette, "Back", false, Action::SetupBack, actions));
+    }
+    controls.push(chip(
+        palette,
+        if setup.step == Step::Finish { "Install" } else { "Next" },
+        true,
+        if setup.step == Step::Finish {
+            Action::SetupInstall
+        } else {
+            Action::SetupNext
+        },
+        actions,
+    ));
+    let controls = Row(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(controls);
+
+    let error = match &setup.error {
+        Some(error) => Text(error.clone()).size(12.sp()).color(Color(255, 120, 120, 255)),
+        None => Box(Modifier::new()),
+    };
+
+    Box(Modifier::new()
+        .fill_max_size()
+        .align_items(AlignItems::CENTER)
+        .justify_content(JustifyContent::CENTER))
+    .child(
+        Box(Modifier::new()
+            .width(620.dp())
+            .padding(20.dp())
+            .background(palette.bg_2)
+            .border(1.dp(), palette.border_2, 12.dp()))
+        .child(Column(Modifier::new().gap(14.dp())).child(vec![
+            heading,
+            steps,
+            Scroll(Modifier::new().height(300.dp()).fill_max_width()).child(fields),
+            summary,
+            error,
+            controls,
+        ])),
+    )
 }

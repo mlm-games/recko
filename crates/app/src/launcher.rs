@@ -15,6 +15,7 @@ use crate::keybinds::KeyTarget;
 use crate::library::{self, ScanProgress};
 use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
+use crate::setup::{Field, Setup, SetupResult, Step};
 use crate::theme::{Mode, Palette};
 use crate::widgets::input_settings::{InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
@@ -48,6 +49,11 @@ pub enum Action {
     CheckForUpdates,
     SetPointerSource(&'static str),
     AdjustSensitivity(f32),
+    SetupPick(Field),
+    SetupToggleAdvanced,
+    SetupBack,
+    SetupNext,
+    SetupInstall,
 }
 
 /// A pending native dialog request.
@@ -104,11 +110,14 @@ pub struct Launcher {
     pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
     pub pick_rx: Option<std::sync::mpsc::Receiver<Pick>>,
     pub update_rx: Option<std::sync::mpsc::Receiver<crate::update::Outcome>>,
+    pub setup: Option<Setup>,
+    pub setup_rx: Option<std::sync::mpsc::Receiver<SetupResult>>,
     pub runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     pub input_tab: InputTab,
     pub keyboard_tab: KeyboardTab,
     pub capture: Option<KeyTarget>,
     pub show_input: bool,
+    pub overlay: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
     pub last_click: Option<(usize, std::time::Instant)>,
 }
@@ -208,6 +217,96 @@ impl Launcher {
             let _ = tx.send(picked);
         });
         self.pick_rx = Some(rx);
+    }
+
+    /// Open the file dialog a setup field asks for.
+    pub fn setup_pick(&mut self, field: Field) {
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let path = crate::setup::pick(field).await;
+            let _ = tx.send(SetupResult::Picked(field, path));
+        });
+        self.setup_rx = Some(rx);
+    }
+
+    /// Move the wizard, validating the current step on the way forward.
+    pub fn setup_step(&mut self, forward: bool) {
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        if !forward {
+            setup.step = setup.step.prev(setup.advanced);
+            return;
+        }
+        match crate::setup::validate_step(&setup.sources, setup.step) {
+            Ok(()) => {
+                setup.error = None;
+                setup.step = setup.step.next(setup.advanced);
+            }
+            Err(err) => setup.error = Some(format!("{err:#}")),
+        }
+    }
+
+    /// Run the installer for the staged sources on the app's runtime.
+    pub fn setup_install(&mut self) {
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        if setup.step != Step::Finish || setup.busy {
+            return;
+        }
+        setup.busy = true;
+        setup.error = None;
+        let sources = setup.install_sources();
+        let config = self.config.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let result = crate::setup::run_install(sources, config).await;
+            let _ = tx.send(SetupResult::Installed(result));
+        });
+        self.setup_rx = Some(rx);
+    }
+
+    /// Apply a finished dialog or install, if one answered since last frame.
+    pub fn poll_setup(&mut self) {
+        let Some(rx) = self.setup_rx.as_ref() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.setup_rx = None;
+                return;
+            }
+        };
+        self.setup_rx = None;
+
+        match result {
+            SetupResult::Picked(field, Some(path)) => {
+                if let Some(setup) = self.setup.as_mut() {
+                    setup.sources.select(field, path);
+                }
+            }
+            SetupResult::Picked(_, None) => {}
+            SetupResult::Installed(Ok(config)) => {
+                self.config = config;
+                self.setup = None;
+                self.start_scan();
+            }
+            SetupResult::Installed(Err(err)) => {
+                if let Some(setup) = self.setup.as_mut() {
+                    setup.busy = false;
+                    setup.error = Some(err);
+                }
+            }
+        }
     }
 
     /// Ask the update endpoint about a newer build on the app's runtime.
@@ -379,10 +478,43 @@ impl Launcher {
     pub fn view(&self, ctx: &RenderContext, actions: &Actions) -> View {
         let palette = self.palette();
 
+        if let Some(setup) = &self.setup {
+            return crate::setup::view(setup, &palette, actions);
+        }
+
         if let Some(player) = &self.player {
             let back = actions.clone();
-            return ZStack(Modifier::new().fill_max_size()).child(vec![
-                GameView::view(player.clone()),
+            let mut layers = vec![GameView::view(player.clone())];
+            if self.overlay {
+                let (fps, native) = player.fps();
+                let status = match player.status() {
+                    crate::player::PlayerStatus::Booting => "booting".to_owned(),
+                    crate::player::PlayerStatus::Failed(err) => format!("failed: {err}"),
+                    crate::player::PlayerStatus::Ready => "running".to_owned(),
+                };
+                let mut lines = vec![format!("{fps:.1} fps ({native:.0}%)"), status];
+                if player.is_paused() {
+                    lines.push("paused".to_owned());
+                }
+                layers.push(
+                    Box(Modifier::new()
+                        .absolute()
+                        .offset_right(12.dp())
+                        .offset_top(12.dp())
+                        .padding(8.dp())
+                        .background(palette.bg_2)
+                        .border(1.dp(), palette.border_2, 6.dp()))
+                    .child(
+                        Column(Modifier::new().gap(2.dp())).child(
+                            lines
+                                .into_iter()
+                                .map(|line| Text(line).size(12.sp()).color(palette.text))
+                                .collect::<Vec<_>>(),
+                        ),
+                    ),
+                );
+            }
+            layers.push(
                 Box(Modifier::new()
                     .absolute()
                     .offset_left(12.dp())
@@ -397,7 +529,8 @@ impl Launcher {
                     .border(1.dp(), palette.border_2, 6.dp())
                     .on_pointer_up(move |_| back.borrow_mut().push(Action::ClosePlayer)))
                 .child(Text("Back".to_owned()).size(12.sp()).color(palette.text)),
-            ]);
+            );
+            return ZStack(Modifier::new().fill_max_size()).child(layers);
         }
 
         let games = self.filtered();

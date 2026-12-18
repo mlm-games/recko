@@ -18,6 +18,7 @@ mod launcher;
 mod library;
 mod library_disc;
 mod player;
+mod setup;
 mod theme;
 mod update;
 mod widgets;
@@ -65,8 +66,13 @@ fn main() -> anyhow::Result<()> {
     {
         let mut launcher = launcher.borrow_mut();
         launcher.runtime = Some(runtime);
+        launcher.config = config::load(&config::config_path());
         launcher.cache = cache::load(&cache::cache_path());
         launcher.adopt_cache();
+        let setup = setup::Setup::new(&launcher.config, None, None);
+        if setup.needed(&launcher.config, config::config_path().is_file()) {
+            launcher.setup = Some(setup);
+        }
     }
     let actions: launcher::Actions = Default::default();
     let root = {
@@ -111,7 +117,8 @@ fn main() -> anyhow::Result<()> {
                                 }
                             }
                             keybinds::Hotkey::Overlay => {
-                                tracing::debug!("overlay hotkey: debug overlay not ported");
+                                let mut launcher = launcher.borrow_mut();
+                                launcher.overlay = !launcher.overlay;
                             }
                         }
                     }
@@ -138,6 +145,7 @@ fn main() -> anyhow::Result<()> {
                 launcher.poll_scan();
                 launcher.poll_picks();
                 launcher.poll_updates();
+                launcher.poll_setup();
                 launcher.sync_query();
                 launcher.view(ctx, &actions)
             };
@@ -163,6 +171,15 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::PickGameFile => {
                         launcher.borrow_mut().request_pick(launcher::PickRequest::GameFile)
                     }
+                    launcher::Action::SetupPick(field) => launcher.borrow_mut().setup_pick(field),
+                    launcher::Action::SetupToggleAdvanced => {
+                        if let Some(setup) = launcher.borrow_mut().setup.as_mut() {
+                            setup.toggle_advanced();
+                        }
+                    }
+                    launcher::Action::SetupBack => launcher.borrow_mut().setup_step(false),
+                    launcher::Action::SetupNext => launcher.borrow_mut().setup_step(true),
+                    launcher::Action::SetupInstall => launcher.borrow_mut().setup_install(),
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
