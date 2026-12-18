@@ -10,12 +10,13 @@ use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, Z
 
 use crate::cache::LibraryCache;
 use crate::config::Config;
-use crate::library::{self, ScanProgress};
 use crate::game::{CpuMode, Game};
+use crate::keybinds::KeyTarget;
+use crate::library::{self, ScanProgress};
 use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
 use crate::theme::{Mode, Palette};
-use crate::widgets::input_settings::{InputTab, InvertTarget};
+use crate::widgets::input_settings::{InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
 
 /// Top-level menus the menubar can open.
@@ -40,6 +41,8 @@ pub enum Action {
     ToggleInvert(InvertTarget),
     ToggleInputSettings,
     Rescan,
+    KeyboardTab(KeyboardTab),
+    CaptureKey(KeyTarget),
 }
 
 /// One row of an open menu.
@@ -83,6 +86,8 @@ pub struct Launcher {
     pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
     pub runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     pub input_tab: InputTab,
+    pub keyboard_tab: KeyboardTab,
+    pub capture: Option<KeyTarget>,
     pub show_input: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
     pub last_click: Option<(usize, std::time::Instant)>,
@@ -184,10 +189,7 @@ impl Launcher {
         if roots.is_empty() {
             return;
         }
-        self.scan_rx = Some(Box::pin(library::scan_library_stream(
-            roots,
-            self.cache.clone(),
-        )));
+        self.scan_rx = Some(Box::pin(library::scan_library_stream(roots, self.cache.clone())));
         self.scanning = true;
     }
 

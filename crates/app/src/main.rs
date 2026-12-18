@@ -72,6 +72,8 @@ fn main() -> anyhow::Result<()> {
     let root = {
         let launcher = launcher.clone();
         let actions = actions.clone();
+        let mut prev_held: std::collections::HashSet<repose_core::input::PhysicalKey> =
+            std::collections::HashSet::new();
         let mut game_input = player::game_view::GameInput::default();
         let mut capture = player::mouse_capture::MouseCapture::default();
         let mut captured = true;
@@ -94,6 +96,17 @@ fn main() -> anyhow::Result<()> {
                     capture.set(sched, false);
                 }
             }
+            {
+                let mut launcher = launcher.borrow_mut();
+                if let Some(target) = launcher.capture
+                    && let Some(key) = sched.held_keys.difference(&prev_held).next().copied()
+                {
+                    *keybinds::field(&mut launcher.config.keyboard, target) =
+                        keybinds::key_name(key).map(str::to_owned);
+                    launcher.capture = None;
+                }
+            }
+            prev_held.clone_from(&sched.held_keys);
             let view = {
                 let mut launcher = launcher.borrow_mut();
                 launcher.poll_scan();
@@ -117,6 +130,8 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::ClosePlayer => launcher.borrow_mut().player = None,
                     launcher::Action::Rescan => launcher.borrow_mut().start_scan(),
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
+                    launcher::Action::KeyboardTab(tab) => launcher.borrow_mut().keyboard_tab = tab,
+                    launcher::Action::CaptureKey(target) => launcher.borrow_mut().capture = Some(target),
                     launcher::Action::ToggleInputSettings => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.show_input = !launcher.show_input;

@@ -12,8 +12,9 @@ pub enum InputTab {
     Wii,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum KeyboardTab {
+    #[default]
     Gc,
     Wii,
     Hotkeys,
@@ -205,6 +206,7 @@ pub fn pressed_button(fresh: u32) -> Option<Button> {
 use repose_core::{AlignItems, Modifier, PaddingValues, RenderContext as _RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
 
+use crate::keybinds::{GC_KEY_TARGETS, HOTKEY_TARGETS, WII_KEY_TARGETS};
 use crate::launcher::{Action, Actions, Launcher};
 use crate::theme::Palette;
 
@@ -255,6 +257,94 @@ fn invert_row(palette: &Palette, label: &str, target: InvertTarget, on: bool, ac
                 .size(11.sp())
                 .color(palette.text_dim),
         ),
+    ])
+}
+
+fn key_row(
+    palette: &Palette,
+    label: &str,
+    binding: String,
+    target: KeyTarget,
+    capturing: bool,
+    actions: &Actions,
+) -> View {
+    let actions = actions.clone();
+    Box(Modifier::new()
+        .fill_max_width()
+        .padding_values(PaddingValues {
+            left: 6.dp(),
+            right: 6.dp(),
+            top: 3.dp(),
+            bottom: 3.dp(),
+        })
+        .clip_rounded(4.dp())
+        .on_pointer_up(move |_| actions.borrow_mut().push(Action::CaptureKey(target))))
+    .child(
+        Row(Modifier::new().fill_max_width().align_items(AlignItems::CENTER)).child(vec![
+            Box(Modifier::new().width(130.dp())).child(Text(label.to_owned()).size(12.sp()).color(palette.text)),
+            Text(if capturing {
+                "press a key...".to_owned()
+            } else {
+                binding
+            })
+            .size(12.sp())
+            .color(if capturing { palette.accent } else { palette.text_mute }),
+        ]),
+    )
+}
+
+fn keyboard_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -> View {
+    let tab = launcher.keyboard_tab;
+    let keymap = launcher.config.keyboard.resolve();
+    let chips = Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(vec![
+        chip(
+            palette,
+            "Pad",
+            tab == KeyboardTab::Gc,
+            Action::KeyboardTab(KeyboardTab::Gc),
+            actions,
+        ),
+        chip(
+            palette,
+            "Wii",
+            tab == KeyboardTab::Wii,
+            Action::KeyboardTab(KeyboardTab::Wii),
+            actions,
+        ),
+        chip(
+            palette,
+            "Hotkeys",
+            tab == KeyboardTab::Hotkeys,
+            Action::KeyboardTab(KeyboardTab::Hotkeys),
+            actions,
+        ),
+    ]);
+
+    let targets: &[(KeyTarget, &str)] = match tab {
+        KeyboardTab::Gc => GC_KEY_TARGETS,
+        KeyboardTab::Wii => WII_KEY_TARGETS,
+        KeyboardTab::Hotkeys => HOTKEY_TARGETS,
+    };
+    let rows = Column(Modifier::new().gap(2.dp())).child(
+        targets
+            .iter()
+            .map(|(target, label)| {
+                key_row(
+                    palette,
+                    label,
+                    keybinds::key_label(keymap.code(*target)),
+                    *target,
+                    launcher.capture == Some(*target),
+                    actions,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+
+    Column(Modifier::new().gap(6.dp())).child(vec![
+        Text("Keyboard".to_owned()).size(13.sp()).color(palette.text_dim),
+        chips,
+        Scroll(Modifier::new().height(180.dp()).fill_max_width()).child(rows),
     ])
 }
 
@@ -321,5 +411,6 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
         tabs,
         Scroll(Modifier::new().weight(1.0).fill_max_width()).child(binds),
         invert_rows,
+        keyboard_section(palette, launcher, actions),
     ])
 }
