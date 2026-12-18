@@ -1,6 +1,5 @@
-use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{container, image, text};
-use iced::{Background, Border, ContentFit, Element, Length};
+use repose_core::{AlignItems, ImageFit, JustifyContent, Modifier, RenderContext, UnitExt, View};
+use repose_ui::{Box, Image, ImageExt, Text, TextStyle, ViewExt};
 
 use crate::game::Game;
 use crate::theme::Palette;
@@ -8,13 +7,13 @@ use crate::theme::Palette;
 const COVER_WIDTH: f32 = 96.0;
 const COVER_HEIGHT: f32 = 32.0;
 
-pub fn cover<'a, Message: 'a>(palette: &Palette, game: &Game) -> Element<'a, Message> {
-    if let Some(handle) = game.banner_handle() {
-        return image::Image::new(handle)
-            .content_fit(ContentFit::Contain)
-            .width(Length::Fixed(COVER_WIDTH))
-            .height(Length::Fixed(COVER_HEIGHT))
-            .into();
+pub fn cover(palette: &Palette, game: &Game, ctx: &RenderContext) -> View {
+    if let Some(handle) = game.banner_handle(ctx) {
+        return Image(
+            Modifier::new().width(COVER_WIDTH.dp()).height(COVER_HEIGHT.dp()),
+            handle,
+        )
+        .image_fit(ImageFit::Contain);
     }
 
     let letter = game
@@ -24,22 +23,13 @@ pub fn cover<'a, Message: 'a>(palette: &Palette, game: &Game) -> Element<'a, Mes
         .map(|c| c.to_ascii_uppercase())
         .unwrap_or('?')
         .to_string();
-    let bg = palette.surface;
-    let border = palette.border;
 
-    container(text(letter).size(18).color(palette.text_dim))
-        .width(Length::Fixed(COVER_WIDTH))
-        .height(Length::Fixed(COVER_HEIGHT))
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                radius: 6.0.into(),
-                width: 1.0,
-                color: border,
-            },
-            ..container::Style::default()
-        })
-        .into()
+    Box(Modifier::new()
+        .width(COVER_WIDTH.dp())
+        .height(COVER_HEIGHT.dp())
+        .background(palette.surface)
+        .border(1.dp(), palette.border, 6.dp())
+        .align_items(AlignItems::CENTER)
+        .justify_content(JustifyContent::CENTER))
+    .child(Text(letter).size(18.sp()).color(palette.text_dim))
 }
