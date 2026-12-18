@@ -124,11 +124,19 @@ impl IosDevice for SysConf {
         _in_ptr: u32,
         _in_len: u32,
         out_ptr: u32,
-        _out_len: u32,
+        out_len: u32,
     ) -> i32 {
         if cmd == IOCTL_GET_FILE_STATS {
-            ctx.mmio.phys_write_u32(out_ptr, self.blob.len() as u32);
-            ctx.mmio.phys_write_u32(out_ptr + 4, self.pos as u32);
+            if out_len < 8 {
+                tracing::warn!(out_len, "SysConf: file stats output too small");
+                return IPC_EINVAL;
+            }
+            let Some(out) = ctx.mmio.phys_slice_mut_checked(out_ptr, 8) else {
+                tracing::warn!(out_ptr, "SysConf: file stats output unmapped");
+                return IPC_EINVAL;
+            };
+            out[..4].copy_from_slice(&(self.blob.len() as u32).to_be_bytes());
+            out[4..].copy_from_slice(&(self.pos as u32).to_be_bytes());
             return 0;
         }
 

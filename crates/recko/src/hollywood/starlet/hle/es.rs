@@ -105,13 +105,22 @@ impl IosDevice for ETicketServices {
                     return ES_EINVAL;
                 }
 
+                let out_len = super::vec_len(ctx.mmio, vec_ptr, 0);
+                if out_len < 8 {
+                    tracing::warn!(out_len, "ES_GetTitleID: output vector too small");
+                    return ES_EINVAL;
+                }
+
                 let out_buf = super::vec_data(ctx.mmio, vec_ptr, 0);
-                let Some(dvd) = ctx.di.dvd.as_ref() else {
+                let Some(title_id) = ctx.di.dvd.as_ref().map(|dvd| dvd.tmd_title_id()) else {
                     return ES_EINVAL;
                 };
 
-                let title_id = dvd.tmd_title_id();
-                ctx.mmio.phys_write_u64(out_buf, title_id);
+                let Some(out) = ctx.mmio.phys_slice_mut_checked(out_buf, 8) else {
+                    tracing::warn!(out_buf, "ES_GetTitleID: output buffer unmapped");
+                    return ES_EINVAL;
+                };
+                out.copy_from_slice(&title_id.to_be_bytes());
 
                 tracing::debug!(
                     title_id = format!("{title_id:016X}"),

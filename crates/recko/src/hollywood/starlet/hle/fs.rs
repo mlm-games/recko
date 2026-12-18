@@ -234,9 +234,13 @@ impl FileSystem {
             // Size the write from what is returned, not from the guest's
             // declared maximum: a large max with a matching declared length
             // could run past the mapped buffer.
-            let out = ctx
+            let Some(out) = ctx
                 .mmio
-                .phys_slice_mut(names_ptr, returned_count * FS_DIRENT_NAME_LEN);
+                .phys_slice_mut_checked(names_ptr, returned_count * FS_DIRENT_NAME_LEN)
+            else {
+                tracing::warn!(names_ptr, returned_count, "FS_ReadDir: name output buffer unmapped");
+                return FS_EINVAL;
+            };
             self::write_dir_names(out, &entries[..returned_count]);
         }
         ctx.mmio.phys_write_u32(count_ptr, returned_count as u32);
