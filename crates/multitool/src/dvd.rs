@@ -4,7 +4,13 @@ use owo_colors::OwoColorize;
 use termtree::Tree;
 
 pub fn info(data: Vec<u8>) {
-    let dvd = image::load_dvd(data);
+    let dvd = match image::try_load_dvd(data) {
+        Ok(dvd) => dvd,
+        Err(error) => {
+            eprintln!("failed to load disc image: {error}");
+            std::process::exit(1);
+        }
+    };
     let header = dvd.header();
     let apploader = dvd.apploader();
 
@@ -93,7 +99,13 @@ pub fn extract(data: Vec<u8>) {
     // A Wii ISO keeps its filesystem and executables inside an encrypted
     // partition, so raw reads only ever yield ciphertext. RVZ decrypts.
     let wii_iso = data.get(0x18..0x1C) == Some(&image::WII_MAGIC[..]) && !data.starts_with(&RVZ_MAGIC);
-    let dvd = image::load_dvd(data);
+    let dvd = match image::try_load_dvd(data) {
+        Ok(dvd) => dvd,
+        Err(error) => {
+            eprintln!("failed to load disc image: {error}");
+            std::process::exit(1);
+        }
+    };
     let output_path = std::path::Path::new("output");
 
     if wii_iso {

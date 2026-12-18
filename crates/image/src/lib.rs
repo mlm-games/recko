@@ -135,9 +135,16 @@ impl<T: Dvd + ?Sized> Dvd for Box<T> {
 }
 
 pub fn load_dvd(data: impl Into<ChunkedData>) -> Box<dyn Dvd> {
+    match self::try_load_dvd(data) {
+        Ok(dvd) => dvd,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+pub fn try_load_dvd(data: impl Into<ChunkedData>) -> Result<Box<dyn Dvd>, String> {
     let data = data.into();
     let data = if data.starts_with(b"PK\x03\x04") {
-        ChunkedData::from(self::extract_from_zip(data.into_vec()))
+        ChunkedData::from(self::extract_from_zip(data.into_vec())?)
     } else {
         data
     };
@@ -145,14 +152,20 @@ pub fn load_dvd(data: impl Into<ChunkedData>) -> Box<dyn Dvd> {
     if data.starts_with(b"RVZ\x01") {
         #[cfg(feature = "rvz")]
         {
-            Box::new(Rvz::parse(data))
+            if data.len() < rvz::MIN_HEADER_SIZE {
+                return Err(format!(
+                    "RVZ image is {} bytes, too small for its header",
+                    data.len()
+                ));
+            }
+            Ok(Box::new(Rvz::parse(data)))
         }
         #[cfg(not(feature = "rvz"))]
         {
-            panic!("RVZ support is not compiled in (enable the `rvz` feature)");
+            Err("RVZ support is not compiled in (enable the `rvz` feature)".into())
         }
     } else {
-        Box::new(Iso::parse(data))
+        Ok(Box::new(Iso::parse(data)))
     }
 }
 
@@ -161,20 +174,25 @@ pub fn is_disc_entry(name: &str) -> bool {
     name.ends_with(".iso") || name.ends_with(".rvz")
 }
 
-fn extract_from_zip(data: Vec<u8>) -> Vec<u8> {
+fn extract_from_zip(data: Vec<u8>) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
     let len = data.len();
     let cursor = std::io::Cursor::new(data);
-    let mut archive = zip::ZipArchive::new(cursor).expect("failed to open ZIP archive");
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|error| format!("failed to open ZIP archive: {error}"))?;
     let index = (0..archive.len())
-        .find(|&i| self::is_disc_entry(archive.by_index(i).unwrap().name()))
-        .expect("no disc image found in ZIP");
-    let mut entry = archive.by_index(index).unwrap();
+        .find(|&i| archive.by_index(i).is_ok_and(|entry| self::is_disc_entry(entry.name())))
+        .ok_or("no disc image found in ZIP")?;
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|error| format!("failed to read ZIP entry: {error}"))?;
 
     let mut buf = Vec::with_capacity((entry.size() as usize).min(len));
-    entry.read_to_end(&mut buf).expect("failed to read ZIP entry");
-    buf
+    entry
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("failed to read ZIP entry: {error}"))?;
+    Ok(buf)
 }
 
 pub struct Section {

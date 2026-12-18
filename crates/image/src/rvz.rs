@@ -5,6 +5,7 @@ use zerocopy::FromBytes;
 pub const RVZ_MAGIC: [u8; 4] = [b'R', b'V', b'Z', 0x01];
 
 const H1_SIZE: usize = 0x48;
+pub const MIN_HEADER_SIZE: usize = H1_SIZE + H2_GROUPS_SIZE + 4;
 const H1_ISO_FILE_SIZE: usize = 0x24;
 
 const H2_DISC_TYPE: usize = 0x00;
@@ -90,7 +91,7 @@ impl Rvz {
     pub fn parse(data: impl Into<ChunkedData>) -> Self {
         let data = data.into();
         assert!(
-            data.len() >= H1_SIZE + H2_GROUPS_SIZE + 4,
+            data.len() >= MIN_HEADER_SIZE,
             "RVZ file too small for header"
         );
         assert!(data.starts_with(&RVZ_MAGIC), "not an RVZ file (bad magic)");
