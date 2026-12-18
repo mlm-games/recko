@@ -908,3 +908,43 @@ impl GraphicsProcessor {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_reprimes_xfb_presenter_state() {
+        let mut source = GraphicsProcessor::new();
+        source.xfb_regions.insert(
+            0x1000,
+            XfbRegion { stride: 640, first_seq: 5, copy_seq: 7, seen_present_seq: 3, ..Default::default() },
+        );
+        source.xfb_copy_seq = 7;
+        source.xfb_present_seq = 3;
+        source.xfb_last_present_base = 0x1000;
+        source.xfb_prev_base = 0x1000;
+        source.xfb_fields_since_flip = 3;
+        source.xfb_flip_interval = 4;
+        source.xfb_fields_since_emit = 2;
+        source.xfb_last_emit_gen = 9;
+
+        let mut writer = crate::savestate::StateWriter::new();
+        source.save_state(&mut writer);
+        let bytes = writer.into_inner();
+
+        let mut restored = GraphicsProcessor::new();
+        let mut reader = crate::savestate::StateReader::new(&bytes);
+        restored.load_state(&mut reader).expect("state loads");
+
+        assert!(restored.xfb_regions.is_empty(), "host XFB copies are not part of a savestate");
+        assert_eq!(restored.xfb_copy_seq, 0);
+        assert_eq!(restored.xfb_present_seq, 0);
+        assert_eq!(restored.xfb_last_present_base, 0);
+        assert_eq!(restored.xfb_prev_base, 0);
+        assert_eq!(restored.xfb_fields_since_flip, 0);
+        assert_eq!(restored.xfb_flip_interval, 1);
+        assert_eq!(restored.xfb_fields_since_emit, 0);
+        assert_eq!(restored.xfb_last_emit_gen, 0);
+    }
+}
