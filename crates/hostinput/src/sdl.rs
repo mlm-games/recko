@@ -67,7 +67,7 @@ struct Slot {
     id: u32,
     caps: Capabilities,
     pointer: GyroPointer,
-    accel: [f32; 3],
+    accel: Option<[f32; 3]>,
     touch: Option<(f32, f32)>,
     last_gyro_ts: Option<u64>,
     rumble_on: bool,
@@ -123,7 +123,9 @@ fn run(
 
         let snapshot = slot.as_mut().map(|slot| {
             let mut state = self::read_state(&slot.pad);
-            state.accel = slot.accel;
+            if let Some(accel) = slot.accel {
+                state.accel = accel;
+            }
 
             if state.pressed(settings.recenter) {
                 slot.pointer.recenter();
@@ -220,11 +222,11 @@ fn sensor_update(
             slot.pointer.integrate(data, dt, settings.sensitivity, settings.invert);
         }
         SensorType::Accelerometer => {
-            slot.accel = [
+            slot.accel = Some([
                 data[0] / STANDARD_GRAVITY,
                 data[1] / STANDARD_GRAVITY,
                 data[2] / STANDARD_GRAVITY,
-            ];
+            ]);
         }
         _ => {}
     }
@@ -276,7 +278,7 @@ fn add_device(subsystem: &GamepadSubsystem, slot: &mut Option<Slot>, device: &Mu
         id,
         caps,
         pointer: GyroPointer::default(),
-        accel: [0.0; 3],
+        accel: None,
         touch: None,
         last_gyro_ts: None,
         rumble_on: false,
