@@ -8,7 +8,7 @@ use futures::{FutureExt, StreamExt};
 use repose_core::{
     AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, ScrollAxisBinding, UnitExt, View,
 };
-use repose_material::material3::{ButtonConfig, TextButton};
+use repose_material::material3::{ButtonConfig, Snackbar, SnackbarConfig, TextButton};
 use repose_ui::{Box, Column, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
@@ -846,21 +846,16 @@ impl Launcher {
 }
 
 fn toast_view(palette: &Palette, text: &str) -> View {
-    Box(Modifier::new()
-        .padding_values(PaddingValues {
-            left: 12.dp(),
-            right: 12.dp(),
-            top: 6.dp(),
-            bottom: 6.dp(),
-        })
-        .background(palette.surface_2)
-        .border(1.dp(), palette.border_2, 6.dp()))
-    .child(
-        Text(text.to_owned())
-            .size(12.sp())
-            .color(palette.text)
-            .single_line()
-            .overflow_ellipsize(),
+    Snackbar(
+        text,
+        None,
+        Modifier::new(),
+        SnackbarConfig {
+            container_color: palette.surface_2,
+            content_color: palette.text,
+            ..SnackbarConfig::default()
+        },
+        false,
     )
 }
 
