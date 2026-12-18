@@ -107,6 +107,14 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ControlStatus {
             sys.dsp.registers.pc = addr;
             sys.dsp.registers.wr.fill(u16::MAX);
             sys.dsp.pending_exceptions = 0;
+
+            // A reset restarts the DSP even when it was parked in its idle
+            // wait, which had suspended scheduler batches.
+            if !self.halt() && sys.dsp.scheduler_suspended {
+                sys.dsp.scheduler_suspended = false;
+                sys.scheduler
+                    .schedule_in(scheduler::dsp_batch_interval(SYSTEM), scheduler::Handler::DspBatch);
+            }
         }
         csr = csr.with_reset(false);
 
