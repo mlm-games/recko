@@ -99,10 +99,11 @@ impl Nand {
                 // Error is controller status, not a writable command flag.
                 self.ctrl = NandCtrl::from_raw(value).with_error(self.ctrl.error());
                 if self.ctrl.exec() {
-                    assert!(
-                        !scheduler.is_scheduled(Event::NandCompletion),
-                        "NAND command submitted while busy"
-                    );
+                    if scheduler.is_scheduled(Event::NandCompletion) {
+                        tracing::error!("NAND command submitted while busy; ignoring");
+                        self.ctrl.set_exec(false);
+                        return;
+                    }
                     self.execute(memory);
                     scheduler.schedule_in(command_delay_steps(self.ctrl.command()), Event::NandCompletion);
                 }
@@ -145,7 +146,11 @@ impl Nand {
             }
             CMD_PROGRAM_COLUMN => self.program_column(memory, len),
             CMD_PROGRAM_CONFIRM => {
-                let (page, data) = self.program.take().expect("NAND program confirm without page setup");
+                let Some((page, data)) = self.program.take() else {
+                    tracing::error!("NAND program confirm without page setup");
+                    self.ctrl.set_error(true);
+                    return;
+                };
                 let mut stored = self.read_page(page, 0, RAW_PAGE_SIZE);
                 for (byte, programmed) in stored.iter_mut().zip(data) {
                     *byte &= programmed;
@@ -154,7 +159,11 @@ impl Nand {
             }
             CMD_ERASE => self.erase = Some(self.addr1 / PAGES_PER_BLOCK * PAGES_PER_BLOCK),
             CMD_ERASE_CONFIRM => {
-                let first = self.erase.take().expect("NAND erase confirm without block setup");
+                let Some(first) = self.erase.take() else {
+                    tracing::error!("NAND erase confirm without block setup");
+                    self.ctrl.set_error(true);
+                    return;
+                };
                 for page in first..first + PAGES_PER_BLOCK {
                     self.store_page(page, vec![0xFF; RAW_PAGE_SIZE]);
                 }
@@ -177,12 +186,22 @@ impl Nand {
             let data = match command {
                 CMD_STATUS => vec![STATUS_READY; len],
                 CMD_READ_ID => {
-                    assert_eq!(self.addr0, 0, "unsupported NAND Read ID address {:#X}", self.addr0);
-                    assert!(len <= CHIP_ID.len(), "unsupported NAND Read ID length {len:#X}");
-                    CHIP_ID[..len].to_vec()
+                    if self.addr0 != 0 {
+                        tracing::error!(addr = format!("{:#X}", self.addr0), "unsupported NAND Read ID address");
+                    }
+                    CHIP_ID
+                        .get(..len)
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_else(|| {
+                            tracing::error!(len = format!("{len:#X}"), "unsupported NAND Read ID length");
+                            vec![0xFF; len]
+                        })
                 }
                 CMD_READ_START => self.read_page(self.addr1, self.addr0, len),
-                _ => unimplemented!("unsupported NAND read command {command:#04X}, length {len:#X}"),
+                _ => {
+                    tracing::error!(command = format!("{command:#04X}"), len, "unsupported NAND read command");
+                    vec![0xFF; len]
+                }
             };
 
             let (page, spare) = data.split_at(len.min(PAGE_SIZE));
@@ -199,21 +218,27 @@ impl Nand {
     }
 
     fn program_column<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, len: usize) {
-        assert!(
-            self.ctrl.write(),
-            "NAND program without write flag: {:#010X}",
-            self.ctrl.raw()
-        );
-        let (_, data) = self.program.as_mut().expect("NAND column program without page setup");
+        if !self.ctrl.write() {
+            tracing::error!(ctrl = format!("{:#010X}", self.ctrl.raw()), "NAND program without write flag");
+            return;
+        }
+        let Some((_, data)) = self.program.as_mut() else {
+            tracing::error!("NAND column program without page setup");
+            return;
+        };
         let column = self.addr0 as usize;
-        assert!(
-            column + len <= data.len(),
-            "NAND program exceeds page: {column:#X} + {len:#X}"
-        );
+        let Some(end) = column.checked_add(len) else {
+            tracing::error!(column = format!("{column:#X}"), len, "NAND program range overflow");
+            return;
+        };
+        if end > data.len() {
+            tracing::error!(column = format!("{column:#X}"), len, "NAND program exceeds page");
+            return;
+        }
         let count = len.min(PAGE_SIZE);
         data[column..column + count].copy_from_slice(&memory.read(self.databuf, count));
         if len > count {
-            data[column + count..column + len].copy_from_slice(&memory.read(self.eccbuf, len - count));
+            data[column + count..end].copy_from_slice(&memory.read(self.eccbuf, len - count));
         }
     }
 
@@ -224,20 +249,33 @@ impl Nand {
         }
 
         let offset = page as u64 * RAW_PAGE_SIZE as u64;
-        let size = self.file.metadata().expect("failed to read NAND image size").len();
-        assert!(
-            offset + data.len() as u64 <= size,
-            "NAND write exceeds image at page {page:#X}"
-        );
-        self.file
+        let size = match self.file.metadata() {
+            Ok(metadata) => metadata.len(),
+            Err(err) => {
+                tracing::error!(%err, "failed to read NAND image size");
+                return;
+            }
+        };
+        if offset.saturating_add(data.len() as u64) > size {
+            tracing::error!(page = format!("{page:#X}"), "NAND write exceeds image");
+            return;
+        }
+        if let Err(err) = self
+            .file
             .seek(SeekFrom::Start(offset))
             .and_then(|_| self.file.write_all(&data))
-            .unwrap_or_else(|err| panic!("NAND write failed at page {page:#X}: {err}"));
+        {
+            tracing::error!(page = format!("{page:#X}"), %err, "NAND write failed");
+        }
     }
 
     fn read_page(&mut self, page: u32, column: u32, len: usize) -> Vec<u8> {
         if let Some(data) = self.pages.get(&page) {
-            return data[column as usize..column as usize + len].to_vec();
+            let start = (column as usize).min(data.len());
+            let end = start.saturating_add(len).min(data.len());
+            let mut out = vec![0xFF; len];
+            out[..end - start].copy_from_slice(&data[start..end]);
+            return out;
         }
         let mut data = vec![0xFF; len];
         let offset = page as u64 * RAW_PAGE_SIZE as u64 + column as u64;
