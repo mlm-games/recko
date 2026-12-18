@@ -157,8 +157,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for MailboxToDspHi {
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        // CPU writing CMBH sets data bits (14:0), busy is preserved
-        sys.dsp.mailbox_to_dsp_hi = self.with_busy(sys.dsp.mailbox_to_dsp_hi.busy());
+        sys.dsp.mailbox_to_dsp_hi = self.with_busy(false);
     }
 }
 

@@ -884,8 +884,7 @@ fn write_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16, value:
     match addr {
         // DMBH (DSP Mailbox High): store data bits (14:0), busy is preserved
         addr::IFX_DMBH => {
-            let busy = sys.dsp.mailbox_to_cpu_hi.busy();
-            sys.dsp.mailbox_to_cpu_hi = regs::MailboxToCpuHi::from_raw(value & 0x7FFF).with_busy(busy);
+            sys.dsp.mailbox_to_cpu_hi = regs::MailboxToCpuHi::from_raw(value & 0x7FFF);
         }
         // DMBL (DSP Mailbox Low): writing sets DMBH.M
         addr::IFX_DMBL => {
