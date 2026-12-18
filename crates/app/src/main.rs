@@ -1,23 +1,12 @@
-mod app;
-mod banner;
-mod cache;
-mod config;
-mod game;
-mod keybinds;
-mod library;
-mod library_disc;
-mod player;
-mod setup;
-mod theme;
-mod update;
-mod widgets;
-
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::path::PathBuf;
 
 use clap::Parser;
+use repose_core::runtime::Scheduler;
+use repose_core::{Modifier, RenderContext, UnitExt, View};
+use repose_ui::{Column, Text, ViewExt};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug, Clone)]
@@ -40,7 +29,7 @@ struct Args {
     wii: Option<PathBuf>,
 }
 
-fn main() -> iced::Result {
+fn main() -> anyhow::Result<()> {
     if tracing::level_filters::STATIC_MAX_LEVEL != tracing::level_filters::LevelFilter::OFF {
         tracing_subscriber::fmt()
             .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")))
@@ -48,15 +37,20 @@ fn main() -> iced::Result {
     }
 
     let args = Args::parse();
-    let starlet_lle = args.console.clone().filter(|_| args.starlet_lle);
+    let _ = (&args.gcn, &args.wii, &args.console, args.starlet_lle);
 
-    iced::daemon(
-        move || app::App::boot(args.gcn.clone(), args.wii.clone(), starlet_lle.clone()),
-        app::App::update,
-        app::App::view,
-    )
-    .title(app::App::title)
-    .theme(app::App::theme)
-    .subscription(app::App::subscription)
-    .run()
+    let config = repose_platform::AppConfig {
+        common: repose_platform::ReposeOptions::default(),
+        window_title: "Recko".into(),
+        window_size: (960, 720),
+        fullscreen: false,
+        enable_inspector: false,
+    };
+
+    let root = move |_sched: &mut Scheduler, _ctx: &RenderContext| -> View {
+        Column(Modifier::new().padding(16.dp())).child(Text("Recko".to_string()))
+    };
+
+    repose_platform::run_desktop_app_with_config(root, config)?;
+    Ok(())
 }
