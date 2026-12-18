@@ -43,6 +43,12 @@ struct Args {
     wii: Option<PathBuf>,
 }
 
+fn save_config(launcher: &launcher::Launcher) {
+    if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+        tracing::warn!(%err, "failed to save config");
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     if tracing::level_filters::STATIC_MAX_LEVEL != tracing::level_filters::LevelFilter::OFF {
         tracing_subscriber::fmt()
@@ -241,16 +247,19 @@ fn main() -> anyhow::Result<()> {
                         let mut launcher = launcher.borrow_mut();
                         let wii = &mut launcher.config.input.wii;
                         wii.nunchuk_attached = Some(!wii.nunchuk_attached.unwrap_or(true));
+                        self::save_config(&launcher);
                     }
                     launcher::Action::ToggleLeftStickDpad => {
                         let mut launcher = launcher.borrow_mut();
                         let wii = &mut launcher.config.input.wii;
                         wii.left_stick_dpad = Some(!wii.left_stick_dpad.unwrap_or(false));
+                        self::save_config(&launcher);
                     }
                     launcher::Action::ToggleStickDpad => {
                         let mut launcher = launcher.borrow_mut();
                         let wii = &mut launcher.config.input.wii;
                         wii.stick_dpad = Some(!wii.stick_dpad.unwrap_or(false));
+                        self::save_config(&launcher);
                     }
                     launcher::Action::WiiPreset(id) => {
                         let mut launcher = launcher.borrow_mut();
@@ -304,12 +313,15 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     launcher::Action::SetPointerSource(source) => {
-                        launcher.borrow_mut().config.input.wii.pointer = Some(source.to_owned());
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.input.wii.pointer = Some(source.to_owned());
+                        self::save_config(&launcher);
                     }
                     launcher::Action::AdjustSensitivity(delta) => {
                         let mut launcher = launcher.borrow_mut();
                         let current = launcher.config.input.wii.pointer_sensitivity.unwrap_or(1.0);
                         launcher.config.input.wii.pointer_sensitivity = Some((current + delta).clamp(0.1, 10.0));
+                        self::save_config(&launcher);
                     }
                     launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
                     launcher::Action::KeyboardTab(tab) => launcher.borrow_mut().keyboard_tab = tab,
@@ -322,6 +334,7 @@ fn main() -> anyhow::Result<()> {
                         let mut launcher = launcher.borrow_mut();
                         let field = widgets::input_settings::invert_field(&mut launcher.config.input, target);
                         *field = Some(!field.unwrap_or(false));
+                        self::save_config(&launcher);
                     }
                     launcher::Action::ToggleCpu => {
                         let mut launcher = launcher.borrow_mut();
