@@ -3621,9 +3621,14 @@ mod tests {
             return;
         };
         let setup = |gx: &mut Gx| {
-            gx.set_num_tex_gens(1);
+            gx.set_num_tex_gens(2);
             gx.load_tex_mtx_imm(&TEX_MTX_SANE0, 0, gx::MTX3X4);
+            gx.load_tex_mtx_imm(&TEX_MTX_SANE1, 1, gx::MTX3X4);
             gx.set_tex_coord_gen2(0, gx::TG_MTX2X4, gx::TG_TEX0, 0, false, 125);
+            gx.set_tex_coord_gen2(1, gx::TG_MTX2X4, gx::TG_TEX0, 1, false, 125);
+            let ident = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+            gx.load_pos_mtx_imm(&ident, 0);
+            gx.load_nrm_mtx_imm(&ident, 0);
             gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
@@ -3632,6 +3637,8 @@ mod tests {
             gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
             gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
             gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+            gx.set_vtx_desc(gx::VA_TEX0 + 1, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0 + 1, gx::TEX_ST, gx::F32, 0);
         };
         let emit = |gx: &mut Gx| {
             gx.begin(gx::TRIANGLES, 0, 3);
@@ -3644,6 +3651,7 @@ mod tests {
                 gx.normal_3f32(0.6, 0.8, 0.0);
                 gx.color_1u32(c);
                 gx.tex_coord_2f32(s, t);
+                gx.tex_coord_2f32(t, s);
             }
             gx.end();
         };
