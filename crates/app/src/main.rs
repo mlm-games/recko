@@ -195,6 +195,15 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::PickFolder(platform) => launcher
                         .borrow_mut()
                         .request_pick(launcher::PickRequest::Folder(platform)),
+                    launcher::Action::PickDol(platform) => {
+                        launcher.borrow_mut().request_pick(launcher::PickRequest::Dol(platform))
+                    }
+                    launcher::Action::BootSystemMenu => {
+                        let mut launcher = launcher.borrow_mut();
+                        let config = launcher.config.clone();
+                        let game = game::Game::system_menu();
+                        launcher.player = Some(player::state::PlayerState::new(&game, &config, None));
+                    }
                     launcher::Action::PickGameFile => {
                         launcher.borrow_mut().request_pick(launcher::PickRequest::GameFile)
                     }

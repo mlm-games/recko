@@ -46,6 +46,8 @@ pub enum Action {
     CaptureKey(KeyTarget),
     PickFolder(Platform),
     PickGameFile,
+    PickDol(Platform),
+    BootSystemMenu,
     CheckForUpdates,
     SetPointerSource(&'static str),
     AdjustSensitivity(f32),
@@ -81,12 +83,14 @@ pub enum Setting {
 pub enum PickRequest {
     Folder(Platform),
     GameFile,
+    Dol(Platform),
 }
 
 /// What a finished native dialog returned.
 pub enum Pick {
     Folder(Platform, Option<std::path::PathBuf>),
     GameFile(Option<std::path::PathBuf>),
+    Dol(Platform, Option<std::path::PathBuf>),
 }
 
 /// One row of an open menu.
@@ -160,11 +164,50 @@ impl Launcher {
     /// Rows of `menu` in its open dropdown.
     pub fn menu_rows(&self, menu: Menu) -> Vec<MenuRow> {
         match menu {
-            Menu::File => vec![MenuRow::Entry {
-                label: "Quit",
-                checked: None,
-                action: Action::Quit,
-            }],
+            Menu::File => vec![
+                MenuRow::Entry {
+                    label: "Open Game",
+                    checked: None,
+                    action: Action::PickGameFile,
+                },
+                MenuRow::Entry {
+                    label: "Open GameCube DOL",
+                    checked: None,
+                    action: Action::PickDol(Platform::Gcn),
+                },
+                MenuRow::Entry {
+                    label: "Open Wii DOL",
+                    checked: None,
+                    action: Action::PickDol(Platform::Wii),
+                },
+                MenuRow::Entry {
+                    label: "Boot Wii System Menu",
+                    checked: None,
+                    action: Action::BootSystemMenu,
+                },
+                MenuRow::Separator,
+                MenuRow::Entry {
+                    label: "Set GameCube Folder",
+                    checked: None,
+                    action: Action::PickFolder(Platform::Gcn),
+                },
+                MenuRow::Entry {
+                    label: "Set Wii Folder",
+                    checked: None,
+                    action: Action::PickFolder(Platform::Wii),
+                },
+                MenuRow::Entry {
+                    label: "Rescan Library",
+                    checked: None,
+                    action: Action::Rescan,
+                },
+                MenuRow::Separator,
+                MenuRow::Entry {
+                    label: "Quit",
+                    checked: None,
+                    action: Action::Quit,
+                },
+            ],
             Menu::Settings => vec![
                 MenuRow::Header("Emulation"),
                 MenuRow::Entry {
@@ -312,6 +355,10 @@ impl Launcher {
                         .add_filter("GameCube/Wii image", &["iso", "rvz", "zip"])
                         .pick_file();
                     Pick::GameFile(path)
+                }
+                PickRequest::Dol(platform) => {
+                    let path = rfd::FileDialog::new().add_filter("DOL", &["dol"]).pick_file();
+                    Pick::Dol(platform, path)
                 }
             };
             let _ = tx.send(picked);
@@ -492,6 +539,14 @@ impl Launcher {
                 }
             }
             Pick::GameFile(None) => {}
+            Pick::Dol(platform, Some(path)) => match crate::library::load_dol(&path, platform) {
+                Ok(game) => {
+                    self.games.push(game);
+                    self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
+                }
+                Err(err) => tracing::warn!(%err, path = %path.display(), "failed to load DOL"),
+            },
+            Pick::Dol(_, None) => {}
         }
     }
 
