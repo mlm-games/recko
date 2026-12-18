@@ -36,7 +36,12 @@ fn header_from_stream(stream: ScanStream) -> anyhow::Result<Header> {
         bytes[rvz::DISC_HEADER_SIZE..].fill(0);
     }
 
-    let header = Header::read_from_bytes(&bytes).unwrap();
+    let mut header = Header::read_from_bytes(&bytes).unwrap();
+    if header.is_wii() {
+        // Wii header fields are stored shifted; the banner pass does the same.
+        image::dvd::unshift_wii_header_offsets(&mut bytes);
+        header = Header::read_from_bytes(&bytes).unwrap();
+    }
     anyhow::ensure!(header.is_gc() || header.is_wii(), "invalid disc header");
     Ok(header)
 }
