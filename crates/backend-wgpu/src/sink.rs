@@ -717,7 +717,7 @@ impl InlineSink {
             if n % 600 == 0 {
                 let dir = std::path::PathBuf::from(dir);
                 let _ = std::fs::create_dir_all(&dir);
-                if let Some(captured) = crate::capture::capture_texture(&self.device, &self.queue, &frame) {
+                if let Some(captured) = crate::capture::capture_texture(&self.device, &self.queue, &gx.xfb_texture) {
                     let path = dir.join(format!("frame-{n:06}.png"));
                     let _ = crate::capture::write_png(&path, captured, true);
                 }
