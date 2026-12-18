@@ -39,7 +39,10 @@ impl ExternalInterface {
         match BROADWAY_BASE + offset {
             regs::Channel1Control::ADDR => self.ch1_cr.raw(),
             regs::Channel1Data::ADDR => self.ch1_data.raw(),
-            _ => unimplemented!("Starlet EXI read at offset {offset:#04X}"),
+            _ => {
+                tracing::error!(offset = format!("{offset:#04X}"), "Starlet EXI read of an unsupported register");
+                0
+            }
         }
     }
 
@@ -67,11 +70,20 @@ impl ExternalInterface {
                 self.ch1_cr = value;
 
                 if value.transfer_start() && !was_started {
-                    assert!(!value.dma_mode(), "Starlet EXI DMA at offset {offset:#04X}");
+                    if value.dma_mode() {
+                        tracing::error!(offset = format!("{offset:#04X}"), "Starlet EXI DMA is unsupported");
+                        self.ch1_cr.set_transfer_start(false);
+                        return;
+                    }
+
                     self.start_immediate_transfer::<1, SYSTEM>();
                 }
             }
-            _ => unimplemented!("Starlet EXI write at offset {offset:#04X} = {value:#010X}"),
+            _ => tracing::error!(
+                offset = format!("{offset:#04X}"),
+                value = format!("{value:#010X}"),
+                "Starlet EXI write to an unsupported register"
+            ),
         }
     }
 
