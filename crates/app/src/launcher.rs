@@ -40,7 +40,6 @@ pub enum Menu {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     GameClicked(usize),
-    ToggleMenu(Menu),
     ToggleCpu,
     SetTheme(ThemePreference),
     OpenUrl(&'static str),
@@ -141,7 +140,6 @@ pub struct Launcher {
     pub cpu: CpuMode,
     pub update: UpdateState,
     pub search: Rc<RefCell<TextFieldState>>,
-    pub open_menu: Option<Menu>,
     pub config: Config,
     pub cache: LibraryCache,
     pub scan_rx: Option<Pin<Box<dyn Stream<Item = ScanProgress> + Send>>>,
@@ -698,10 +696,6 @@ impl Launcher {
     }
 
     /// Open `menu`, or close it when it is already open.
-    pub fn toggle_menu(&mut self, menu: Menu) {
-        self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
-    }
-
     /// The text field owns the query; mirror it before filtering.
     pub fn sync_query(&mut self) {
         self.query = self.search.borrow().text.clone();

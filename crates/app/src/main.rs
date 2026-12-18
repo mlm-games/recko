@@ -323,9 +323,6 @@ fn main() -> anyhow::Result<()> {
                         let field = widgets::input_settings::invert_field(&mut launcher.config.input, target);
                         *field = Some(!field.unwrap_or(false));
                     }
-                    launcher::Action::ToggleMenu(menu) => {
-                        launcher.borrow_mut().toggle_menu(menu);
-                    }
                     launcher::Action::ToggleCpu => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.cpu = match launcher.cpu {
