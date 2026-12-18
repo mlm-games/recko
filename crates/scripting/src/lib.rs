@@ -281,19 +281,19 @@ impl LuaHost {
         methods.add_method("fpscr", |_, this, ()| Ok(this.gekko.fpscr.raw()));
         methods.add_method("cycles", |_, this, ()| Ok(this.scheduler.cycles));
 
-        methods.add_method("read_u8", |_, this, addr: u32| Ok(this.mmio.virt_read_u8(addr)));
-        methods.add_method("read_u16", |_, this, addr: u32| Ok(this.mmio.virt_read_u16(addr)));
-        methods.add_method("read_u32", |_, this, addr: u32| Ok(this.mmio.virt_read_u32(addr)));
+        methods.add_method_mut("read_u8", |_, this, addr: u32| Ok(this.read_u8(addr)));
+        methods.add_method_mut("read_u16", |_, this, addr: u32| Ok(this.read_u16(addr)));
+        methods.add_method_mut("read_u32", |_, this, addr: u32| Ok(this.read_u32(addr)));
         methods.add_method_mut("write_u8", |_, this, (addr, val): (u32, u8)| {
-            this.mmio.virt_write_u8(addr, val);
+            this.write_u8(addr, val);
             Ok(())
         });
         methods.add_method_mut("write_u16", |_, this, (addr, val): (u32, u16)| {
-            this.mmio.virt_write_u16(addr, val);
+            this.write_u16(addr, val);
             Ok(())
         });
         methods.add_method_mut("write_u32", |_, this, (addr, val): (u32, u32)| {
-            this.mmio.virt_write_u32(addr, val);
+            this.write_u32(addr, val);
             Ok(())
         });
         methods.add_method("read_phys_u8", |_, this, addr: u32| Ok(this.mmio.phys_read_u8(addr)));
