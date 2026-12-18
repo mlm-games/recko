@@ -25,12 +25,17 @@ impl SymbolTable {
 
     /// Find the symbol containing `addr` (i.e. `sym.addr <= addr < sym.addr + sym.size`)
     pub fn lookup(&self, addr: u32) -> Option<&Symbol> {
-        let idx = self.symbols.partition_point(|s| s.addr <= addr).checked_sub(1)?;
-        let sym = &self.symbols[idx];
-        if addr < sym.addr.wrapping_add(sym.size) {
-            Some(sym)
-        } else {
-            None
+        let mut index = self.symbols.partition_point(|s| s.addr <= addr).checked_sub(1)?;
+        let group = self.symbols[index].addr;
+        loop {
+            let symbol = &self.symbols[index];
+            if symbol.addr != group {
+                return None;
+            }
+            if addr < symbol.addr.wrapping_add(symbol.size) {
+                return Some(symbol);
+            }
+            index = index.checked_sub(1)?;
         }
     }
 
