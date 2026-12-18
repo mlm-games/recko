@@ -710,6 +710,20 @@ impl InlineSink {
         let perf_t1 = std::time::Instant::now();
         gx.flush_frame(&self.device, &self.queue);
         gx.efb_needs_clear = true;
+        if let Some(dir) = std::env::var_os("DUSK_FRAME_DUMP") {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static DUMPED: AtomicU64 = AtomicU64::new(0);
+            let n = DUMPED.fetch_add(1, Ordering::Relaxed);
+            if n % 600 == 0 {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(captured) = crate::capture::capture_texture(&self.device, &self.queue, &frame) {
+                    let path = dir.join(format!("frame-{n:06}.png"));
+                    let _ = crate::capture::write_png(&path, captured, true);
+                }
+            }
+        }
+
         #[cfg(feature = "gx-stats")]
         {
             use std::sync::OnceLock;
