@@ -6,7 +6,7 @@ use recko::mmio::Mmio;
 use repose_core::{AlignItems, Dp, Modifier, Sp, View};
 use repose_ui::{Column, Row, Text, TextFieldState, TextStyle, ViewExt};
 
-use super::{ActionQueue, WindowAction, fixed, mono, push_action, separator, table_row, text_input, vscroll};
+use super::{ActionQueue, WindowAction, fixed, mono, push_action, separator, table_row, text_input_submit, vscroll};
 
 pub fn mmio_window<const SYSTEM: SystemId>(
     base: u32,
@@ -14,18 +14,21 @@ pub fn mmio_window<const SYSTEM: SystemId>(
     mmio: &Mmio<SYSTEM>,
     actions: &ActionQueue,
 ) -> View {
-    let go_actions = actions.clone();
-    let go_input = addr_input.clone();
+    let go_action = {
+        let go_actions = actions.clone();
+        let go_input = addr_input.clone();
+        move || {
+            let text = go_input.borrow().text.clone();
+            let s = text.trim().trim_start_matches("0x").trim_start_matches("0X");
+            if let Ok(addr) = u32::from_str_radix(s, 16) {
+                push_action(&go_actions, WindowAction::SetMemoryBase(addr & !0xF));
+            }
+        }
+    };
     let prev_actions = actions.clone();
     let next_actions = actions.clone();
 
-    let go = super::button("Go", true, move || {
-        let text = go_input.borrow().text.clone();
-        let s = text.trim().trim_start_matches("0x").trim_start_matches("0X");
-        if let Ok(addr) = u32::from_str_radix(s, 16) {
-            push_action(&go_actions, WindowAction::SetMemoryBase(addr & !0xF));
-        }
-    });
+    let go = super::button("Go", true, go_action.clone());
 
     let row = |addr: u32| {
         let mut hex = String::with_capacity(16 * 3 + 1);
@@ -53,7 +56,7 @@ pub fn mmio_window<const SYSTEM: SystemId>(
     Column(Modifier::new().fill_max_size().gap(Dp(4.0))).child((
         Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             Text("Address:".to_owned()).size(Sp(12.0)),
-            text_input(addr_input, 90.0),
+            text_input_submit(addr_input, 90.0, go_action),
             go,
             super::button("<", true, move || {
                 push_action(&prev_actions, WindowAction::SetMemoryBase(base.saturating_sub(256)));

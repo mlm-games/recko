@@ -286,6 +286,23 @@ pub(crate) fn text_input(state: &Rc<RefCell<TextFieldState>>, width: f32) -> Vie
 }
 
 pub(crate) fn text_input_hint(state: &Rc<RefCell<TextFieldState>>, width: f32, hint: &str) -> View {
+    text_input_with(state, width, hint, None)
+}
+
+pub(crate) fn text_input_submit(
+    state: &Rc<RefCell<TextFieldState>>,
+    width: f32,
+    on_submit: impl Fn() + 'static,
+) -> View {
+    text_input_with(state, width, "", Some(Rc::new(on_submit)))
+}
+
+fn text_input_with(
+    state: &Rc<RefCell<TextFieldState>>,
+    width: f32,
+    hint: &str,
+    on_submit: Option<Rc<dyn Fn()>>,
+) -> View {
     let th = theme();
     BasicTextField(
         state.clone(),
@@ -309,9 +326,35 @@ pub(crate) fn text_input_hint(state: &Rc<RefCell<TextFieldState>>, width: f32, h
             },
             line_limits: repose_core::TextFieldLineLimits::SingleLine,
             focus_tracker: Some(text_focus_tracker(Rc::as_ptr(state) as u64)),
+            keyboard_options: if on_submit.is_some() {
+                repose_core::KeyboardOptions {
+                    ime_action: repose_core::ImeAction::Go,
+                    ..repose_core::KeyboardOptions::DEFAULT
+                }
+            } else {
+                Default::default()
+            },
+            on_keyboard_action: on_submit.map(|on_submit| {
+                Rc::new(SubmitAction(on_submit)) as Rc<dyn repose_core::KeyboardActionHandler>
+            }),
             ..Default::default()
         },
     )
+}
+
+struct SubmitAction(Rc<dyn Fn()>);
+
+impl std::fmt::Debug for SubmitAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubmitAction")
+    }
+}
+
+impl repose_core::KeyboardActionHandler for SubmitAction {
+    fn on_keyboard_action(&self, perform_default: &dyn Fn()) {
+        (self.0)();
+        perform_default();
+    }
 }
 
 thread_local! {
