@@ -6,6 +6,23 @@ use recko::hollywood::starlet::hle::usb;
 
 const STICK_DPAD_THRESHOLD: f32 = 0.5;
 
+fn dpad((x, y): (f32, f32)) -> u16 {
+    let mut buttons = 0;
+    if y >= STICK_DPAD_THRESHOLD {
+        buttons |= usb::BTN_UP;
+    }
+    if y <= -STICK_DPAD_THRESHOLD {
+        buttons |= usb::BTN_DOWN;
+    }
+    if x <= -STICK_DPAD_THRESHOLD {
+        buttons |= usb::BTN_LEFT;
+    }
+    if x >= STICK_DPAD_THRESHOLD {
+        buttons |= usb::BTN_RIGHT;
+    }
+    buttons
+}
+
 pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> HostInput {
     let state = &port.state;
 
@@ -17,20 +34,7 @@ pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> Hos
     }
 
     if profile.stick_dpad && source != PointerSource::RightStick {
-        let (rx, ry) = profile.stick_dpad_invert.apply(state.right);
-
-        if ry >= STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_UP;
-        }
-        if ry <= -STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_DOWN;
-        }
-        if rx <= -STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_LEFT;
-        }
-        if rx >= STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_RIGHT;
-        }
+        buttons |= dpad(profile.stick_dpad_invert.apply(state.right));
     }
 
     let mut nunchuk_buttons = 0u8;
@@ -44,18 +48,7 @@ pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> Hos
     let (mut nx, mut ny) = mapping::radial(profile.nunchuk_invert.apply(state.left), profile.deadzone);
 
     if profile.left_stick_dpad {
-        if nx < -STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_LEFT;
-        }
-        if nx > STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_RIGHT;
-        }
-        if ny < -STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_DOWN;
-        }
-        if ny > STICK_DPAD_THRESHOLD {
-            buttons |= usb::BTN_UP;
-        }
+        buttons |= dpad((nx, ny));
         (nx, ny) = (0.0, 0.0);
     }
 
