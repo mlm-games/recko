@@ -9,6 +9,8 @@ use repose_core::{Modifier, RenderContext, UnitExt, View};
 use repose_ui::{Column, Text, ViewExt};
 use tracing_subscriber::EnvFilter;
 
+mod theme;
+
 #[derive(Parser, Debug, Clone)]
 #[command(version, about = "Recko: A humble GameCube/Wii emulator")]
 struct Args {

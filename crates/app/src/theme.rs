@@ -1,5 +1,13 @@
-use iced::theme::Mode;
-use iced::{Color, Theme};
+use repose_core::Color;
+
+/// Which palette the UI should use, mirroring the old iced mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    None,
+    #[default]
+    Light,
+    Dark,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -18,7 +26,7 @@ pub struct Palette {
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+    Color(r, g, b, 255)
 }
 
 impl Palette {
@@ -58,19 +66,4 @@ impl Palette {
             Mode::None | Mode::Light => Self::LIGHT,
         }
     }
-}
-
-pub fn theme(palette: &Palette) -> Theme {
-    let name = if palette.is_dark { "Recko Dark" } else { "Recko Light" };
-    Theme::custom(
-        name.to_owned(),
-        iced::theme::palette::Seed {
-            background: palette.bg,
-            text: palette.text,
-            primary: palette.accent,
-            success: palette.accent,
-            warning: palette.purple,
-            danger: palette.purple,
-        },
-    )
 }
