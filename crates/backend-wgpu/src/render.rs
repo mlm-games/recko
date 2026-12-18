@@ -231,6 +231,9 @@ impl GxRenderer {
 
         self.scratch_vertex_bytes.resize(vertex_used as usize, 0);
         for draw in &self.scratch_draws {
+            if draw.raw {
+                continue;
+            }
             let stride = draw.packed_vertex_stride as usize;
             let mut cursor = draw.packed_vertex_byte_offset as usize;
             let src_base = draw.src_vertex_index as usize;

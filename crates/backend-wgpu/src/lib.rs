@@ -494,6 +494,8 @@ pub(crate) struct DrawRecord {
     /// Bytes per vertex in the packed stream, see [`packed_vertex_stride`].
     pub packed_vertex_stride: u32,
     pub uncullable: bool,
+    /// Vertices are written by the GPU decode, not packed from the scratch.
+    pub raw: bool,
 }
 
 /// Bytes per vertex in the packed stream. Matches the WESL `VsIn` layout

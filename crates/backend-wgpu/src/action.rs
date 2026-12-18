@@ -570,6 +570,7 @@ impl GxRenderer {
 
             GxAction::Draw(draw) => {
                 let batch_state_changed = draw.state.is_some();
+                let batch_is_raw = draw.raw.is_some();
                 if draw.raw.is_some() {
                     self.draw_fast_path_compatible = false;
                 }
@@ -820,6 +821,7 @@ impl GxRenderer {
                             packed_vertex_byte_offset: packed_byte_offset,
                             packed_vertex_stride: stride,
                             uncullable: draw.uncullable,
+                            raw: batch_is_raw,
                         });
                     }
 
@@ -1253,6 +1255,7 @@ impl GxRenderer {
                     packed_vertex_stride,
                     src_vertex_index: _,
                     uncullable: _,
+                    raw: _,
                 } = draw;
 
                 let first_vertex = 0u32;

@@ -612,7 +612,6 @@ impl RenderSink for ThreadedSink {
             return false;
         }
         let base = self.scratch.len() as u32;
-        self.scratch.resize(self.scratch.len() + count, DrawVertex::default());
 
         let mut key = *key;
         key.ram_base = start;
@@ -1028,7 +1027,6 @@ impl RenderSink for InlineSink {
             return false;
         }
         let base = self.scratch.len() as u32;
-        self.scratch.resize(self.scratch.len() + count, DrawVertex::default());
 
         let mut key = *key;
         key.ram_base = start;
