@@ -589,8 +589,16 @@ impl GxRenderer {
                         };
                         let src = self.raw_src.len() as u32;
                         self.raw_src.extend(to_words(&raw.data));
-                        let xf = self.raw_xf.len() as u32;
-                        self.raw_xf.extend_from_slice(&raw.xf);
+                        let xf_start = self.raw_xf_last_offset as usize;
+                        let xf = if self.raw_xf.len() >= xf_start + raw.xf.len()
+                            && self.raw_xf[xf_start..xf_start + raw.xf.len()] == raw.xf[..]
+                        {
+                            self.raw_xf_last_offset
+                        } else {
+                            self.raw_xf_last_offset = self.raw_xf.len() as u32;
+                            self.raw_xf.extend_from_slice(&raw.xf);
+                            self.raw_xf_last_offset
+                        };
                         let ram = self.raw_ram.len() as u32;
                         self.raw_ram.extend(to_words(&raw.ram));
                         [src, ram, xf]
@@ -984,6 +992,7 @@ impl GxRenderer {
         self.scratch_indices.clear();
         self.raw_src.clear();
         self.raw_xf.clear();
+        self.raw_xf_last_offset = 0;
         self.raw_ram.clear();
         self.scratch_draws.clear();
         self.scratch_uniform_bytes.clear();

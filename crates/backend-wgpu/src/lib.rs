@@ -394,6 +394,7 @@ pub struct GxRenderer {
     pub(crate) raw_src: Vec<u32>,
     pub(crate) raw_xf: Vec<u32>,
     pub(crate) raw_ram: Vec<u32>,
+    pub(crate) raw_xf_last_offset: u32,
     pub(crate) raw_buffers: [wgpu::Buffer; 3],
     pub(crate) raw_buffer_capacities: [u64; 3],
     pub(crate) scratch_draws: Vec<DrawRecord>,
@@ -1100,6 +1101,7 @@ impl GxRenderer {
             raw_src: Vec::new(),
             raw_xf: Vec::new(),
             raw_ram: Vec::new(),
+            raw_xf_last_offset: 0,
             raw_buffers: std::array::from_fn(|i| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(["gx_raw_src", "gx_raw_xf", "gx_raw_ram"][i]),
