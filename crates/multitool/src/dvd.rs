@@ -97,21 +97,55 @@ pub fn extract(data: Vec<u8>) {
     println!("Extracted disc contents to {}", output_path.display());
 }
 
+/// Join an FST name onto `path`, refusing anything that is not a single
+/// plain component so an image cannot escape the output directory.
+fn child_path(path: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    if name.is_empty() {
+        return Some(path.to_path_buf());
+    }
+
+    let mut components = std::path::Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(path.join(name)),
+        _ => None,
+    }
+}
+
 fn extract_filesystem(dvd: &dyn Dvd, node: &FstNode, path: &std::path::Path) {
     match node {
         FstNode::Directory { name, children } => {
-            let dir_path = path.join(name);
-            std::fs::create_dir_all(&dir_path).unwrap();
+            let Some(dir_path) = self::child_path(path, name) else {
+                println!("Skipping directory with an unsafe name: {name:?}");
+                return;
+            };
+            if let Err(err) = std::fs::create_dir_all(&dir_path) {
+                println!("Failed to create {}: {err}", dir_path.display());
+                return;
+            }
             for child in children {
                 self::extract_filesystem(dvd, child, &dir_path);
             }
         }
         FstNode::File { name, offset, size } => {
-            let file_path = path.join(name);
-            let mut data = vec![0u8; *size as usize];
-            dvd.read_disc_into(*offset as usize, &mut data);
-            std::fs::write(file_path, &data).unwrap();
-            println!("Extracted file: {}", name);
+            let Some(file_path) = self::child_path(path, name) else {
+                println!("Skipping file with an unsafe name: {name:?}");
+                return;
+            };
+
+            let offset = u64::from(*offset);
+            let available = dvd.disc_size().saturating_sub(offset);
+            let declared = u64::from(*size);
+            let size = declared.min(available) as usize;
+            if declared > available {
+                println!("Truncating {name}: size runs past the end of the disc");
+            }
+
+            let mut data = vec![0u8; size];
+            dvd.read_disc_into(offset as usize, &mut data);
+            match std::fs::write(&file_path, &data) {
+                Ok(()) => println!("Extracted file: {}", file_path.display()),
+                Err(err) => println!("Failed to write {}: {err}", file_path.display()),
+            }
         }
     }
 }
