@@ -1128,8 +1128,9 @@ impl GxRenderer {
         self.bind_group_cache
             .retain(|key, _| !key.tex_keys.iter().any(|k| k.map(|t| t.ram_addr) == Some(dest_addr)));
 
+        let target_format = self.efb_texture.format();
         self.efb_copy_pool
-            .get_mut(&(width, height))
+            .get_mut(&(width, height, target_format))
             .and_then(Vec::pop)
             .unwrap_or_else(|| {
                 let label = format!("efb_copy addr={dest_addr:#010x} size={width}x{height} fmt={copy_format:?}");
@@ -1143,7 +1144,7 @@ impl GxRenderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: target_format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::COPY_DST
@@ -1159,7 +1160,10 @@ impl GxRenderer {
     pub(crate) fn return_to_pool(&mut self, tex: wgpu::Texture, view: wgpu::TextureView) {
         const PER_BUCKET_CAP: usize = 8;
         let size = tex.size();
-        let bucket = self.efb_copy_pool.entry((size.width, size.height)).or_default();
+        let bucket = self
+            .efb_copy_pool
+            .entry((size.width, size.height, tex.format()))
+            .or_default();
         if bucket.len() < PER_BUCKET_CAP {
             bucket.push((tex, view));
         }

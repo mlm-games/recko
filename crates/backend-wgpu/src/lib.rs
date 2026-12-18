@@ -378,7 +378,8 @@ pub struct GxRenderer {
     pub(crate) suspended_viewport: Option<Viewport>,
     pub(crate) suspended_scissor: Option<Scissor>,
     pub(crate) palette_converter: palette::PaletteConverter,
-    pub(crate) efb_copy_pool: FxHashMap<(u32, u32), Vec<(wgpu::Texture, wgpu::TextureView)>>,
+    pub(crate) efb_copy_pool:
+        FxHashMap<(u32, u32, wgpu::TextureFormat), Vec<(wgpu::Texture, wgpu::TextureView)>>,
     pub(crate) efb_pack_pipelines: render::EfbPackPipelines,
     pub(crate) efb_depth_pack_pipelines: render::EfbDepthPackPipelines,
     pub(crate) efb_depth_resolve_uniform_buffer: wgpu::Buffer,
