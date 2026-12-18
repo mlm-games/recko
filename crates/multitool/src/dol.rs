@@ -13,7 +13,7 @@ fn section_table(sections: &[Section]) -> Table {
             format!("0x{:08X}", s.offset),
             format!("0x{:08X}", s.vaddr),
             format!("0x{:08X}", s.size),
-            format!("0x{:08X}", s.vaddr + s.size),
+            format!("0x{:08X}", u64::from(s.vaddr) + u64::from(s.size)),
         ]);
     }
     table
@@ -33,7 +33,7 @@ pub fn info(data: Vec<u8>) {
     println!(
         "BSS: 0x{:08X} - 0x{:08X} (size: 0x{:08X})",
         bss_start,
-        bss_start + bss_size,
+        u64::from(bss_start) + u64::from(bss_size),
         bss_size
     );
 }

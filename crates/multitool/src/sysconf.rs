@@ -231,8 +231,20 @@ fn parse_value_text(ty: &str, val: &str) -> Result<Value, String> {
             "false" | "0" => Ok(Value::Bool(false)),
             _ => Err(format!("invalid bool '{val}'")),
         },
-        "bigarray" => Ok(Value::BigArray(self::parse_hex(val)?)),
-        "smallarray" => Ok(Value::SmallArray(self::parse_hex(val)?)),
+        "bigarray" => {
+            let data = self::parse_hex(val)?;
+            if data.len() > 0x1_0000 {
+                return Err(format!("bigarray is {} bytes, at most 65536 fit", data.len()));
+            }
+            Ok(Value::BigArray(data))
+        }
+        "smallarray" => {
+            let data = self::parse_hex(val)?;
+            if data.len() > 0x100 {
+                return Err(format!("smallarray is {} bytes, at most 256 fit", data.len()));
+            }
+            Ok(Value::SmallArray(data))
+        }
         other => Err(format!("unknown type '{other}'")),
     }
 }
