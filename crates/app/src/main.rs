@@ -67,6 +67,7 @@ fn main() -> anyhow::Result<()> {
         let mut launcher = launcher.borrow_mut();
         launcher.runtime = Some(runtime);
         launcher.config = config::load(&config::config_path());
+        apply_global_theme(launcher.config.theme);
         launcher.cache = cache::load(&cache::cache_path());
         launcher.adopt_cache();
         let setup = setup::Setup::new(&launcher.config, None, None);
@@ -333,6 +334,7 @@ fn main() -> anyhow::Result<()> {
                         };
                     }
                     launcher::Action::SetTheme(preference) => {
+                        apply_global_theme(preference);
                         let mut launcher = launcher.borrow_mut();
                         launcher.config.theme = preference;
                         if let Err(err) = config::save(&config::config_path(), &launcher.config) {
@@ -353,6 +355,17 @@ fn main() -> anyhow::Result<()> {
 
     repose_platform::run_desktop_app_with_config(root, config)?;
     Ok(())
+}
+
+/// Keep Repose's own (Material) theme in step with the palette choice, so M3
+/// widgets and the hand-styled views agree on light or dark.
+fn apply_global_theme(preference: game::ThemePreference) {
+    let dark = matches!(theme::resolve(preference), theme::Mode::Dark);
+    repose_core::locals::set_theme_default(if dark {
+        repose_core::Theme::dark()
+    } else {
+        repose_core::Theme::light()
+    });
 }
 
 fn save_screenshot(player: &player::state::PlayerState) {

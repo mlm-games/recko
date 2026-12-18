@@ -213,25 +213,16 @@ use crate::keybinds::{GC_KEY_TARGETS, HOTKEY_TARGETS, WII_KEY_TARGETS};
 use crate::launcher::{Action, Actions, Launcher};
 use crate::theme::Palette;
 
-fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
-    let background = if selected { palette.accent } else { palette.surface_2 };
-    let foreground = if selected {
-        palette.on_accent()
-    } else {
-        palette.text_dim
-    };
+fn chip(_palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
     let actions = actions.clone();
-    Box(Modifier::new()
-        .padding_values(PaddingValues {
-            left: 10.dp(),
-            right: 10.dp(),
-            top: 4.dp(),
-            bottom: 4.dp(),
-        })
-        .background(background)
-        .clip_rounded(5.dp())
-        .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
-    .child(Text(label.to_owned()).size(12.sp()).color(foreground))
+    repose_material::material3::FilterChip(
+        selected,
+        move || actions.borrow_mut().push(action.clone()),
+        Text(label.to_owned()),
+        None,
+        None,
+        repose_material::material3::ChipConfig::default(),
+    )
 }
 
 fn bind_row(palette: &Palette, label: &str, value: &str, target: BindTarget, armed: bool, actions: &Actions) -> View {

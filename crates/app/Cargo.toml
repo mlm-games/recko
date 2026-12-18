@@ -24,6 +24,7 @@ mimalloc = { version = "0.1.50", default-features = false }
 repose-core = "0.39.60"
 repose-ui = "0.39.60"
 repose-render-wgpu = "0.39.60"
+repose-material = "0.39.60"
 repose-platform = "0.39.60"
 repose-text = "0.39.60"
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "fs", "macros", "sync"] }

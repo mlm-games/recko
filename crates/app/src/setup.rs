@@ -563,25 +563,16 @@ fn step_fields(step: Step) -> &'static [Field] {
     }
 }
 
-fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
-    let background = if selected { palette.accent } else { palette.surface_2 };
-    let foreground = if selected {
-        palette.on_accent()
-    } else {
-        palette.text_dim
-    };
+fn chip(_palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
     let actions = actions.clone();
-    Box(Modifier::new()
-        .padding_values(PaddingValues {
-            left: 10.dp(),
-            right: 10.dp(),
-            top: 4.dp(),
-            bottom: 4.dp(),
-        })
-        .background(background)
-        .clip_rounded(5.dp())
-        .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
-    .child(Text(label.to_owned()).size(12.sp()).color(foreground))
+    repose_material::material3::FilterChip(
+        selected,
+        move || actions.borrow_mut().push(action.clone()),
+        Text(label.to_owned()),
+        None,
+        None,
+        repose_material::material3::ChipConfig::default(),
+    )
 }
 
 fn path_row(setup: &Setup, field: Field, palette: &Palette, actions: &Actions) -> View {
@@ -693,8 +684,7 @@ pub fn view(setup: &Setup, palette: &Palette, actions: &Actions) -> View {
             .padding(20.dp())
             .background(palette.bg_2)
             .border(1.dp(), palette.border_2, 12.dp()))
-        .child(
-            Column(Modifier::new().gap(14.dp())).child(vec![
+        .child(Column(Modifier::new().gap(14.dp())).child(vec![
                 heading,
                 steps,
                 Box(Modifier::new()
@@ -708,7 +698,6 @@ pub fn view(setup: &Setup, palette: &Palette, actions: &Actions) -> View {
                 summary,
                 error,
                 controls,
-            ]),
-        ),
+            ])),
     )
 }

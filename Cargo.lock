@@ -360,9 +360,9 @@ dependencies = [
 
 [[package]]
 name = "arc-swap"
-version = "1.9.1"
+version = "1.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a3a1fd6f75306b68087b831f025c712524bcb19aad54e557b1129cfa0a2b207"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
  "rustversion",
 ]
@@ -2270,10 +2270,11 @@ dependencies = [
 
 [[package]]
 name = "eyre"
-version = "0.6.12"
+version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cd915d99f24784cdc19fd37ef22b97e3ff0ae756c7e492e9fbfe897d61e2aec"
+checksum = "c08309dbcc659c5549a24ddb9b27027640641b282ef5768267c7e675558986a3"
 dependencies = [
+ "autocfg",
  "indenter",
  "once_cell",
 ]
@@ -5923,6 +5924,7 @@ dependencies = [
  "nod",
  "recko",
  "repose-core",
+ "repose-material",
  "repose-platform",
  "repose-render-wgpu",
  "repose-text",
@@ -6109,6 +6111,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "repose-canvas"
+version = "0.39.63"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51292bd45b8333431fd213f629d53f6a71ff3bf10a897277e0354bf0bbcf70c8"
+dependencies = [
+ "lyon_path",
+ "lyon_tessellation",
+ "repose-core",
+ "repose-ui",
+]
+
+[[package]]
 name = "repose-core"
 version = "0.39.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6143,6 +6157,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "repose-material"
+version = "0.39.63"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "620873e6d71ccf977619cdb68b4f7fc382a2a84353113c57cad69883f5c14fec"
+dependencies = [
+ "repose-canvas",
+ "repose-core",
+ "repose-text",
+ "repose-tree",
+ "repose-ui",
+ "web-time",
 ]
 
 [[package]]
