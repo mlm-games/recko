@@ -280,6 +280,7 @@ struct SettingWriter {
     buffer: [u8; 0x100],
     position: usize,
     key: u32,
+    overflowed: bool,
 }
 
 impl SettingWriter {
@@ -288,6 +289,7 @@ impl SettingWriter {
             buffer: [0u8; 0x100],
             position: 0,
             key: SETTING_SEED,
+            overflowed: false,
         }
     }
 
@@ -315,6 +317,10 @@ impl SettingWriter {
 
     fn write_byte(&mut self, b: u8) {
         if self.position >= self.buffer.len() {
+            if !self.overflowed {
+                self.overflowed = true;
+                tracing::warn!("setting.txt exceeded the buffer, truncating");
+            }
             return;
         }
 
