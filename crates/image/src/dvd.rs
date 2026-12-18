@@ -116,11 +116,13 @@ pub enum FstNode {
 
 impl FstNode {
     pub fn parse(fst: &[u8], file_offset_shift: u32) -> Self {
-        let total_entries = u32::from_be_bytes(fst[8..12].try_into().unwrap()) as usize;
-        let string_table = &fst[total_entries * 12..];
+        let total_entries = fst
+            .get(8..12)
+            .map_or(0, |bytes| u32::from_be_bytes(bytes.try_into().unwrap()) as usize);
+        let string_table = fst.get(total_entries.saturating_mul(12)..).unwrap_or(&[]);
 
         let mut index = 1;
-        let children = Self::parse_dir(fst, string_table, &mut index, total_entries, file_offset_shift);
+        let children = Self::parse_dir(fst, string_table, &mut index, total_entries, file_offset_shift, 0);
 
         Self::Directory {
             name: String::new(),
@@ -128,15 +130,27 @@ impl FstNode {
         }
     }
 
-    fn parse_dir(fst: &[u8], strings: &[u8], index: &mut usize, end: usize, file_offset_shift: u32) -> Vec<Self> {
+    fn parse_dir(
+        fst: &[u8],
+        strings: &[u8],
+        index: &mut usize,
+        end: usize,
+        file_offset_shift: u32,
+        depth: usize,
+    ) -> Vec<Self> {
+        const MAX_DEPTH: usize = 64;
+
         let mut entries = Vec::new();
         while *index < end {
             let base = *index * 12;
-            let flags = fst[base];
-            let name_off = u32::from_be_bytes([0, fst[base + 1], fst[base + 2], fst[base + 3]]) as usize;
+            let Some(entry) = fst.get(base..base + 12) else {
+                break;
+            };
+            let flags = entry[0];
+            let name_off = u32::from_be_bytes([0, entry[1], entry[2], entry[3]]) as usize;
             let name = Self::read_cstr(strings, name_off);
-            let offset = u32::from_be_bytes(fst[base + 4..base + 8].try_into().unwrap());
-            let length = u32::from_be_bytes(fst[base + 8..base + 12].try_into().unwrap());
+            let offset = u32::from_be_bytes(entry[4..8].try_into().unwrap());
+            let length = u32::from_be_bytes(entry[8..12].try_into().unwrap());
             *index += 1;
 
             if flags == 0 {
@@ -147,7 +161,11 @@ impl FstNode {
                 });
             } else {
                 let next = length as usize;
-                let children = Self::parse_dir(fst, strings, index, next, file_offset_shift);
+                let children = if depth < MAX_DEPTH && next > *index && next <= end {
+                    Self::parse_dir(fst, strings, index, next, file_offset_shift, depth + 1)
+                } else {
+                    Vec::new()
+                };
                 entries.push(Self::Directory { name, children });
             }
         }
@@ -155,7 +173,9 @@ impl FstNode {
     }
 
     fn read_cstr(table: &[u8], offset: usize) -> String {
-        let slice = &table[offset..];
+        let Some(slice) = table.get(offset..) else {
+            return String::new();
+        };
         let len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
         String::from_utf8_lossy(&slice[..len]).into_owned()
     }

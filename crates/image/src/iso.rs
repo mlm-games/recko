@@ -24,9 +24,17 @@ impl Iso {
                 .unwrap();
 
         let fst_start = header.offset_filesystem.get() as usize;
-        let fst_end = fst_start + header.filesystem_size.get() as usize;
+        let fst_end = fst_start.saturating_add(header.filesystem_size.get() as usize);
         let file_offset_shift = if header.gc_magic == crate::GC_MAGIC { 0 } else { 2 };
-        let filesystem = FstNode::parse(&data.slice(fst_start..fst_end), file_offset_shift);
+        let filesystem = if fst_start <= fst_end && fst_end <= data.len() {
+            FstNode::parse(&data.slice(fst_start..fst_end), file_offset_shift)
+        } else {
+            tracing::warn!(fst_start, fst_end, len = data.len(), "disc filesystem outside the image");
+            FstNode::Directory {
+                name: String::new(),
+                children: Vec::new(),
+            }
+        };
 
         Iso {
             header,
