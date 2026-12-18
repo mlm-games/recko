@@ -23,13 +23,13 @@ pub struct DeviceContext<'a> {
 /// Guest address of ioctlv vector `idx`.
 #[inline(always)]
 pub(crate) fn vec_data<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8)
+    mmio.phys_read_u32(vec_ptr.wrapping_add(idx.wrapping_mul(8)))
 }
 
 /// Length of ioctlv vector `idx`.
 #[inline(always)]
 pub(crate) fn vec_len<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8 + 4)
+    mmio.phys_read_u32(vec_ptr.wrapping_add(idx.wrapping_mul(8)).wrapping_add(4))
 }
 
 /// Whether the ioctlv vectors have exactly the lengths in `lens`.

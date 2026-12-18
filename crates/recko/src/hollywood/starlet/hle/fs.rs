@@ -669,7 +669,7 @@ fn read_guest_path(ctx: &DeviceContext<'_>, ptr: u32, len: usize) -> Option<Stri
         return None;
     }
 
-    let bytes = ctx.mmio.phys_slice(ptr, len);
+    let bytes = ctx.mmio.phys_slice_checked(ptr, len)?;
     let end = bytes.iter().position(|&b| b == 0)?;
     Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
