@@ -94,6 +94,7 @@ pub struct Dsp {
 
     pub dma_control: core::regs::DspDmaControl,
     pub dma_length: u16,
+    pub aram_dma_request_mask: core::regs::AramDmaRequestMask,
     pub dma_dsp_addr: u16,
     pub dma_ram_addr_hi: u16,
     pub dma_ram_addr_lo: u16,
@@ -171,6 +172,7 @@ impl Dsp {
             aram_refresh: regs::AramRefresh::from_raw(0),
             aram_dma_mmio_addr: regs::AramDmaMmioAddr::from_raw(0),
             aram_dma_aram_addr: regs::AramDmaAramAddr::from_raw(0),
+            aram_dma_request_mask: core::regs::AramDmaRequestMask::default(),
             aram_dma_control: regs::AramDmaControl::from_raw(0),
             audio_dma_start_addr: regs::AudioDmaStartAddr::from_raw(0),
             audio_dma_control: regs::AudioDmaControl::from_raw(0),
@@ -851,6 +853,7 @@ fn read_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16) -> u16 
         // DSP DMA registers
         addr::IFX_DSCR => sys.dsp.dma_control.raw(),
         addr::IFX_DSBL => sys.dsp.dma_length,
+        addr::IFX_AMDM => sys.dsp.aram_dma_request_mask.raw(),
         addr::IFX_DSPA => sys.dsp.dma_dsp_addr,
         addr::IFX_DSMAH => sys.dsp.dma_ram_addr_hi,
         addr::IFX_DSMAL => sys.dsp.dma_ram_addr_lo,
@@ -901,7 +904,12 @@ fn write_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16, value:
 
         addr::IFX_DSBL => {
             sys.dsp.dma_length = value;
-            sys.dsp.process_dsp_dma(&mut sys.mmio);
+            if sys.dsp.aram_dma_request_mask.mask() == core::regs::AramDmaMask::Unmasked {
+                sys.dsp.process_dsp_dma(&mut sys.mmio);
+            }
+        }
+        addr::IFX_AMDM => {
+            sys.dsp.aram_dma_request_mask = core::regs::AramDmaRequestMask::from_raw(value);
         }
         addr::IFX_DSCR => sys.dsp.dma_control = core::regs::DspDmaControl::from_raw(value),
         addr::IFX_DSPA => sys.dsp.dma_dsp_addr = value,
