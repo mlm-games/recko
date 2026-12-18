@@ -347,14 +347,10 @@ pub fn cmp_test<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
             ctx.dsp.registers.status.set_c(false);
         }
         opcode::TSTPROD => {
-            let (pc, po) = ctx.dsp.registers.product_flags();
             let prod = ctx.dsp.registers.product();
             ctx.dsp.registers.update_flags_ac(prod);
-            ctx.dsp.registers.status.set_o(po);
-            if po {
-                ctx.dsp.registers.status.set_os(true);
-            }
-            ctx.dsp.registers.status.set_c(pc);
+            ctx.dsp.registers.status.set_o(false);
+            ctx.dsp.registers.status.set_c(false);
         }
         opcode::TSTAXH => {
             let r = instr.b7() as usize;
