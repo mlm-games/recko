@@ -2805,4 +2805,273 @@ mod tests {
         assert_eq!(state.palettes[0].as_ref().unwrap().0.format, 1);
         assert_eq!(state.textures[0].unwrap().0.tlut, 0);
     }
+
+    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::default(),
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    fn common_setup(gx: &mut Gx) {
+        gx.set_projection(
+            &[
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, -2.0],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+            gx::PERSPECTIVE,
+        );
+        gx.set_viewport(0.0, 0.0, 640.0, 480.0, 0.0, 1.0);
+        gx.set_num_chans(1);
+        gx.set_num_tex_gens(0);
+        gx.set_num_tev_stages(1);
+        gx.set_tev_order(0, 0, 0, gx::COLOR0);
+        gx.set_tev_op(0, gx::MODULATE);
+        gx.set_blend_mode(gx::BM_NONE, gx::BL_ONE, gx::BL_ZERO, gx::LO_COPY);
+        gx.set_z_mode(true, gx::LESS, true);
+        gx.set_cull_mode(gx::CULL_NONE);
+    }
+
+    const POS_MTX: [f32; 12] = [0.5, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 2.0, 0.0, 0.0, 0.5, 3.0];
+    const NRM_MTX: [f32; 12] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
+    fn matrices() -> backend_wgpu::vertex_decode::DecodeMatrices {
+        backend_wgpu::vertex_decode::DecodeMatrices {
+            pos: [[0.5, 0.0, 0.0, 1.0], [0.0, 0.5, 0.0, 2.0], [0.0, 0.0, 0.5, 3.0]],
+            nrm: [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+        }
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1e-4 * (1.0 + a.abs().max(b.abs()))
+    }
+
+    fn assert_vertices_match(gpu: &[DrawVertex], cpu: &[DrawVertex]) {
+        assert_eq!(gpu.len(), cpu.len());
+        for (i, (g, c)) in gpu.iter().zip(cpu).enumerate() {
+            for k in 0..3 {
+                assert!(
+                    close(g.position[k], c.position[k]),
+                    "v{i} position[{k}] {} != {}",
+                    g.position[k],
+                    c.position[k]
+                );
+                assert!(
+                    close(g.normal[k], c.normal[k]),
+                    "v{i} normal[{k}] {} != {}",
+                    g.normal[k],
+                    c.normal[k]
+                );
+                assert!(
+                    close(g.pos_view[k], c.pos_view[k]),
+                    "v{i} pos_view[{k}] {} != {}",
+                    g.pos_view[k],
+                    c.pos_view[k]
+                );
+            }
+            for k in 0..4 {
+                assert!(
+                    close(g.color0[k], c.color0[k]),
+                    "v{i} color0[{k}] {} != {}",
+                    g.color0[k],
+                    c.color0[k]
+                );
+                assert!(
+                    close(g.color1[k], c.color1[k]),
+                    "v{i} color1[{k}] {} != {}",
+                    g.color1[k],
+                    c.color1[k]
+                );
+            }
+            for tc in 0..8 {
+                for k in 0..3 {
+                    assert!(
+                        close(g.texcoords[tc][k], c.texcoords[tc][k]),
+                        "v{i} tex{tc}[{k}] {} != {}",
+                        g.texcoords[tc][k],
+                        c.texcoords[tc][k]
+                    );
+                }
+            }
+        }
+    }
+
+    fn run_gpu_decode_case(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        setup: impl Fn(&mut Gx),
+        emit: impl Fn(&mut Gx),
+        key: backend_wgpu::vertex_decode::VertexDecodeKey,
+    ) {
+        let mut capture_gx = Gx::new();
+        setup(&mut capture_gx);
+        let mut dl = vec![0u8; 256];
+        capture_gx.begin_display_list_to(dl.as_mut_ptr() as usize, dl.len());
+        emit(&mut capture_gx);
+        let captured = capture_gx.end_display_list();
+        assert_eq!(captured[0] & 0xF8, 0x90, "expected a GX_TRIANGLES draw command");
+        let count = u16::from_be_bytes([captured[1], captured[2]]);
+        let stride = key.stride as usize;
+        let raw = &captured[3..3 + count as usize * stride];
+
+        let mut cpu_gx = Gx::new();
+        setup(&mut cpu_gx);
+        let mut sink = CountingSink::default();
+        emit(&mut cpu_gx);
+        cpu_gx.flush(&mut sink);
+        assert_eq!(sink.verts, count as usize);
+
+        let gpu = pollster::block_on(backend_wgpu::vertex_decode::decode_vertices_gpu(
+            device,
+            queue,
+            &key,
+            raw,
+            &matrices(),
+            count as u32,
+        ))
+        .expect("gpu decode unsupported");
+        assert_vertices_match(&gpu, &sink.scratch);
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_f32() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            common_setup(gx);
+            gx.load_pos_mtx_imm(&POS_MTX, 0);
+            gx.load_nrm_mtx_imm(&NRM_MTX, 0);
+            gx.set_current_mtx(0);
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, z, s, t) in &[
+                (1.0f32, 2.0f32, 3.0f32, 0.25f32, 0.5f32),
+                (-1.0, 0.5, 2.0, -2.0, 3.5),
+                (0.0, -4.0, 1.5, 7.0, -0.125),
+            ] {
+                gx.position_3f32(x, y, z);
+                gx.normal_3f32(0.6, 0.8, 0.0);
+                gx.color_1u32(0xFF804020);
+                gx.tex_coord_2f32(s, t);
+            }
+            gx.end();
+        };
+        let key = backend_wgpu::vertex_decode::VertexDecodeKey {
+            stride: 36,
+            pos: backend_wgpu::vertex_decode::Attribute {
+                offset: 0,
+                count: 3,
+                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
+                shift: 0,
+            },
+            nrm: backend_wgpu::vertex_decode::Attribute {
+                offset: 12,
+                count: 3,
+                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
+                shift: 0,
+            },
+            clr0: Some(backend_wgpu::vertex_decode::ColorAttribute {
+                offset: 24,
+                format: backend_wgpu::vertex_decode::ColorFormat::Rgba8,
+            }),
+            clr1: None,
+            tex: std::array::from_fn(|i| backend_wgpu::vertex_decode::Attribute {
+                offset: if i == 0 { 28 } else { 0 },
+                count: if i == 0 { 2 } else { 0 },
+                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
+                shift: 0,
+            }),
+            little_endian: false,
+            has_mtx_idx: false,
+            num_texgens: 0,
+        };
+        run_gpu_decode_case(&device, &queue, setup, emit, key);
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_fixed() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            common_setup(gx);
+            gx.load_pos_mtx_imm(&POS_MTX, 0);
+            gx.load_nrm_mtx_imm(&NRM_MTX, 0);
+            gx.set_current_mtx(0);
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::U16, 2);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::S16, 14);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::S16, 8);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, z, s, t) in &[
+                (1024u16, 2048u16, 512u16, 128i16, -256i16),
+                (64, 32, 16, 1024, 2048),
+                (30000, 1, 4096, -16384, 8192),
+            ] {
+                gx.position_3u16(x, y, z);
+                gx.normal_3s16(16384, -8192, 4096);
+                gx.color_1u32(0x336699CC);
+                gx.tex_coord_2u16(s as u16, t as u16);
+            }
+            gx.end();
+        };
+        let key = backend_wgpu::vertex_decode::VertexDecodeKey {
+            stride: 20,
+            pos: backend_wgpu::vertex_decode::Attribute {
+                offset: 0,
+                count: 3,
+                format: backend_wgpu::vertex_decode::ScalarFormat::U16,
+                shift: 2,
+            },
+            nrm: backend_wgpu::vertex_decode::Attribute {
+                offset: 6,
+                count: 3,
+                format: backend_wgpu::vertex_decode::ScalarFormat::S16,
+                shift: 14,
+            },
+            clr0: Some(backend_wgpu::vertex_decode::ColorAttribute {
+                offset: 12,
+                format: backend_wgpu::vertex_decode::ColorFormat::Rgba8,
+            }),
+            clr1: None,
+            tex: std::array::from_fn(|i| backend_wgpu::vertex_decode::Attribute {
+                offset: if i == 0 { 16 } else { 0 },
+                count: if i == 0 { 2 } else { 0 },
+                format: backend_wgpu::vertex_decode::ScalarFormat::S16,
+                shift: 8,
+            }),
+            little_endian: false,
+            has_mtx_idx: false,
+            num_texgens: 0,
+        };
+        run_gpu_decode_case(&device, &queue, setup, emit, key);
+    }
 }

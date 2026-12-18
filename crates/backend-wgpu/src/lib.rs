@@ -12,6 +12,7 @@ mod renderdoc_capture;
 mod shader_specialization;
 pub mod sink;
 mod texture_decode;
+pub mod vertex_decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod texture_pack;
 
