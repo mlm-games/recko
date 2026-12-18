@@ -51,7 +51,34 @@ impl ColorFormat {
     }
 }
 
-/// One scalar attribute (position, normal or a texcoord) inside a vertex.
+/// Where an attribute's data comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum AttributeSource {
+    /// Inline in the vertex stream.
+    #[default]
+    Direct,
+    /// Indexed through a vertex array, 8-bit indices.
+    Index8,
+    /// Indexed through a vertex array, 16-bit indices.
+    Index16,
+}
+
+impl AttributeSource {
+    fn index_size(self) -> u32 {
+        match self {
+            AttributeSource::Direct => 0,
+            AttributeSource::Index8 => 1,
+            AttributeSource::Index16 => 2,
+        }
+    }
+
+    fn is_indexed(self) -> bool {
+        self != AttributeSource::Direct
+    }
+}
+
+/// One scalar attribute (position, normal, texcoord or matrix index) inside a
+/// vertex.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Attribute {
     /// Byte offset from the start of the vertex.
@@ -61,6 +88,13 @@ pub struct Attribute {
     pub format: ScalarFormat,
     /// Fixed-point fraction bits.
     pub shift: u8,
+    pub source: AttributeSource,
+    /// Guest RAM address of the vertex array (indexed attributes).
+    pub array_base: u32,
+    /// Distance between consecutive array entries in bytes.
+    pub array_stride: u32,
+    /// The vertex array is little-endian.
+    pub little_endian: bool,
 }
 
 /// A color attribute inside a vertex.
@@ -68,6 +102,10 @@ pub struct Attribute {
 pub struct ColorAttribute {
     pub offset: u32,
     pub format: ColorFormat,
+    pub source: AttributeSource,
+    pub array_base: u32,
+    pub array_stride: u32,
+    pub little_endian: bool,
 }
 
 /// Everything the GPU decoder needs to know about one GX vertex format.
@@ -82,10 +120,10 @@ pub struct VertexDecodeKey {
     pub clr1: Option<ColorAttribute>,
     /// Texcoords 0-7; `count == 0` means the texcoord is not present.
     pub tex: [Attribute; 8],
-    /// Attribute data is little-endian (GX `array_le_mask`).
-    pub little_endian: bool,
-    /// Any per-vertex matrix index attribute is present.
-    pub has_mtx_idx: bool,
+    /// Per-vertex position/normal matrix index; `count == 0` when absent.
+    pub pnmtxidx: Attribute,
+    /// Guest RAM address that `ram` starts at when decoding.
+    pub ram_base: u32,
     /// Number of active texgens; the GPU path only handles raw texcoords.
     pub num_texgens: u8,
 }
@@ -95,12 +133,11 @@ impl VertexDecodeKey {
     /// to fall back to the CPU interpreter.
     pub fn supported(&self) -> bool {
         self.stride != 0
-            && !self.little_endian
-            && !self.has_mtx_idx
             && self.num_texgens == 0
             && self.pos.count == 3
-            && (self.nrm.count == 0 || self.nrm.count == 3)
             && self.tex.iter().all(|t| t.count == 0 || t.count == 2)
+            && (self.nrm.count == 0 || self.nrm.count == 3 || self.nrm.count == 9)
+            && (self.pnmtxidx.count == 0 || (self.pnmtxidx.count == 1 && self.pnmtxidx.format == ScalarFormat::U8))
     }
 }
 
@@ -114,37 +151,73 @@ fn wgsl_f32(value: f32) -> String {
     format!("{value:.10}")
 }
 
-fn scalar_expr(offset: &str, format: ScalarFormat, recip: f32) -> String {
+fn scalar_expr(buf: &str, offset: &str, le: bool, format: ScalarFormat, recip: f32) -> String {
     let recip = wgsl_f32(recip);
     match format {
-        ScalarFormat::U8 => format!("f32(u8_at({offset})) * {recip}"),
-        ScalarFormat::S8 => format!("f32(s8_at({offset})) * {recip}"),
-        ScalarFormat::U16 => format!("f32(u16_at({offset})) * {recip}"),
-        ScalarFormat::S16 => format!("f32(s16_at({offset})) * {recip}"),
-        ScalarFormat::F32 => format!("f32_at({offset})"),
+        ScalarFormat::U8 => format!("f32(u8_at_{buf}({offset}, {le})) * {recip}"),
+        ScalarFormat::S8 => format!("f32(s8_at_{buf}({offset}, {le})) * {recip}"),
+        ScalarFormat::U16 => format!("f32(u16_at_{buf}({offset}, {le})) * {recip}"),
+        ScalarFormat::S16 => format!("f32(s16_at_{buf}({offset}, {le})) * {recip}"),
+        ScalarFormat::F32 => format!("f32_at_{buf}({offset}, {le})"),
     }
 }
 
-fn color_expr(offset: u32, format: ColorFormat) -> String {
-    match format {
-        ColorFormat::Rgba8 => format!("unpack_rgba8(load_u32({offset}u))"),
-        ColorFormat::Rgb565 => format!("unpack_rgb565(load_u16({offset}u))"),
-        ColorFormat::Rgba4 => format!("unpack_rgba4(load_u16({offset}u))"),
-        ColorFormat::Rgb8 => format!("unpack_rgb8(load_u32({offset}u))"),
-        ColorFormat::Rgbx8 => format!("unpack_rgbx8(load_u32({offset}u))"),
-        ColorFormat::Rgba6 => format!("unpack_rgba6(load_u24({offset}u))"),
+/// Resolves an attribute to `(byte offset expression, buffer expression)`.
+fn address_expr(vidx: &str, stride: u32, attr: &Attribute, ram_base: u32) -> (String, &'static str) {
+    let vbase = format!("{vidx} * {stride}u + {}u", attr.offset);
+    if !attr.source.is_indexed() {
+        return (vbase, "src");
     }
+    let index = match attr.source {
+        AttributeSource::Index8 => format!("u8_at_src({vbase}, false)"),
+        AttributeSource::Index16 => format!("u16_at_src({vbase}, false)"),
+        AttributeSource::Direct => unreachable!(),
+    };
+    (
+        format!(
+            "({}u + {index} * {}u) - {}u",
+            attr.array_base, attr.array_stride, ram_base
+        ),
+        "ram",
+    )
 }
 
-fn attr_fn(name: &str, attr: &Attribute, stride: u32, default: &str, recip: f32) -> String {
+fn color_address_expr(vidx: &str, stride: u32, attr: &ColorAttribute, ram_base: u32) -> (String, &'static str) {
+    let vbase = format!("{vidx} * {stride}u + {}u", attr.offset);
+    if !attr.source.is_indexed() {
+        return (vbase, "src");
+    }
+    let index = match attr.source {
+        AttributeSource::Index8 => format!("u8_at_src({vbase}, false)"),
+        AttributeSource::Index16 => format!("u16_at_src({vbase}, false)"),
+        AttributeSource::Direct => unreachable!(),
+    };
+    (
+        format!(
+            "({}u + {index} * {}u) - {}u",
+            attr.array_base, attr.array_stride, ram_base
+        ),
+        "ram",
+    )
+}
+
+fn attr_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, default: &str, recip: f32) -> String {
     let count = attr.count as usize;
     if count == 0 {
         return format!("fn fetch_{name}(vidx: u32) -> vec3<f32> {{ return {default}; }}\n");
     }
-    let base = format!("vidx * {stride}u + {}u", attr.offset);
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
     let size = attr.format.size();
     let components: Vec<String> = (0..count)
-        .map(|i| scalar_expr(&format!("base + {}u", i as u32 * size), attr.format, recip))
+        .map(|i| {
+            scalar_expr(
+                buf,
+                &format!("base + {}u", i as u32 * size),
+                attr.little_endian,
+                attr.format,
+                recip,
+            )
+        })
         .collect();
     format!(
         "fn fetch_{name}(vidx: u32) -> vec{count}<f32> {{\n    let base = {base};\n    return vec{count}<f32>({});\n}}\n",
@@ -152,16 +225,24 @@ fn attr_fn(name: &str, attr: &Attribute, stride: u32, default: &str, recip: f32)
     )
 }
 
-fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32) -> String {
+fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32, ram_base: u32) -> String {
     let name = format!("fetch_tex{slot}");
     if attr.count == 0 {
         return format!("fn {name}(vidx: u32) -> vec2<f32> {{ return vec2<f32>(0.0, 0.0); }}\n");
     }
-    let base = format!("vidx * {stride}u + {}u", attr.offset);
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
     let size = attr.format.size();
     let recip = 1.0f32 / ((1u32 << attr.shift) as f32);
     let components: Vec<String> = (0..2)
-        .map(|i| scalar_expr(&format!("base + {}u", i as u32 * size), attr.format, recip))
+        .map(|i| {
+            scalar_expr(
+                buf,
+                &format!("base + {}u", i as u32 * size),
+                attr.little_endian,
+                attr.format,
+                recip,
+            )
+        })
         .collect();
     format!(
         "fn {name}(vidx: u32) -> vec2<f32> {{\n    let base = {base};\n    return vec2<f32>({});\n}}\n",
@@ -169,32 +250,154 @@ fn texcoord_fn(slot: usize, attr: &Attribute, stride: u32) -> String {
     )
 }
 
+fn byte_attr_expr(attr: &Attribute, stride: u32, ram_base: u32) -> String {
+    let (base, buf) = address_expr("vidx", stride, attr, ram_base);
+    format!("u8_at_{buf}({base}, false)")
+}
+
+fn color_expr(buf: &str, offset: &str, le: bool, format: ColorFormat) -> String {
+    match format {
+        ColorFormat::Rgba8 => format!("unpack_rgba8(load_u32_{buf}({offset}, false))"),
+        ColorFormat::Rgb8 => format!("unpack_rgb8(load_u32_{buf}({offset}, false))"),
+        ColorFormat::Rgbx8 => format!("unpack_rgbx8(load_u32_{buf}({offset}, false))"),
+        ColorFormat::Rgb565 => format!("unpack_rgb565(load_u16_{buf}({offset}, {le}))"),
+        ColorFormat::Rgba4 => format!("unpack_rgba4(load_u16_{buf}({offset}, {le}))"),
+        ColorFormat::Rgba6 => format!("unpack_rgba6(load_u24_{buf}({offset}, {le}))"),
+    }
+}
+
+fn color_fn(name: &str, attr: &ColorAttribute, stride: u32, ram_base: u32) -> String {
+    let (base, buf) = color_address_expr("vidx", stride, attr, ram_base);
+    format!(
+        "fn {name}(vidx: u32) -> vec4<f32> {{\n    let base = {base};\n    return {};\n}}\n",
+        color_expr(buf, "base", attr.little_endian, attr.format)
+    )
+}
+
+fn buffer_helpers(name: &str) -> String {
+    format!(
+        r#"
+fn load_word_{name}(idx: u32) -> u32 {{
+    if (idx < arrayLength(&{name})) {{
+        return {name}[idx];
+    }}
+    return 0u;
+}}
+
+fn load_u32_{name}(off: u32, le: bool) -> u32 {{
+    let word = off / 4u;
+    let shift = (off & 3u) * 8u;
+    let lo = load_word_{name}(word);
+    var v = lo;
+    if (shift != 0u) {{
+        let hi = load_word_{name}(word + 1u);
+        v = (lo >> shift) | (hi << (32u - shift));
+    }}
+    if (!le) {{
+        v = ((v & 0x000000FFu) << 24u) | ((v & 0x0000FF00u) << 8u) | ((v & 0x00FF0000u) >> 8u) | ((v & 0xFF000000u) >> 24u);
+    }}
+    return v;
+}}
+
+fn u8_at_{name}(off: u32, le: bool) -> u32 {{
+    let v = load_u32_{name}(off, le);
+    return select(v >> 24u, v & 0xFFu, le);
+}}
+fn s8_at_{name}(off: u32, le: bool) -> i32 {{
+    let v = select(load_u32_{name}(off, false) >> 24u, load_u32_{name}(off, true) & 0xFFu, le);
+    return bitcast<i32>(v << 24u) >> 24;
+}}
+fn u16_at_{name}(off: u32, le: bool) -> u32 {{
+    let v = load_u32_{name}(off, le);
+    return select(v >> 16u, v & 0xFFFFu, le);
+}}
+fn s16_at_{name}(off: u32, le: bool) -> i32 {{
+    let v = select(load_u32_{name}(off, false) >> 16u, load_u32_{name}(off, true) & 0xFFFFu, le);
+    return bitcast<i32>(v << 16u) >> 16;
+}}
+fn load_u16_{name}(off: u32, le: bool) -> u32 {{
+    let v = load_u32_{name}(off, false) >> 16u;
+    return select(v, ((v & 0xFFu) << 8u) | (v >> 8u), le);
+}}
+fn load_u24_{name}(off: u32, le: bool) -> u32 {{
+    let v = load_u32_{name}(off, false) >> 8u;
+    return select(v, ((v & 0xFFu) << 16u) | (v & 0xFF00u) | (v >> 16u), le);
+}}
+fn f32_at_{name}(off: u32, le: bool) -> f32 {{
+    return bitcast<f32>(load_u32_{name}(off, le));
+}}
+"#
+    )
+}
+
+fn xf_helpers() -> String {
+    r#"
+fn load_word_xf(idx: u32) -> u32 {
+    if (idx < arrayLength(&xf)) {
+        return xf[idx];
+    }
+    return 0u;
+}
+
+fn xf_f32(idx: u32) -> f32 { return bitcast<f32>(load_word_xf(idx)); }
+"#
+    .to_string()
+}
+
 /// Generates the compute shader that decodes `key`'s vertex stream.
 ///
 /// Bindings: 0 = raw vertex bytes (`array<u32>`), 1 = decoded floats
-/// (`array<f32>`, `VERTEX_FLOATS` per vertex), 2 = uniform rows
-/// (`array<vec4<f32>, 6>`: position matrix rows 0-2 then normal matrix rows
-/// 0-2).
+/// (`array<f32>`, `VERTEX_FLOATS` per vertex), 2 = XF memory
+/// (`array<u32>`), 3 = guest RAM window starting at `key.ram_base`
+/// (`array<u32>`).
 pub fn decode_shader(key: &VertexDecodeKey) -> String {
     let stride = key.stride;
-    let nrm_recip = 1.0f32 / ((1u32 << key.nrm.shift) as f32);
+    let ram_base = key.ram_base;
+    let helpers = format!("{}{}{}", buffer_helpers("src"), buffer_helpers("ram"), xf_helpers());
 
     let mut attrs = String::new();
     let pos_recip = 1.0f32 / ((1u32 << key.pos.shift) as f32);
-    attrs.push_str(&attr_fn("pos", &key.pos, stride, "vec3<f32>(0.0)", pos_recip));
-    attrs.push_str(&attr_fn("nrm", &key.nrm, stride, "vec3<f32>(0.0, 0.0, 1.0)", nrm_recip));
+    let nrm_recip = 1.0f32 / ((1u32 << key.nrm.shift) as f32);
+    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip));
+    let mut nrm = key.nrm;
+    if nrm.count == 9 {
+        nrm.count = 3;
+    }
+    attrs.push_str(&attr_fn(
+        "nrm",
+        &nrm,
+        stride,
+        ram_base,
+        "vec3<f32>(0.0, 0.0, 1.0)",
+        nrm_recip,
+    ));
     for (slot, tex) in key.tex.iter().enumerate() {
-        attrs.push_str(&texcoord_fn(slot, tex, stride));
+        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base));
     }
 
-    let color0 = key
-        .clr0
-        .map(|c| color_expr(c.offset, c.format))
-        .unwrap_or_else(|| "vec4<f32>(1.0)".into());
-    let color1 = key
-        .clr1
-        .map(|c| color_expr(c.offset, c.format))
-        .unwrap_or_else(|| "vec4<f32>(1.0)".into());
+    let color0_let = match key.clr0 {
+        Some(color) => {
+            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base));
+            "    let color0 = fetch_color0(vidx);\n"
+        }
+        None => "    let color0 = vec4<f32>(1.0);\n",
+    };
+    let color1_let = match key.clr1 {
+        Some(color) => {
+            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base));
+            "    let color1 = fetch_color1(vidx);\n"
+        }
+        None => "    let color1 = vec4<f32>(1.0);\n",
+    };
+
+    let pnmtxidx = if key.pnmtxidx.count > 0 {
+        format!(
+            "let pnmtxidx = {} & 0x3Fu;",
+            byte_attr_expr(&key.pnmtxidx, stride, ram_base)
+        )
+    } else {
+        "let pnmtxidx = load_word_xf(0x1018u) & 0x3Fu;".to_string()
+    };
 
     let mut stores = String::new();
     stores.push_str(
@@ -227,32 +430,10 @@ pub fn decode_shader(key: &VertexDecodeKey) -> String {
     format!(
         r#"@group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dst: array<f32>;
-@group(0) @binding(2) var<uniform> mtx: array<vec4<f32>, 6>;
+@group(0) @binding(2) var<storage, read> xf: array<u32>;
+@group(0) @binding(3) var<storage, read> ram: array<u32>;
 
-fn load_word(idx: u32) -> u32 {{
-    if (idx < arrayLength(&src)) {{
-        return src[idx];
-    }}
-    return 0u;
-}}
-
-fn load_u32(off: u32) -> u32 {{
-    let w = load_word(off / 4u);
-    let shift = (off & 3u) * 8u;
-    var v = w >> shift;
-    if (shift != 0u) {{
-        v = v | (w << (32u - shift));
-    }}
-    return ((v & 0x000000FFu) << 24u) | ((v & 0x0000FF00u) << 8u) | ((v & 0x00FF0000u) >> 8u) | ((v & 0xFF000000u) >> 24u);
-}}
-
-fn load_u16(off: u32) -> u32 {{ return load_u32(off) >> 16u; }}
-fn load_u24(off: u32) -> u32 {{ return load_u32(off) >> 8u; }}
-fn u8_at(off: u32) -> u32 {{ return load_u32(off) >> 24u; }}
-fn s8_at(off: u32) -> i32 {{ return bitcast<i32>(load_u32(off)) >> 24; }}
-fn u16_at(off: u32) -> u32 {{ return load_u16(off); }}
-fn s16_at(off: u32) -> i32 {{ return bitcast<i32>(load_u16(off) << 16u) >> 16; }}
-fn f32_at(off: u32) -> f32 {{ return bitcast<f32>(load_u32(off)); }}
+{helpers}
 
 fn unpack_rgba8(v: u32) -> vec4<f32> {{
     return vec4<f32>(f32((v >> 24u) & 0xFFu), f32((v >> 16u) & 0xFFu), f32((v >> 8u) & 0xFFu), f32(v & 0xFFu)) / 255.0;
@@ -276,174 +457,129 @@ fn unpack_rgba6(v: u32) -> vec4<f32> {{
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let vidx = gid.x;
     let base = vidx * {VERTEX_FLOATS}u;
+    {pnmtxidx}
 
     let position = fetch_pos(vidx);
     let normal_in = fetch_nrm(vidx);
-    let color0 = {color0};
-    let color1 = {color1};
-
+{color0_let}{color1_let}
+    let pos_base = pnmtxidx * 4u;
     let p4 = vec4<f32>(position, 1.0);
-    let pos_view = vec3<f32>(dot(mtx[0], p4), dot(mtx[1], p4), dot(mtx[2], p4));
+    let pos_view = vec3<f32>(
+        xf_f32(pos_base) * p4.x + xf_f32(pos_base + 1u) * p4.y + xf_f32(pos_base + 2u) * p4.z + xf_f32(pos_base + 3u),
+        xf_f32(pos_base + 4u) * p4.x + xf_f32(pos_base + 5u) * p4.y + xf_f32(pos_base + 6u) * p4.z + xf_f32(pos_base + 7u),
+        xf_f32(pos_base + 8u) * p4.x + xf_f32(pos_base + 9u) * p4.y + xf_f32(pos_base + 10u) * p4.z + xf_f32(pos_base + 11u));
 
-    let n3 = vec3<f32>(dot(mtx[3].xyz, normal_in), dot(mtx[4].xyz, normal_in), dot(mtx[5].xyz, normal_in));
+    let nrm_base = 0x400u + (pnmtxidx & 31u) * 3u;
+    let n3 = vec3<f32>(
+        xf_f32(nrm_base) * normal_in.x + xf_f32(nrm_base + 1u) * normal_in.y + xf_f32(nrm_base + 2u) * normal_in.z,
+        xf_f32(nrm_base + 3u) * normal_in.x + xf_f32(nrm_base + 4u) * normal_in.y + xf_f32(nrm_base + 5u) * normal_in.z,
+        xf_f32(nrm_base + 6u) * normal_in.x + xf_f32(nrm_base + 7u) * normal_in.y + xf_f32(nrm_base + 8u) * normal_in.z);
     let n_len = length(n3);
     let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
 
 {texcoord_lets}
 {stores}}}
-"#,
+"#
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_unsupported_keys() {
-        let mut key = VertexDecodeKey {
-            stride: 36,
-            pos: Attribute {
-                offset: 0,
-                count: 3,
-                format: ScalarFormat::F32,
-                shift: 0,
-            },
-            nrm: Attribute {
-                offset: 12,
-                count: 3,
-                format: ScalarFormat::F32,
-                shift: 0,
-            },
-            tex: [Attribute {
-                offset: 28,
-                count: 2,
-                format: ScalarFormat::F32,
-                shift: 0,
-            }; 8],
-            ..Default::default()
-        };
-        assert!(key.supported());
-        key.num_texgens = 1;
-        assert!(!key.supported());
-        key.num_texgens = 0;
-        key.has_mtx_idx = true;
-        assert!(!key.supported());
-        key.has_mtx_idx = false;
-        key.little_endian = true;
-        assert!(!key.supported());
-        key.little_endian = false;
-        key.pos.count = 2;
-        assert!(!key.supported());
-    }
-}
-
-/// Position and normal matrix rows for the default matrix index, as
-/// `[row][component]`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DecodeMatrices {
-    pub pos: [[f32; 4]; 3],
-    pub nrm: [[f32; 4]; 3],
-}
-
 /// Decodes `vertex_count` vertices of `raw` on the GPU and returns them in the
-/// canonical `DrawVertex` layout. Returns `None` when the key is unsupported.
+/// canonical `DrawVertex` layout. `ram` is the guest memory window starting at
+/// `key.ram_base`, `xf` is XF register memory. Returns `None` when the key is
+/// unsupported.
 pub async fn decode_vertices_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     key: &VertexDecodeKey,
     raw: &[u8],
-    matrices: &DecodeMatrices,
+    ram: &[u8],
+    xf: &[u32],
     vertex_count: u32,
 ) -> Option<Vec<recko::host::DrawVertex>> {
     if !key.supported() || vertex_count == 0 {
         return None;
     }
 
-    let words = raw.len().div_ceil(4);
-    let mut src_data = vec![0u32; words];
-    for (i, chunk) in raw.chunks(4).enumerate() {
-        let mut bytes = [0u8; 4];
-        bytes[..chunk.len()].copy_from_slice(chunk);
-        src_data[i] = u32::from_le_bytes(bytes);
-    }
+    let to_words = |bytes: &[u8]| {
+        let mut words = vec![0u32; bytes.len().div_ceil(4)];
+        for (i, chunk) in bytes.chunks(4).enumerate() {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            words[i] = u32::from_le_bytes(word);
+        }
+        words
+    };
+    let src_data = to_words(raw);
+    let ram_data = to_words(ram);
 
     let groups = vertex_count.div_ceil(64);
     let capacity = groups * 64;
     let out_bytes = (capacity * VERTEX_FLOATS * 4) as u64;
 
-    let src = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("gpu_vertex_src"),
-        size: (words * 4).max(4) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let make_buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size.max(4),
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+
+    let src = make_buffer(
+        "gpu_vertex_src",
+        (src_data.len() * 4) as u64,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    );
     queue.write_buffer(&src, 0, bytemuck::cast_slice(&src_data));
 
-    let dst = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("gpu_vertex_dst"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("gpu_vertex_staging"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let xf_words = if xf.is_empty() { vec![0u32] } else { xf.to_vec() };
+    let xf_buf = make_buffer(
+        "gpu_vertex_xf",
+        (xf_words.len() * 4) as u64,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    );
+    queue.write_buffer(&xf_buf, 0, bytemuck::cast_slice(&xf_words));
 
-    let mut uniform_data = [0f32; 24];
-    for row in 0..3 {
-        uniform_data[row * 4..row * 4 + 4].copy_from_slice(&matrices.pos[row]);
-        uniform_data[12 + row * 4..12 + row * 4 + 4].copy_from_slice(&matrices.nrm[row]);
-    }
-    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("gpu_vertex_mtx"),
-        size: 96,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&uniform_data));
+    let ram_buf = make_buffer(
+        "gpu_vertex_ram",
+        (ram_data.len() * 4) as u64,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    );
+    queue.write_buffer(&ram_buf, 0, bytemuck::cast_slice(&ram_data));
+
+    let dst = make_buffer(
+        "gpu_vertex_dst",
+        out_bytes,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let staging = make_buffer(
+        "gpu_vertex_staging",
+        out_bytes,
+        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    );
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("gpu_vertex_decode"),
         source: wgpu::ShaderSource::Wgsl(decode_shader(key).into()),
     });
 
+    let storage_entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("gpu_vertex_decode_layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
+            storage_entry(0, true),
+            storage_entry(1, false),
+            storage_entry(2, true),
+            storage_entry(3, true),
         ],
     });
 
@@ -461,7 +597,11 @@ pub async fn decode_vertices_gpu(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: uniform.as_entire_binding(),
+                resource: xf_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: ram_buf.as_entire_binding(),
             },
         ],
     });
@@ -499,7 +639,7 @@ pub async fn decode_vertices_gpu(
     staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
         let _ = tx.send(result);
     });
-    device.poll(wgpu::PollType::Wait {
+    let _ = device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: None,
     });
@@ -527,4 +667,146 @@ pub async fn decode_vertices_gpu(
     drop(data);
     staging.unmap();
     Some(vertices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsupported_keys() {
+        let mut key = VertexDecodeKey {
+            stride: 36,
+            pos: Attribute {
+                offset: 0,
+                count: 3,
+                format: ScalarFormat::F32,
+                shift: 0,
+                ..Default::default()
+            },
+            nrm: Attribute {
+                offset: 12,
+                count: 3,
+                format: ScalarFormat::F32,
+                shift: 0,
+                ..Default::default()
+            },
+            tex: [Attribute {
+                offset: 28,
+                count: 2,
+                format: ScalarFormat::F32,
+                shift: 0,
+                ..Default::default()
+            }; 8],
+            ..Default::default()
+        };
+        assert!(key.supported());
+        key.num_texgens = 1;
+        assert!(!key.supported());
+        key.num_texgens = 0;
+        key.pos.count = 2;
+        assert!(!key.supported());
+    }
+}
+
+#[cfg(test)]
+mod shader_validation {
+    use super::*;
+
+    fn sample_key() -> VertexDecodeKey {
+        VertexDecodeKey {
+            stride: 36,
+            pos: Attribute {
+                offset: 0,
+                count: 3,
+                format: ScalarFormat::F32,
+                shift: 0,
+                ..Default::default()
+            },
+            nrm: Attribute {
+                offset: 12,
+                count: 3,
+                format: ScalarFormat::U16,
+                shift: 14,
+                ..Default::default()
+            },
+            clr0: Some(ColorAttribute {
+                offset: 24,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
+            }),
+            clr1: None,
+            tex: std::array::from_fn(|i| Attribute {
+                offset: 28 + i as u32 * 8,
+                count: 2,
+                format: ScalarFormat::S16,
+                shift: 4,
+                ..Default::default()
+            }),
+            pnmtxidx: Attribute {
+                offset: 92,
+                count: 1,
+                format: ScalarFormat::U8,
+                ..Default::default()
+            },
+            ram_base: 0x1000,
+            num_texgens: 0,
+        }
+    }
+
+    fn validate(key: &VertexDecodeKey) {
+        let source = decode_shader(key);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|err| panic!("wgsl parse error: {}", err.emit_to_string(&source)));
+        let mut validator =
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        validator
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("wgsl validation error: {err:?}"));
+    }
+
+    #[test]
+    fn generated_shader_is_valid() {
+        validate(&sample_key());
+
+        let formats = [
+            ScalarFormat::F32,
+            ScalarFormat::U16,
+            ScalarFormat::S16,
+            ScalarFormat::U8,
+            ScalarFormat::S8,
+        ];
+        for format in formats {
+            for indexed in [false, true] {
+                let source = if indexed {
+                    AttributeSource::Index16
+                } else {
+                    AttributeSource::Direct
+                };
+                let attr = |offset, count, shift| Attribute {
+                    offset,
+                    count,
+                    format,
+                    shift,
+                    source,
+                    array_base: 0x800,
+                    array_stride: 16,
+                    ..Default::default()
+                };
+                let mut key = sample_key();
+                key.pos = attr(0, 3, 2);
+                key.nrm = attr(12, 3, 14);
+                key.tex = std::array::from_fn(|i| attr(28 + i as u32 * 8, 2, 1));
+                key.clr0 = None;
+                key.clr1 = Some(ColorAttribute {
+                    offset: 96,
+                    format: ColorFormat::Rgb565,
+                    source,
+                    ..Default::default()
+                });
+                key.pnmtxidx = Attribute::default();
+                validate(&key);
+            }
+        }
+    }
 }

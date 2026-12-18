@@ -636,6 +636,7 @@ dependencies = [
  "glam",
  "hotpath",
  "image 0.25.10",
+ "naga 29.0.3",
  "png",
  "recko",
  "renderdoc",

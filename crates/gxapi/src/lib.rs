@@ -622,6 +622,11 @@ impl Gx {
         &mut self.mmio
     }
 
+    /// Raw XF register memory, for GPU-side vertex processing tests.
+    pub fn xf_memory(&self) -> &[u32] {
+        self.gp.xf_memory()
+    }
+
     pub fn flush(&mut self, sink: &mut dyn RenderSink) {
         if self.restore_backend {
             self.gp.restore_render_state(sink);
@@ -2821,6 +2826,20 @@ mod tests {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
     }
 
+    use backend_wgpu::vertex_decode::{
+        Attribute, ColorAttribute, ColorFormat, ScalarFormat, VertexDecodeKey,
+    };
+
+    fn attr(offset: u32, count: u8, format: ScalarFormat, shift: u8) -> Attribute {
+        Attribute {
+            offset,
+            count,
+            format,
+            shift,
+            ..Default::default()
+        }
+    }
+
     fn common_setup(gx: &mut Gx) {
         gx.set_projection(
             &[
@@ -2844,13 +2863,6 @@ mod tests {
 
     const POS_MTX: [f32; 12] = [0.5, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 2.0, 0.0, 0.0, 0.5, 3.0];
     const NRM_MTX: [f32; 12] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
-
-    fn matrices() -> backend_wgpu::vertex_decode::DecodeMatrices {
-        backend_wgpu::vertex_decode::DecodeMatrices {
-            pos: [[0.5, 0.0, 0.0, 1.0], [0.0, 0.5, 0.0, 2.0], [0.0, 0.0, 0.5, 3.0]],
-            nrm: [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
-        }
-    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-4 * (1.0 + a.abs().max(b.abs()))
@@ -2911,7 +2923,8 @@ mod tests {
         queue: &wgpu::Queue,
         setup: impl Fn(&mut Gx),
         emit: impl Fn(&mut Gx),
-        key: backend_wgpu::vertex_decode::VertexDecodeKey,
+        key: VertexDecodeKey,
+        ram: &[u8],
     ) {
         let mut capture_gx = Gx::new();
         setup(&mut capture_gx);
@@ -2936,7 +2949,8 @@ mod tests {
             queue,
             &key,
             raw,
-            &matrices(),
+            ram,
+            cpu_gx.xf_memory(),
             count as u32,
         ))
         .expect("gpu decode unsupported");
@@ -2977,36 +2991,21 @@ mod tests {
             }
             gx.end();
         };
-        let key = backend_wgpu::vertex_decode::VertexDecodeKey {
+        let key = VertexDecodeKey {
             stride: 36,
-            pos: backend_wgpu::vertex_decode::Attribute {
-                offset: 0,
-                count: 3,
-                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
-                shift: 0,
-            },
-            nrm: backend_wgpu::vertex_decode::Attribute {
-                offset: 12,
-                count: 3,
-                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
-                shift: 0,
-            },
-            clr0: Some(backend_wgpu::vertex_decode::ColorAttribute {
+            pos: attr(0, 3, ScalarFormat::F32, 0),
+            nrm: attr(12, 3, ScalarFormat::F32, 0),
+            clr0: Some(ColorAttribute {
                 offset: 24,
-                format: backend_wgpu::vertex_decode::ColorFormat::Rgba8,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
             }),
-            clr1: None,
-            tex: std::array::from_fn(|i| backend_wgpu::vertex_decode::Attribute {
-                offset: if i == 0 { 28 } else { 0 },
-                count: if i == 0 { 2 } else { 0 },
-                format: backend_wgpu::vertex_decode::ScalarFormat::F32,
-                shift: 0,
+            tex: std::array::from_fn(|i| {
+                if i == 0 { attr(28, 2, ScalarFormat::F32, 0) } else { Attribute::default() }
             }),
-            little_endian: false,
-            has_mtx_idx: false,
-            num_texgens: 0,
+            ..Default::default()
         };
-        run_gpu_decode_case(&device, &queue, setup, emit, key);
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
 
     #[test]
@@ -3043,35 +3042,172 @@ mod tests {
             }
             gx.end();
         };
-        let key = backend_wgpu::vertex_decode::VertexDecodeKey {
+        let key = VertexDecodeKey {
             stride: 20,
-            pos: backend_wgpu::vertex_decode::Attribute {
-                offset: 0,
-                count: 3,
-                format: backend_wgpu::vertex_decode::ScalarFormat::U16,
-                shift: 2,
-            },
-            nrm: backend_wgpu::vertex_decode::Attribute {
-                offset: 6,
-                count: 3,
-                format: backend_wgpu::vertex_decode::ScalarFormat::S16,
-                shift: 14,
-            },
-            clr0: Some(backend_wgpu::vertex_decode::ColorAttribute {
+            pos: attr(0, 3, ScalarFormat::U16, 2),
+            nrm: attr(6, 3, ScalarFormat::S16, 14),
+            clr0: Some(ColorAttribute {
                 offset: 12,
-                format: backend_wgpu::vertex_decode::ColorFormat::Rgba8,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
+            }),
+            tex: std::array::from_fn(|i| {
+                if i == 0 { attr(16, 2, ScalarFormat::S16, 8) } else { Attribute::default() }
+            }),
+            ..Default::default()
+        };
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_indexed() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        const RAM_BASE: u32 = 0x1000;
+        const POS_ARRAY: u32 = 0x1000;
+        const NRM_ARRAY: u32 = 0x2000;
+        const TEX_ARRAY: u32 = 0x3000;
+        const RAM_LEN: usize = 0x2018;
+
+        let pos_entries: [[u16; 3]; 3] = [[1024, 2048, 512], [64, 32, 16], [30000, 1, 4096]];
+        let nrm_entries: [[i16; 3]; 3] = [[16384, -8192, 4096], [-16384, 8192, -4096], [0, 16384, 0]];
+        let tex_entries: [[f32; 2]; 3] = [[0.25, 0.5], [-2.0, 3.5], [7.0, -0.125]];
+
+        let mut ram = vec![0u8; RAM_LEN];
+        for (i, e) in pos_entries.iter().enumerate() {
+            let off = (POS_ARRAY - RAM_BASE) as usize + i * 8;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        for (i, e) in nrm_entries.iter().enumerate() {
+            let off = (NRM_ARRAY - RAM_BASE) as usize + i * 6;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        for (i, e) in tex_entries.iter().enumerate() {
+            let off = (TEX_ARRAY - RAM_BASE) as usize + i * 8;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        let ram_for_setup = ram.clone();
+
+        let setup = move |gx: &mut Gx| {
+            common_setup(gx);
+            gx.load_pos_mtx_imm(&POS_MTX, 0);
+            gx.load_nrm_mtx_imm(&NRM_MTX, 0);
+            gx.set_current_mtx(0);
+            for (i, b) in ram_for_setup.iter().enumerate() {
+                gx.mmio().ram_write_u8(RAM_BASE + i as u32, *b);
+            }
+            let ram_ptr = gx.mmio().ram_view().mem1.as_ptr() as u64;
+            gx.set_array(gx::VA_POS, ram_ptr + POS_ARRAY as u64, 0x100, 8, false);
+            gx.set_array(gx::VA_NRM, ram_ptr + NRM_ARRAY as u64, 0x100, 6, false);
+            gx.set_array(gx::VA_TEX0, ram_ptr + TEX_ARRAY as u64, 0x100, 8, false);
+            gx.set_vtx_desc(gx::VA_POS, gx::INDEX8);
+            gx.set_vtx_desc(gx::VA_NRM, gx::INDEX8);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::INDEX16);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::U16, 2);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::S16, 14);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for i in 0..3u8 {
+                gx.position_1x8(i);
+                gx.normal_1x8(2 - i);
+                gx.color_1u32(0xFF804020);
+                gx.tex_coord_1x16([0u16, 2, 1][i as usize]);
+            }
+            gx.end();
+        };
+        let key = VertexDecodeKey {
+            stride: 8,
+            pos: Attribute {
+                source: backend_wgpu::vertex_decode::AttributeSource::Index8,
+                array_base: POS_ARRAY,
+                array_stride: 8,
+                ..attr(0, 3, ScalarFormat::U16, 2)
+            },
+            nrm: Attribute {
+                source: backend_wgpu::vertex_decode::AttributeSource::Index8,
+                array_base: NRM_ARRAY,
+                array_stride: 6,
+                ..attr(1, 3, ScalarFormat::S16, 14)
+            },
+            clr0: Some(ColorAttribute {
+                offset: 2,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
+            }),
+            tex: std::array::from_fn(|i| {
+                if i == 0 {
+                    Attribute {
+                        source: backend_wgpu::vertex_decode::AttributeSource::Index16,
+                        array_base: TEX_ARRAY,
+                        array_stride: 8,
+                        ..attr(6, 2, ScalarFormat::F32, 0)
+                    }
+                } else {
+                    Attribute::default()
+                }
+            }),
+            ram_base: RAM_BASE,
+            ..Default::default()
+        };
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &ram);
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_nbt() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            common_setup(gx);
+            gx.load_pos_mtx_imm(&POS_MTX, 0);
+            gx.load_nrm_mtx_imm(&NRM_MTX, 0);
+            gx.set_current_mtx(0);
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_NBT, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, z) in &[(1.0f32, 2.0f32, 3.0f32), (-1.0, 0.5, 2.0), (0.0, -4.0, 1.5)] {
+                gx.position_3f32(x, y, z);
+                gx.normal_3f32(0.6, 0.8, 0.0);
+                gx.normal_3f32(0.0, 1.0, 0.0);
+                gx.normal_3f32(1.0, 0.0, 0.0);
+                gx.color_1u32(0xFF804020);
+            }
+            gx.end();
+        };
+        let key = VertexDecodeKey {
+            stride: 52,
+            pos: attr(0, 3, ScalarFormat::F32, 0),
+            nrm: attr(12, 9, ScalarFormat::F32, 0),
+            clr0: Some(ColorAttribute {
+                offset: 48,
+                format: ColorFormat::Rgba8,
+                ..Default::default()
             }),
             clr1: None,
-            tex: std::array::from_fn(|i| backend_wgpu::vertex_decode::Attribute {
-                offset: if i == 0 { 16 } else { 0 },
-                count: if i == 0 { 2 } else { 0 },
-                format: backend_wgpu::vertex_decode::ScalarFormat::S16,
-                shift: 8,
-            }),
-            little_endian: false,
-            has_mtx_idx: false,
+            tex: [Attribute::default(); 8],
+            pnmtxidx: Attribute::default(),
+            ram_base: 0,
             num_texgens: 0,
         };
-        run_gpu_decode_case(&device, &queue, setup, emit, key);
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
 }

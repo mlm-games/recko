@@ -253,6 +253,11 @@ impl GraphicsProcessor {
         &self.stats
     }
 
+    /// Raw XF register memory, for GPU-side vertex processing.
+    pub fn xf_memory(&self) -> &[u32] {
+        &self.xf_mem
+    }
+
     pub fn restore_render_state(&self, sink: &mut dyn crate::host::RenderSink) {
         sink.exec(GxAction::SetProjection {
             matrix: self.projection.0,
