@@ -78,6 +78,20 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::ToggleMenu(menu) => {
                         launcher.borrow_mut().toggle_menu(menu);
                     }
+                    launcher::Action::ToggleCpu => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.cpu = match launcher.cpu {
+                            game::CpuMode::Jit => game::CpuMode::Interpreter,
+                            game::CpuMode::Interpreter => game::CpuMode::Jit,
+                        };
+                    }
+                    launcher::Action::SetTheme(mode) => launcher.borrow_mut().theme = mode,
+                    launcher::Action::OpenUrl(url) => {
+                        if let Err(err) = webbrowser::open(url) {
+                            tracing::warn!(%err, url, "failed to open url");
+                        }
+                    }
+                    launcher::Action::Quit => std::process::exit(0),
                 }
             }
             view

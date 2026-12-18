@@ -21,6 +21,21 @@ pub enum Menu {
 pub enum Action {
     GameClicked(usize),
     ToggleMenu(Menu),
+    ToggleCpu,
+    SetTheme(Mode),
+    OpenUrl(&'static str),
+    Quit,
+}
+
+/// One row of an open menu.
+pub enum MenuRow {
+    Entry {
+        label: &'static str,
+        checked: Option<bool>,
+        action: Action,
+    },
+    Separator,
+    Header(&'static str),
 }
 
 pub type Actions = Rc<RefCell<Vec<Action>>>;
@@ -63,6 +78,54 @@ impl Launcher {
             .enumerate()
             .filter(|(_, game)| game.matches_lc(&query))
             .collect()
+    }
+
+    /// Rows of `menu` in its open dropdown.
+    pub fn menu_rows(&self, menu: Menu) -> Vec<MenuRow> {
+        match menu {
+            Menu::File => vec![MenuRow::Entry {
+                label: "Quit",
+                checked: None,
+                action: Action::Quit,
+            }],
+            Menu::Settings => vec![
+                MenuRow::Header("Emulation"),
+                MenuRow::Entry {
+                    label: "JIT CPU",
+                    checked: Some(self.cpu == CpuMode::Jit),
+                    action: Action::ToggleCpu,
+                },
+                MenuRow::Separator,
+                MenuRow::Header("Appearance"),
+                MenuRow::Entry {
+                    label: "Light",
+                    checked: Some(self.theme == Mode::Light),
+                    action: Action::SetTheme(Mode::Light),
+                },
+                MenuRow::Entry {
+                    label: "Dark",
+                    checked: Some(self.theme == Mode::Dark),
+                    action: Action::SetTheme(Mode::Dark),
+                },
+                MenuRow::Entry {
+                    label: "System",
+                    checked: Some(self.theme == Mode::None),
+                    action: Action::SetTheme(Mode::None),
+                },
+            ],
+            Menu::Help => vec![
+                MenuRow::Entry {
+                    label: "Repository",
+                    checked: None,
+                    action: Action::OpenUrl("https://github.com/ioncodes/recko"),
+                },
+                MenuRow::Entry {
+                    label: "Report an issue",
+                    checked: None,
+                    action: Action::OpenUrl("https://github.com/ioncodes/recko/issues/new?template=bug_report.md"),
+                },
+            ],
+        }
     }
 
     /// Open `menu`, or close it when it is already open.
