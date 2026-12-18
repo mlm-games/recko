@@ -9,7 +9,8 @@ use crate::game::{CpuMode, Game};
 use crate::player::game_view::GameView;
 use crate::player::state::PlayerState;
 use crate::theme::{Mode, Palette};
-use crate::widgets::{game_row, menubar, search_bar, statusbar};
+use crate::widgets::input_settings::{InputTab, InvertTarget};
+use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
 
 /// Top-level menus the menubar can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,9 @@ pub enum Action {
     OpenUrl(&'static str),
     Quit,
     ClosePlayer,
+    InputTab(InputTab),
+    ToggleInvert(InvertTarget),
+    ToggleInputSettings,
 }
 
 /// One row of an open menu.
@@ -68,6 +72,8 @@ pub struct Launcher {
     pub search: Rc<RefCell<TextFieldState>>,
     pub open_menu: Option<Menu>,
     pub config: Config,
+    pub input_tab: InputTab,
+    pub show_input: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
     pub last_click: Option<(usize, std::time::Instant)>,
 }
@@ -101,6 +107,12 @@ impl Launcher {
                     label: "JIT CPU",
                     checked: Some(self.cpu == CpuMode::Jit),
                     action: Action::ToggleCpu,
+                },
+                MenuRow::Separator,
+                MenuRow::Entry {
+                    label: "Input Settings",
+                    checked: None,
+                    action: Action::ToggleInputSettings,
                 },
                 MenuRow::Separator,
                 MenuRow::Header("Appearance"),

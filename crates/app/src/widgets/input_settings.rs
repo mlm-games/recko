@@ -4,10 +4,10 @@ use recko::flipper::si::pad;
 use recko::hollywood::starlet::hle::usb;
 
 use crate::keybinds::{self, KeyTarget, KeyboardConfig, Keymap};
-use crate::theme::Palette;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InputTab {
+    #[default]
     Gc,
     Wii,
 }
@@ -200,4 +200,126 @@ fn effective(gc: &GcProfile, wii: &WiiProfile, target: BindTarget) -> String {
 
 pub fn pressed_button(fresh: u32) -> Option<Button> {
     Button::ALL.iter().copied().find(|b| fresh & b.mask() != 0)
+}
+
+use repose_core::{AlignItems, Modifier, PaddingValues, RenderContext as _RenderContext, UnitExt, View};
+use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
+
+use crate::launcher::{Action, Actions, Launcher};
+use crate::theme::Palette;
+
+fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
+    let background = if selected { palette.accent } else { palette.surface_2 };
+    let foreground = if selected { palette.bg } else { palette.text_dim };
+    let actions = actions.clone();
+    Box(Modifier::new()
+        .padding_values(PaddingValues {
+            left: 10.dp(),
+            right: 10.dp(),
+            top: 4.dp(),
+            bottom: 4.dp(),
+        })
+        .background(background)
+        .clip_rounded(5.dp())
+        .on_pointer_up(move |_| actions.borrow_mut().push(action.clone())))
+    .child(Text(label.to_owned()).size(12.sp()).color(foreground))
+}
+
+fn bind_row(palette: &Palette, label: &str, value: &str) -> View {
+    Row(Modifier::new()
+        .fill_max_width()
+        .gap(8.dp())
+        .align_items(AlignItems::CENTER))
+    .child(vec![
+        Box(Modifier::new().width(130.dp())).child(Text(label.to_owned()).size(12.sp()).color(palette.text)),
+        Text(value.to_owned()).size(12.sp()).color(palette.text_mute),
+    ])
+}
+
+fn invert_row(palette: &Palette, label: &str, target: InvertTarget, on: bool, actions: &Actions) -> View {
+    let actions = actions.clone();
+    Row(Modifier::new().gap(8.dp()).align_items(AlignItems::CENTER)).child(vec![
+        Box(Modifier::new().width(130.dp())).child(Text(label.to_owned()).size(12.sp()).color(palette.text)),
+        Box(Modifier::new()
+            .padding_values(PaddingValues {
+                left: 8.dp(),
+                right: 8.dp(),
+                top: 2.dp(),
+                bottom: 2.dp(),
+            })
+            .background(if on { palette.accent } else { palette.surface_2 })
+            .clip_rounded(4.dp())
+            .on_pointer_up(move |_| actions.borrow_mut().push(Action::ToggleInvert(target))))
+        .child(
+            Text(if on { "on" } else { "off" }.to_owned())
+                .size(11.sp())
+                .color(palette.text_dim),
+        ),
+    ])
+}
+
+/// The input settings panel: controller tabs and the bindings the config
+/// resolves for the selected tab, plus the invert toggles.
+pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> View {
+    let config = &launcher.config.input;
+    let gc = config.gc_profile();
+    let wii = config.wii_profile();
+    let tab = launcher.input_tab;
+
+    let tabs = Row(Modifier::new().gap(6.dp()).align_items(AlignItems::CENTER)).child(vec![
+        chip(
+            palette,
+            "GameCube",
+            tab == InputTab::Gc,
+            Action::InputTab(InputTab::Gc),
+            actions,
+        ),
+        chip(
+            palette,
+            "Wii",
+            tab == InputTab::Wii,
+            Action::InputTab(InputTab::Wii),
+            actions,
+        ),
+    ]);
+
+    let targets: &[(BindTarget, &str)] = match tab {
+        InputTab::Gc => &GC_TARGETS,
+        InputTab::Wii => &WII_TARGETS,
+    };
+    let binds = Column(Modifier::new().gap(4.dp())).child(
+        targets
+            .iter()
+            .map(|(target, label)| bind_row(palette, label, &effective(&gc, &wii, *target)))
+            .collect::<Vec<_>>(),
+    );
+
+    let inverts: Vec<(InvertTarget, &str)> = match tab {
+        InputTab::Gc => vec![
+            (InvertTarget::GcStickX, "Stick X"),
+            (InvertTarget::GcStickY, "Stick Y"),
+            (InvertTarget::GcCstickX, "C-Stick X"),
+            (InvertTarget::GcCstickY, "C-Stick Y"),
+        ],
+        InputTab::Wii => vec![
+            (InvertTarget::NunchukX, "Nunchuk X"),
+            (InvertTarget::NunchukY, "Nunchuk Y"),
+            (InvertTarget::StickDpadX, "Stick D-pad X"),
+            (InvertTarget::StickDpadY, "Stick D-pad Y"),
+            (InvertTarget::PointerX, "Pointer X"),
+            (InvertTarget::PointerY, "Pointer Y"),
+        ],
+    };
+    let invert_rows = Column(Modifier::new().gap(4.dp())).child(
+        inverts
+            .into_iter()
+            .map(|(target, label)| invert_row(palette, label, target, invert_value(config, target), actions))
+            .collect::<Vec<_>>(),
+    );
+
+    Column(Modifier::new().fill_max_size().padding(12.dp()).gap(10.dp())).child(vec![
+        tabs,
+        Scroll(Modifier::new().weight(1.0).fill_max_width()).child(binds),
+        invert_rows,
+    ])
 }

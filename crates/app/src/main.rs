@@ -107,6 +107,16 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     launcher::Action::ClosePlayer => launcher.borrow_mut().player = None,
+                    launcher::Action::InputTab(tab) => launcher.borrow_mut().input_tab = tab,
+                    launcher::Action::ToggleInputSettings => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.show_input = !launcher.show_input;
+                    }
+                    launcher::Action::ToggleInvert(target) => {
+                        let mut launcher = launcher.borrow_mut();
+                        let field = widgets::input_settings::invert_field(&mut launcher.config.input, target);
+                        *field = Some(!field.unwrap_or(false));
+                    }
                     launcher::Action::ToggleMenu(menu) => {
                         launcher.borrow_mut().toggle_menu(menu);
                     }
