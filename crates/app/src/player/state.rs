@@ -11,9 +11,11 @@ use recko::hollywood::starlet::hle::usb;
 use recko::sdcard::SdCard;
 use recko::wii::Wii;
 use recko::{ConsoleFiles, HostInput, system};
-use iced::keyboard::key::{Code, Physical};
-use iced::mouse::Button as MouseButton;
-use iced::{Point, Size};
+use repose_core::Vec2;
+use repose_core::input::PhysicalKey;
+use repose_core::input::PointerButton as MouseButton;
+
+use PhysicalKey as Code;
 
 use crate::config::{
     self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, NAND_IMAGE_FILE, OTP_FILE,
@@ -67,7 +69,7 @@ pub struct PlayerState {
 #[derive(Default)]
 struct Pointer {
     aim: (f32, f32),
-    anchor: Option<Point>,
+    anchor: Option<Vec2>,
 }
 
 #[derive(Debug, Clone)]
@@ -244,8 +246,8 @@ impl PlayerState {
 
     pub fn handle_mouse_button(&self, button: MouseButton, pressed: bool) {
         let mask = match button {
-            MouseButton::Left => usb::BTN_A,
-            MouseButton::Right => usb::BTN_B,
+            MouseButton::Primary => usb::BTN_A,
+            MouseButton::Secondary => usb::BTN_B,
             _ => return,
         };
 
@@ -259,7 +261,7 @@ impl PlayerState {
         }
     }
 
-    pub fn set_ir_pointer(&self, aim: (f32, f32), cursor: Point) {
+    pub fn set_ir_pointer(&self, aim: (f32, f32), cursor: Vec2) {
         *self.pointer.lock().unwrap() = Pointer {
             aim,
             anchor: Some(cursor),
@@ -281,14 +283,11 @@ impl PlayerState {
         self.apply_ir_pointer(aim);
     }
 
-    pub fn drag_ir_pointer(&self, cursor: Point, picture: Size) {
+    pub fn drag_ir_pointer(&self, cursor: Vec2, picture: Vec2) {
         let anchor = self.pointer.lock().unwrap().anchor.replace(cursor);
 
         if let Some(anchor) = anchor {
-            let delta = (
-                (cursor.x - anchor.x) / picture.width,
-                (cursor.y - anchor.y) / picture.height,
-            );
+            let delta = ((cursor.x - anchor.x) / picture.x, (cursor.y - anchor.y) / picture.y);
             self.move_ir_pointer(delta);
         }
     }
@@ -357,11 +356,8 @@ impl Drop for PlayerState {
     }
 }
 
-pub fn physical_to_code(physical: &Physical) -> Option<Code> {
-    match physical {
-        Physical::Code(code) => Some(*code),
-        Physical::Unidentified(_) => None,
-    }
+pub fn physical_to_code(physical: PhysicalKey) -> Option<Code> {
+    Some(physical)
 }
 
 fn player_thread(
