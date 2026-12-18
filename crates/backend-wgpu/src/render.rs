@@ -694,9 +694,12 @@ impl GxRenderer {
         }
         let tex_keys: Vec<recko::host::TextureKey> = self
             .texture_cache
-            .keys()
-            .filter(|key| key.ram_addr >= addr && key.ram_addr < end)
-            .copied()
+            .iter()
+            .filter(|(key, cached)| {
+                let bytes = texture::mip_data_size(cached.native_w, cached.native_h, cached.fmt, 1) as u64;
+                overlaps(key.ram_addr, bytes)
+            })
+            .map(|(key, _)| *key)
             .collect();
         for key in tex_keys {
             if let Some(cached) = self.texture_cache.remove(&key) {
