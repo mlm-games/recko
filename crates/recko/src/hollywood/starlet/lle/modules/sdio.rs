@@ -294,7 +294,7 @@ impl Sdio {
         match &mut self.transfer {
             Some(Transfer::WriteFifo { queue, remaining }) => {
                 self.wifi.write_fifo(*queue, value);
-                *remaining -= size_of::<u32>();
+                *remaining = remaining.saturating_sub(size_of::<u32>());
 
                 if *remaining != 0 {
                     return;
