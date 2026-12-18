@@ -48,19 +48,13 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
     var out: VsOut;
     out.position = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
-    out.uv = uv;
+    out.uv = vec2<f32>(uv.x, 1.0 - uv.y);
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let color = textureSample(src_tex, src_samp, in.uv);
-    return vec4<f32>(color.rgb, 1.0);
-}
-
-@fragment
-fn fs_main_flip(in: VsOut) -> @location(0) vec4<f32> {
-    let color = textureSample(src_tex, src_samp, vec2<f32>(in.uv.x, 1.0 - in.uv.y));
     return vec4<f32>(color.rgb, 1.0);
 }
 ";
@@ -458,7 +452,7 @@ fn build_gpu(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat,
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_main_flip"),
+            entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
