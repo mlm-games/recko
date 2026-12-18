@@ -232,7 +232,8 @@ pub fn gather_pipe_bursted<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         }
 
         let advanced = wptr.wrapping_add(GP_BURST);
-        let next_wptr = if sys.pi.fifo_end != 0 && advanced >= sys.pi.fifo_end {
+        let fifo_end = sys.pi.fifo_end & !0x1F;
+        let next_wptr = if fifo_end != 0 && advanced >= fifo_end {
             sys.pi.fifo_base
         } else {
             advanced
