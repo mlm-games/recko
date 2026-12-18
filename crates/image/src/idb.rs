@@ -87,7 +87,7 @@ where
             let start: u64 = func.address.start.into_raw().into();
             let end: u64 = func.address.end.into_raw().into();
             let addr = start as u32;
-            let size = (end - start) as u32;
+            let size = u32::try_from(end.saturating_sub(start)).unwrap_or(u32::MAX);
 
             // resolve name via AddressInfo label
             let name = AddressInfo::new(&id0, &id1, id2.as_ref(), netdelta, func.address.start)

@@ -26,7 +26,15 @@ impl Iso {
         let fst_start = header.offset_filesystem.get() as usize;
         let fst_end = fst_start.saturating_add(header.filesystem_size.get() as usize);
         let file_offset_shift = if header.gc_magic == crate::GC_MAGIC { 0 } else { 2 };
-        let filesystem = if fst_start <= fst_end && fst_end <= data.len() {
+        let filesystem = if header.is_wii() {
+            // Wii discs keep their filesystem in an encrypted partition, so a
+            // raw Wii ISO cannot be read here; the CLI already requires .rvz.
+            tracing::warn!("Wii ISO filesystem is not supported, use .rvz");
+            FstNode::Directory {
+                name: String::new(),
+                children: Vec::new(),
+            }
+        } else if fst_start <= fst_end && fst_end <= data.len() {
             FstNode::parse(&data.slice(fst_start..fst_end), file_offset_shift)
         } else {
             tracing::warn!(fst_start, fst_end, len = data.len(), "disc filesystem outside the image");
