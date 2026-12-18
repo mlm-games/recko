@@ -29,7 +29,7 @@ impl GraphicsProcessor {
     ) {
         let mut fifo = std::mem::take(&mut self.fifo);
 
-        let pos = self::drain_buf::<SYSTEM>(self, mmio, renderer, &fifo, stop_on_token);
+        let pos = self::drain_buf::<SYSTEM>(self, mmio, renderer, &fifo, stop_on_token, 0);
         if pos > 0 {
             fifo.drain(..pos);
         }
@@ -39,12 +39,17 @@ impl GraphicsProcessor {
 }
 
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
+/// Display lists may nest, but a self-referencing one must not recurse
+/// until the stack dies.
+const MAX_DISPLAY_LIST_DEPTH: u32 = 16;
+
 fn drain_buf<const SYSTEM: SystemId>(
     gp: &mut GraphicsProcessor,
     mmio: &mut Mmio<SYSTEM>,
     renderer: &mut dyn RenderSink,
     fifo: &[u8],
     stop_on_token: bool,
+    depth: u32,
 ) -> usize {
     let mut pos = 0usize;
     loop {
@@ -163,7 +168,11 @@ fn drain_buf<const SYSTEM: SystemId>(
                     }
                 };
 
-                let _ = self::drain_buf::<SYSTEM>(gp, mmio, renderer, &dl_buf, false);
+                if depth >= MAX_DISPLAY_LIST_DEPTH {
+                    tracing::warn!(depth, "CallDisplayList: nesting too deep");
+                } else {
+                    let _ = self::drain_buf::<SYSTEM>(gp, mmio, renderer, &dl_buf, false, depth + 1);
+                }
                 gp.dl_scratch = dl_buf;
             }
             GX_AURORA_CMD => {
