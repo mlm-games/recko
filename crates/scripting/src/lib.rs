@@ -539,7 +539,13 @@ impl<const SYSTEM: SystemId> Host<SYSTEM> for LuaHost {
             return Ok(None);
         }
 
-        self.reload_dispatches().map(Some).map_err(|err| err.to_string())
+        match self.reload_dispatches() {
+            Ok(state) => Ok(Some(state)),
+            Err(err) => {
+                self.refresh_requested.store(true, Ordering::Relaxed);
+                Err(err.to_string())
+            }
+        }
     }
 
     fn on_cpu_pre(&mut self, emu: &mut System<SYSTEM>) {
