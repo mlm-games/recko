@@ -1,145 +1,96 @@
-use egui::Context;
-use egui_phosphor::variants::regular as icons;
+use std::cell::RefCell;
+use std::rc::Rc;
 
+use repose_core::{AlignItems, Dp, Modifier, Sp, View};
+use repose_ui::{Column, Row, Text, TextFieldState, TextStyle, ViewExt};
+
+use super::{ActionQueue, WindowAction, push_action, separator, text_input, vscroll_fill, wide_button};
 use crate::EmulatorState;
 
-pub fn show_controls(
-    ctx: &Context,
-    open: &mut bool,
-    state: &mut EmulatorState,
-    run_until_addr_input: &mut String,
-    dvd_cover_open: &mut Option<bool>,
+#[allow(clippy::too_many_arguments)]
+pub fn controls_window(
+    state: EmulatorState,
+    run_until_addr_input: &Rc<RefCell<TextFieldState>>,
     tracing: bool,
-    start_trace: &mut bool,
-    stop_trace: &mut bool,
     dsp_tracing: bool,
-    start_dsp_trace: &mut bool,
-    stop_dsp_trace: &mut bool,
-) {
-    egui::Window::new("Controls")
-        .open(open)
-        .resizable(false)
-        .default_size(egui::vec2(160.0, 0.0))
-        .show(ctx, |ui| {
-            let is_paused = *state == EmulatorState::Paused;
-            let is_running = *state == EmulatorState::Running;
+    actions: &ActionQueue,
+) -> View {
+    let is_paused = state == EmulatorState::Paused;
+    let is_running = state == EmulatorState::Running;
 
-            ui.set_min_width(140.0);
+    let action = {
+        let actions = actions.clone();
+        move |a: WindowAction| {
+            let actions = actions.clone();
+            move || push_action(&actions, a.clone())
+        }
+    };
 
-            let btn_size = egui::vec2(ui.available_width(), 0.0);
-
-            if ui
-                .add_enabled(
-                    is_paused,
-                    egui::Button::new(format!("{} Continue", icons::PLAY)).min_size(btn_size),
-                )
-                .clicked()
-            {
-                *state = EmulatorState::Running;
+    let run_until = {
+        let actions = actions.clone();
+        let input = run_until_addr_input.clone();
+        move || {
+            let text = input.borrow().text.clone();
+            let s = text.trim().trim_start_matches("0x");
+            if let Ok(addr) = u32::from_str_radix(s, 16) {
+                push_action(
+                    &actions,
+                    WindowAction::SetEmulatorState(EmulatorState::RunUntilAddress(addr)),
+                );
             }
+        }
+    };
 
-            if ui
-                .add_enabled(
-                    is_running,
-                    egui::Button::new(format!("{} Pause", icons::PAUSE)).min_size(btn_size),
-                )
-                .clicked()
-            {
-                *state = EmulatorState::Paused;
-            }
-
-            if ui
-                .add_enabled(
-                    is_paused,
-                    egui::Button::new(format!("{} Step CPU", icons::SKIP_FORWARD)).min_size(btn_size),
-                )
-                .clicked()
-            {
-                *state = EmulatorState::Step;
-            }
-
-            if ui
-                .add(egui::Button::new(format!("{} Run Until VSync", icons::FAST_FORWARD)).min_size(btn_size))
-                .clicked()
-            {
-                *state = EmulatorState::RunUntilVsync;
-            }
-
-            if ui
-                .add_enabled(
-                    is_paused,
-                    egui::Button::new(format!("{} Run Until DSP", icons::FAST_FORWARD)).min_size(btn_size),
-                )
-                .clicked()
-            {
-                *state = EmulatorState::RunUntilDsp;
-            }
-
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                egui::TextEdit::singleline(run_until_addr_input)
-                    .hint_text("address")
-                    .desired_width(80.0)
-                    .font(egui::TextStyle::Monospace)
-                    .show(ui);
-
-                if ui.add(egui::Button::new(format!("{} Run", icons::PLAY))).clicked() {
-                    let s = run_until_addr_input.trim().trim_start_matches("0x");
-                    if let Ok(addr) = u32::from_str_radix(s, 16) {
-                        *state = EmulatorState::RunUntilAddress(addr);
-                    }
-                }
-            });
-
-            ui.separator();
-
-            if ui
-                .add(egui::Button::new(format!("{} Open Cover", icons::EJECT)).min_size(btn_size))
-                .clicked()
-            {
-                *dvd_cover_open = Some(true);
-            }
-
-            if ui
-                .add(egui::Button::new(format!("{} Close Cover", icons::DISC)).min_size(btn_size))
-                .clicked()
-            {
-                *dvd_cover_open = Some(false);
-            }
-
-            ui.separator();
-
-            if !tracing {
-                if ui
-                    .add(egui::Button::new(format!("{} Start CPU Trace", icons::RECORD)).min_size(btn_size))
-                    .clicked()
-                {
-                    *start_trace = true;
-                }
+    vscroll_fill(
+        "controls:body",
+        Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child(vec![
+            wide_button(
+                "Continue",
+                is_paused,
+                action(WindowAction::SetEmulatorState(EmulatorState::Running)),
+            ),
+            wide_button(
+                "Pause",
+                is_running,
+                action(WindowAction::SetEmulatorState(EmulatorState::Paused)),
+            ),
+            wide_button(
+                "Step CPU",
+                is_paused,
+                action(WindowAction::SetEmulatorState(EmulatorState::Step)),
+            ),
+            wide_button(
+                "Run Until VSync",
+                true,
+                action(WindowAction::SetEmulatorState(EmulatorState::RunUntilVsync)),
+            ),
+            wide_button(
+                "Run Until DSP",
+                is_paused,
+                action(WindowAction::SetEmulatorState(EmulatorState::RunUntilDsp)),
+            ),
+            separator(),
+            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+                text_input(run_until_addr_input, 90.0),
+                super::button("Run", true, run_until),
+            )),
+            separator(),
+            wide_button("Open Cover", true, action(WindowAction::SetDvdCover(Some(true)))),
+            wide_button("Close Cover", true, action(WindowAction::SetDvdCover(Some(false)))),
+            separator(),
+            if tracing {
+                wide_button("Stop CPU Trace", true, action(WindowAction::StopCpuTrace))
             } else {
-                if ui
-                    .add(egui::Button::new(format!("{} Stop CPU Trace", icons::STOP)).min_size(btn_size))
-                    .clicked()
-                {
-                    *stop_trace = true;
-                }
-            }
-
-            if !dsp_tracing {
-                if ui
-                    .add(egui::Button::new(format!("{} Start DSP Trace", icons::RECORD)).min_size(btn_size))
-                    .clicked()
-                {
-                    *start_dsp_trace = true;
-                }
+                wide_button("Start CPU Trace", true, action(WindowAction::StartCpuTrace))
+            },
+            if dsp_tracing {
+                wide_button("Stop DSP Trace", true, action(WindowAction::StopDspTrace))
             } else {
-                if ui
-                    .add(egui::Button::new(format!("{} Stop DSP Trace", icons::STOP)).min_size(btn_size))
-                    .clicked()
-                {
-                    *stop_dsp_trace = true;
-                }
-            }
-        });
+                wide_button("Start DSP Trace", true, action(WindowAction::StartDspTrace))
+            },
+            Text("F5 save state  F7 load state".to_owned())
+                .size(Sp(10.0))
+                .color(super::DIM),
+        ]),
+    )
 }

@@ -1,9 +1,16 @@
-use egui::{Context, Grid, ScrollArea};
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+use glam::{Mat3, Mat4, Vec3};
 use recko::SystemId;
 use recko::flipper::gx::GraphicsProcessor;
 use recko::flipper::gx::draw::{TextureDescriptor, TlutRef};
 use recko::mmio::Mmio;
-use glam::{Mat3, Mat4, Vec3};
+use repose_core::input::PhysicalKey;
+use repose_core::{AlignItems, Dp, ImageHandle, Modifier, RenderContext, Sp, Vec2, View};
+use repose_ui::{Column, Image, Row, Text, TextStyle, ViewExt};
+
+use super::{ActionQueue, WindowAction, caption, collapsible, fixed, mono, push_action, separator, vscroll_fill};
 
 pub struct Freecam {
     pub enabled: bool,
@@ -27,6 +34,16 @@ impl Default for Freecam {
     }
 }
 
+pub struct FreecamInput<'a> {
+    pub dt: f32,
+    pub pointer_delta: Vec2,
+    pub scroll_y: f32,
+    pub secondary_down: bool,
+    pub keys: &'a HashSet<PhysicalKey>,
+    pub pointer_free: bool,
+    pub keys_free: bool,
+}
+
 impl Freecam {
     pub fn reset(&mut self) {
         self.pos = Vec3::ZERO;
@@ -34,56 +51,54 @@ impl Freecam {
         self.pitch = 0.0;
     }
 
-    pub fn update_input(&mut self, ctx: &Context) {
+    pub fn update_input(&mut self, input: FreecamInput<'_>) {
         if !self.enabled {
             return;
         }
 
-        let pointer_free = !ctx.egui_wants_pointer_input();
-        let keys_free = !ctx.egui_wants_keyboard_input();
+        if input.pointer_free && input.secondary_down {
+            self.yaw -= input.pointer_delta.x * 0.005;
+            self.pitch = (self.pitch - input.pointer_delta.y * 0.005).clamp(-1.55, 1.55);
+        }
 
-        ctx.input(|i| {
-            if pointer_free && i.pointer.secondary_down() {
-                let d = i.pointer.delta();
-                self.yaw -= d.x * 0.005;
-                self.pitch = (self.pitch - d.y * 0.005).clamp(-1.55, 1.55);
-            }
+        if input.pointer_free && input.scroll_y != 0.0 {
+            self.speed = (self.speed * 1.2f32.powf(input.scroll_y / 40.0)).clamp(0.01, 1e6);
+        }
 
-            if pointer_free && i.smooth_scroll_delta.y != 0.0 {
-                self.speed = (self.speed * 1.2f32.powf(i.smooth_scroll_delta.y / 40.0)).clamp(0.01, 1e6);
-            }
+        if !input.keys_free {
+            return;
+        }
 
-            if !keys_free {
-                return;
-            }
+        let mut dir = Vec3::ZERO;
+        if input.keys.contains(&PhysicalKey::KeyW) {
+            dir.z -= 1.0;
+        }
+        if input.keys.contains(&PhysicalKey::KeyS) {
+            dir.z += 1.0;
+        }
+        if input.keys.contains(&PhysicalKey::KeyA) {
+            dir.x -= 1.0;
+        }
+        if input.keys.contains(&PhysicalKey::KeyD) {
+            dir.x += 1.0;
+        }
+        if input.keys.contains(&PhysicalKey::KeyQ) {
+            dir.y -= 1.0;
+        }
+        if input.keys.contains(&PhysicalKey::KeyE) {
+            dir.y += 1.0;
+        }
+        if dir == Vec3::ZERO {
+            return;
+        }
 
-            let mut dir = Vec3::ZERO;
-            if i.key_down(egui::Key::W) {
-                dir.z -= 1.0;
-            }
-            if i.key_down(egui::Key::S) {
-                dir.z += 1.0;
-            }
-            if i.key_down(egui::Key::A) {
-                dir.x -= 1.0;
-            }
-            if i.key_down(egui::Key::D) {
-                dir.x += 1.0;
-            }
-            if i.key_down(egui::Key::Q) {
-                dir.y -= 1.0;
-            }
-            if i.key_down(egui::Key::E) {
-                dir.y += 1.0;
-            }
-            if dir == Vec3::ZERO {
-                return;
-            }
-
-            let boost = if i.modifiers.shift { 5.0 } else { 1.0 };
-            let dt = i.stable_dt.min(0.1);
-            self.pos += self.rotation() * dir.normalize() * self.speed * boost * dt;
-        });
+        let boost = if input.keys.contains(&PhysicalKey::ShiftLeft) {
+            5.0
+        } else {
+            1.0
+        };
+        let dt = input.dt.min(0.1);
+        self.pos += self.rotation() * dir.normalize() * self.speed * boost * dt;
     }
 
     pub fn take_action(&mut self) -> Option<([[f32; 4]; 4], bool)> {
@@ -105,197 +120,254 @@ impl Freecam {
     }
 }
 
-fn texture_preview(ui: &mut egui::Ui, tex: &TextureDescriptor, ram: &[u8], palette: &[u16], tlut: TlutRef) {
-    let rgba =
-        recko::flipper::gx::texture::decode_to_rgba(ram, tex.width, tex.height, tex.format, palette, tlut.format);
-    let size = [tex.width as usize, tex.height as usize];
-    let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-    let handle = ui.ctx().load_texture(
-        format!("tex_preview_{:08x}", tex.ram_addr),
-        image,
-        egui::TextureOptions::NEAREST,
-    );
-    let scale = 256.0 / tex.width.max(tex.height) as f32;
-    let display = egui::vec2(tex.width as f32 * scale, tex.height as f32 * scale);
-    ui.image(egui::load::SizedTexture::new(handle.id(), display));
-    ui.separator();
-    ui.label(format!("RAM: 0x{:08X}", tex.ram_addr));
-    ui.label(format!("Wrap S: {:?}  T: {:?}", tex.wrap_s, tex.wrap_t));
-    ui.label(format!("Mag: {:?}  Min: {:?}", tex.mag_filter, tex.min_filter));
+type PreviewKey = (usize, u32, u32, u16);
+
+#[derive(Default)]
+pub struct TexturePreviewCache {
+    entries: HashMap<usize, (PreviewKey, ImageHandle)>,
 }
 
-pub fn show_gx<const SYSTEM: SystemId>(
-    ctx: &Context,
-    open: &mut bool,
+impl TexturePreviewCache {
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &mut self,
+        ctx: &RenderContext,
+        slot: usize,
+        key: PreviewKey,
+        tex: &TextureDescriptor,
+        ram: &[u8],
+        palette: &[u16],
+        tlut: TlutRef,
+    ) -> ImageHandle {
+        if let Some((cached_key, handle)) = self.entries.get(&slot)
+            && *cached_key == key
+        {
+            return *handle;
+        }
+
+        let rgba =
+            recko::flipper::gx::texture::decode_to_rgba(ram, tex.width, tex.height, tex.format, palette, tlut.format);
+
+        let handle = if let Some((_, old)) = self.entries.remove(&slot) {
+            ctx.set_image_rgba8(old, tex.width, tex.height, rgba, false);
+            old
+        } else {
+            let handle = ctx.alloc_image_handle();
+            ctx.set_image_rgba8(handle, tex.width, tex.height, rgba, false);
+            handle
+        };
+        self.entries.insert(slot, (key, handle));
+        handle
+    }
+}
+
+fn texture_preview(
+    ctx: &RenderContext,
+    cache: &mut TexturePreviewCache,
+    slot: usize,
+    tex: &TextureDescriptor,
+    ram: &[u8],
+    palette: &[u16],
+    tlut: TlutRef,
+) -> View {
+    let key = (tex.ram_addr, tex.width, tex.height, tlut.tmem_offset);
+    let handle = cache.image(ctx, slot, key, tex, ram, palette, tlut);
+
+    let scale = 256.0 / tex.width.max(tex.height) as f32;
+
+    Column(Modifier::new().gap(Dp(2.0))).child((
+        Image(
+            Modifier::new()
+                .width(Dp(tex.width as f32 * scale))
+                .height(Dp(tex.height as f32 * scale)),
+            handle,
+        ),
+        separator(),
+        mono(format!("RAM: 0x{:08X}", tex.ram_addr)),
+        mono(format!("Wrap S: {:?}  T: {:?}", tex.wrap_s, tex.wrap_t)),
+        mono(format!("Mag: {:?}  Min: {:?}", tex.mag_filter, tex.min_filter)),
+    ))
+}
+
+fn matrix_grid(m: [[f32; 4]; 4]) -> View {
+    Column(Modifier::new().gap(Dp(1.0))).child(
+        (0..4)
+            .map(|row| {
+                Row(Modifier::new().gap(Dp(6.0))).child(
+                    (0..4)
+                        .map(|col| fixed(80.0, mono(format!("{:+9.4}", m[col][row]))))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+pub fn gx_window<const SYSTEM: SystemId>(
     gx: &GraphicsProcessor,
     mmio: &Mmio<SYSTEM>,
-    invalidate_caches: &mut bool,
-    dump_textures: &mut bool,
-    freecam: &mut Freecam,
-) {
-    egui::Window::new("GX").open(open).show(ctx, |ui| {
-        ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Invalidate Caches").clicked() {
-                    *invalidate_caches = true;
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button("Dump Textures").clicked() {
-                    *dump_textures = true;
-                }
-                #[cfg(target_arch = "wasm32")]
-                let _ = dump_textures;
-                ui.label(format!("{} cached", gx.texture_hashes.len()));
-            });
-            ui.separator();
+    freecam: &Freecam,
+    ctx: &RenderContext,
+    cache: &mut TexturePreviewCache,
+    actions: &ActionQueue,
+) -> View {
+    let invalidate_actions = actions.clone();
+    let reset_actions = actions.clone();
+    let enabled_actions = actions.clone();
+    let speed_actions = actions.clone();
 
-            // Freecam
-            ui.collapsing("Freecam", |ui| {
-                ui.checkbox(&mut freecam.enabled, "Unlock camera");
+    let freecam_enabled = freecam.enabled;
+    let freecam_speed = freecam.speed;
 
-                ui.horizontal(|ui| {
-                    ui.label("Speed");
-                    ui.add(egui::Slider::new(&mut freecam.speed, 0.01..=1_000_000.0).logarithmic(true));
-                });
+    let freecam_section = Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+        super::labeled_checkbox("Unlock camera", freecam_enabled, move || {
+            push_action(&enabled_actions, WindowAction::SetFreecamEnabled(!freecam_enabled));
+        }),
+        Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+            Text("Speed".to_owned()).size(Sp(12.0)),
+            repose_ui::DragValue(
+                freecam_speed,
+                (0.01, 1_000_000.0),
+                (freecam_speed * 0.02).max(0.01),
+                move |v| {
+                    push_action(&speed_actions, WindowAction::SetFreecamSpeed(v));
+                },
+            ),
+        )),
+        super::button("Reset view", true, move || {
+            push_action(&reset_actions, WindowAction::ResetFreecam);
+        }),
+        caption("Hold RMB to look, WASD + QE to fly, Shift boosts, scroll tunes speed"),
+    ));
 
-                if ui.button("Reset view").clicked() {
-                    freecam.reset();
-                }
+    let vp = &gx.cur_viewport;
+    let sc = &gx.cur_scissor;
+    let bm = gx.cur_blend_mode;
+    let zm = gx.cur_zmode;
+    let ac = gx.cur_alpha_compare;
 
-                ui.label("Hold RMB to look, WASD + QE to fly, Shift boosts, scroll tunes speed");
-            });
+    let mut tev_stages = Vec::new();
+    for stage in 0..gx.cur_num_tev_stages as usize {
+        let color = gx.cur_tev_color_env[stage];
+        let alpha = gx.cur_tev_alpha_env[stage];
+        let rows = [
+            ("Color A", format!("{}", color.a())),
+            ("Color B", format!("{}", color.b())),
+            ("Color C", format!("{}", color.c())),
+            ("Color D", format!("{}", color.d())),
+            ("Color Dest", format!("{}", color.dest())),
+            ("Alpha A", format!("{}", alpha.a())),
+            ("Alpha B", format!("{}", alpha.b())),
+            ("Alpha C", format!("{}", alpha.c())),
+            ("Alpha D", format!("{}", alpha.d())),
+            ("Alpha Dest", format!("{}", alpha.dest())),
+        ];
+        tev_stages.push(collapsible(
+            &format!("gx:tev:{stage}"),
+            format!("Stage {stage}"),
+            || {
+                Column(Modifier::new().gap(Dp(1.0))).child(
+                    rows.into_iter()
+                        .map(|(name, value)| {
+                            Row(Modifier::new().gap(Dp(8.0)))
+                                .child((fixed(90.0, Text(name.to_owned()).size(Sp(12.0))), mono(value)))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+        ));
+    }
 
-            // Projection matrix
-            ui.collapsing("Projection", |ui| {
-                Grid::new("proj").num_columns(4).show(ui, |ui| {
-                    for row in 0..4 {
-                        for col in 0..4 {
-                            ui.monospace(format!("{:+9.4}", gx.projection.0[col][row]));
-                        }
-                        ui.end_row();
-                    }
-                });
-            });
+    let mut textures = Vec::new();
+    for (slot, tex) in gx.cur_textures.iter().enumerate() {
+        if let Some(tex) = tex {
+            let heading = format!(
+                "Slot {slot}: {:?} {}x{} @ 0x{:08X}",
+                tex.format, tex.width, tex.height, tex.ram_addr
+            );
+            let tlut = gx.cur_tluts[slot];
+            let base = (tlut.tmem_offset as usize) * 256;
+            let palette = gx.tmem.get(base..).unwrap_or(&[]);
+            let tex = *tex;
+            textures.push(collapsible(&format!("gx:tex:{slot}"), heading, || {
+                texture_preview(ctx, cache, slot, &tex, &mmio.ram, palette, tlut)
+            }));
+        }
+    }
 
-            // Viewport / Scissor
-            ui.collapsing("Viewport / Scissor", |ui| {
-                Grid::new("vp_sc").num_columns(2).striped(true).show(ui, |ui| {
-                    let vp = &gx.cur_viewport;
-                    ui.label("Viewport");
-                    ui.monospace(format!(
-                        "({:.0}, {:.0}) {}x{} depth [{:.2}, {:.2}]",
-                        vp.x, vp.y, vp.w, vp.h, vp.min_depth, vp.max_depth
-                    ));
-                    ui.end_row();
+    let mut top_buttons = vec![super::button("Invalidate Caches", true, move || {
+        push_action(&invalidate_actions, WindowAction::InvalidateGxCaches)
+    })];
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dump_actions = actions.clone();
+        top_buttons.push(super::button("Dump Textures", true, move || {
+            push_action(&dump_actions, WindowAction::DumpGxTextures)
+        }));
+    }
+    top_buttons.push(caption(format!("{} cached", gx.texture_hashes.len())));
 
-                    let sc = &gx.cur_scissor;
-                    ui.label("Scissor");
-                    ui.monospace(format!("({}, {}) {}x{}", sc.x, sc.y, sc.w, sc.h));
-                    ui.end_row();
-
-                    ui.label("Scissor Offset");
-                    ui.monospace(format!("({}, {})", gx.cur_scissor_offset_x, gx.cur_scissor_offset_y));
-                    ui.end_row();
-                });
-            });
-
-            // Blend / Depth
-            ui.collapsing("Output (PE)", |ui| {
-                Grid::new("pe_state").num_columns(2).striped(true).show(ui, |ui| {
-                    let bm = gx.cur_blend_mode;
-                    ui.label("Blend");
-                    if bm.blend_enable() {
-                        ui.monospace(format!(
-                            "{:?} -> {:?}{}",
-                            bm.src_factor(),
-                            bm.dst_factor(),
-                            if bm.subtract() { " (sub)" } else { "" },
-                        ));
-                    } else {
-                        ui.label("disabled");
-                    }
-                    ui.end_row();
-
-                    let zm = gx.cur_zmode;
-                    ui.label("Depth");
-                    if zm.enable() {
-                        ui.monospace(format!("{:?} write={}", zm.func(), zm.update_enable()));
-                    } else {
-                        ui.label("disabled");
-                    }
-                    ui.end_row();
-
-                    let ac = gx.cur_alpha_compare;
-                    ui.label("Alpha Compare");
-                    ui.monospace(format!("{:?} / {:?}", ac.comp0(), ac.comp1()));
-                    ui.end_row();
-                });
-            });
-
-            // TEV configuration
-            ui.collapsing(format!("TEV ({} stages)", gx.cur_num_tev_stages), |ui| {
-                for stage in 0..gx.cur_num_tev_stages as usize {
-                    let color = gx.cur_tev_color_env[stage];
-                    let alpha = gx.cur_tev_alpha_env[stage];
-
-                    ui.collapsing(format!("Stage {stage}"), |ui| {
-                        Grid::new(format!("tev_{stage}"))
-                            .num_columns(2)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.label("Color A");
-                                ui.monospace(format!("{}", color.a()));
-                                ui.end_row();
-                                ui.label("Color B");
-                                ui.monospace(format!("{}", color.b()));
-                                ui.end_row();
-                                ui.label("Color C");
-                                ui.monospace(format!("{}", color.c()));
-                                ui.end_row();
-                                ui.label("Color D");
-                                ui.monospace(format!("{}", color.d()));
-                                ui.end_row();
-                                ui.label("Color Dest");
-                                ui.monospace(format!("{}", color.dest()));
-                                ui.end_row();
-
-                                ui.label("Alpha A");
-                                ui.monospace(format!("{}", alpha.a()));
-                                ui.end_row();
-                                ui.label("Alpha B");
-                                ui.monospace(format!("{}", alpha.b()));
-                                ui.end_row();
-                                ui.label("Alpha C");
-                                ui.monospace(format!("{}", alpha.c()));
-                                ui.end_row();
-                                ui.label("Alpha D");
-                                ui.monospace(format!("{}", alpha.d()));
-                                ui.end_row();
-                                ui.label("Alpha Dest");
-                                ui.monospace(format!("{}", alpha.dest()));
-                                ui.end_row();
-                            });
-                    });
-                }
-            });
-
-            // Bound textures
-            ui.collapsing("Textures", |ui| {
-                for (slot, tex) in gx.cur_textures.iter().enumerate() {
-                    if let Some(tex) = tex {
-                        let heading = format!(
-                            "Slot {slot}: {:?} {}x{} @ 0x{:08X}",
-                            tex.format, tex.width, tex.height, tex.ram_addr
-                        );
-                        let tlut = gx.cur_tluts[slot];
-                        let base = (tlut.tmem_offset as usize) * 256;
-                        let palette = gx.tmem.get(base..).unwrap_or(&[]);
-                        ui.collapsing(heading, |ui| {
-                            texture_preview(ui, tex, &mmio.ram, palette, tlut);
-                        });
-                    }
-                }
-            });
-        });
-    });
+    vscroll_fill(
+        "gx:body",
+        Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+            Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child(top_buttons),
+            separator(),
+            collapsible("gx:freecam", "Freecam", || freecam_section),
+            collapsible("gx:projection", "Projection", || matrix_grid(gx.projection.0)),
+            collapsible("gx:viewport", "Viewport / Scissor", || {
+                Column(Modifier::new().gap(Dp(2.0))).child((
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Viewport".to_owned()).size(Sp(12.0))),
+                        mono(format!(
+                            "({:.0}, {:.0}) {}x{} depth [{:.2}, {:.2}]",
+                            vp.x, vp.y, vp.w, vp.h, vp.min_depth, vp.max_depth
+                        )),
+                    )),
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Scissor".to_owned()).size(Sp(12.0))),
+                        mono(format!("({}, {}) {}x{}", sc.x, sc.y, sc.w, sc.h)),
+                    )),
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Scissor Offset".to_owned()).size(Sp(12.0))),
+                        mono(format!("({}, {})", gx.cur_scissor_offset_x, gx.cur_scissor_offset_y)),
+                    )),
+                ))
+            }),
+            collapsible("gx:pe", "Output (PE)", || {
+                Column(Modifier::new().gap(Dp(2.0))).child((
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Blend".to_owned()).size(Sp(12.0))),
+                        if bm.blend_enable() {
+                            mono(format!(
+                                "{:?} -> {:?}{}",
+                                bm.src_factor(),
+                                bm.dst_factor(),
+                                if bm.subtract() { " (sub)" } else { "" },
+                            ))
+                        } else {
+                            caption("disabled")
+                        },
+                    )),
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Depth".to_owned()).size(Sp(12.0))),
+                        if zm.enable() {
+                            mono(format!("{:?} write={}", zm.func(), zm.update_enable()))
+                        } else {
+                            caption("disabled")
+                        },
+                    )),
+                    Row(Modifier::new().gap(Dp(8.0))).child((
+                        fixed(90.0, Text("Alpha Compare".to_owned()).size(Sp(12.0))),
+                        mono(format!("{:?} / {:?}", ac.comp0(), ac.comp1())),
+                    )),
+                ))
+            }),
+            collapsible("gx:tev", format!("TEV ({} stages)", gx.cur_num_tev_stages), || {
+                Column(Modifier::new().gap(Dp(2.0))).child(tev_stages)
+            }),
+            collapsible("gx:textures", "Textures", || {
+                Column(Modifier::new().gap(Dp(4.0))).child(textures)
+            }),
+        )),
+    )
 }

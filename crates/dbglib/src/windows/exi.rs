@@ -1,7 +1,8 @@
-use egui::{Context, Grid};
 use recko::flipper::exi::ExternalInterface;
+use repose_core::{AlignItems, Dp, FontWeight, Modifier, Sp, View};
+use repose_ui::{Box as ReposeBox, Column, Row, Text, TextStyle, ViewExt};
 
-use super::flag;
+use super::{empty, fixed, flag, separator, vscroll_fill};
 
 fn chip_select_str(cs: u8) -> &'static str {
     match cs {
@@ -127,116 +128,74 @@ fn channel_info(exi: &ExternalInterface, ch: usize) -> ChannelInfo {
     }
 }
 
-fn show_channel(ui: &mut egui::Ui, ch: &ChannelInfo) {
-    ui.push_id(ch.name, |ui| {
-        ui.strong(ch.name);
-        ui.separator();
-
-        Grid::new(format!("{}_csr", ch.name))
-            .num_columns(4)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("CSR");
-                ui.monospace(format!("{:#010X}", ch.csr_raw));
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-
-                ui.label("Device");
-                flag(ui, ch.device_connected);
-                ui.label("Clock");
-                ui.monospace(format!("{} ({})", ch.clock, clock_mhz(ch.clock)));
-                ui.end_row();
-
-                ui.label("CS");
-                ui.monospace(chip_select_str(ch.chip_select));
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-
-                // Interrupt status row
-                ui.label("EXIINT");
-                ui.horizontal(|ui| {
-                    flag(ui, ch.exi_int);
-                    ui.label("Mask");
-                    flag(ui, ch.exi_int_mask);
-                });
-                ui.label("TCINT");
-                ui.horizontal(|ui| {
-                    flag(ui, ch.tc_int);
-                    ui.label("Mask");
-                    flag(ui, ch.tc_int_mask);
-                });
-                ui.end_row();
-
-                ui.label("EXTINT");
-                ui.horizontal(|ui| {
-                    flag(ui, ch.ext_int);
-                    ui.label("Mask");
-                    flag(ui, ch.ext_int_mask);
-                });
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-            });
-
-        ui.add_space(4.0);
-
-        Grid::new(format!("{}_cr", ch.name))
-            .num_columns(4)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("CR");
-                ui.label("");
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-
-                ui.label("TSTART");
-                flag(ui, ch.transfer_start);
-                ui.label("DMA");
-                flag(ui, ch.dma_mode);
-                ui.end_row();
-
-                ui.label("RW");
-                ui.monospace(ch.transfer_type);
-                ui.label("TLEN");
-                ui.monospace(format!("{} B", ch.transfer_length + 1));
-                ui.end_row();
-            });
-
-        ui.add_space(4.0);
-
-        Grid::new(format!("{}_dma", ch.name))
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("DMA");
-                ui.label("");
-                ui.end_row();
-
-                ui.label("Addr");
-                ui.monospace(format!("{:#010X}", ch.dma_addr));
-                ui.end_row();
-
-                ui.label("Length");
-                ui.monospace(format!("{} B", ch.dma_length));
-                ui.end_row();
-
-                ui.label("Data");
-                ui.monospace(format!("{:#010X}", ch.data_raw));
-                ui.end_row();
-            });
-    });
+fn label(text: &str) -> View {
+    Text(text.to_owned()).size(Sp(11.0))
 }
 
-pub fn show_exi(ctx: &Context, open: &mut bool, exi: &ExternalInterface) {
-    egui::Window::new("EXI").open(open).show(ctx, |ui| {
-        ui.columns(3, |cols| {
-            for (i, col) in cols.iter_mut().enumerate() {
-                let ch = channel_info(exi, i);
-                show_channel(col, &ch);
-            }
-        });
-    });
+fn value(text: impl Into<String>) -> View {
+    super::mono(text).size(Sp(11.0))
+}
+
+fn field_row(label_text: &str, value_view: View, label2: &str, value2: View) -> View {
+    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        fixed(52.0, label(label_text)),
+        fixed(72.0, value_view),
+        fixed(44.0, label(label2)),
+        value2,
+    ))
+}
+
+fn int_row(name: &str, set: bool, masked: bool) -> View {
+    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        fixed(52.0, label(name)),
+        flag(set),
+        fixed(36.0, label("Mask")),
+        flag(masked),
+    ))
+}
+
+fn show_channel(ch: &ChannelInfo) -> View {
+    Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child(vec![
+        Text(ch.name.to_owned())
+            .size(Sp(14.0))
+            .font_weight(FontWeight::SEMI_BOLD),
+        separator(),
+        field_row("CSR", value(format!("{:#010X}", ch.csr_raw)), "", empty()),
+        field_row(
+            "Device",
+            flag(ch.device_connected),
+            "Clock",
+            value(format!("{} ({})", ch.clock, clock_mhz(ch.clock))),
+        ),
+        field_row("CS", value(chip_select_str(ch.chip_select)), "", empty()),
+        int_row("EXIINT", ch.exi_int, ch.exi_int_mask),
+        int_row("TCINT", ch.tc_int, ch.tc_int_mask),
+        int_row("EXTINT", ch.ext_int, ch.ext_int_mask),
+        separator(),
+        field_row("TSTART", flag(ch.transfer_start), "DMA", flag(ch.dma_mode)),
+        field_row(
+            "RW",
+            value(ch.transfer_type),
+            "TLEN",
+            value(format!("{} B", ch.transfer_length + 1)),
+        ),
+        separator(),
+        field_row("Addr", value(format!("{:#010X}", ch.dma_addr)), "", empty()),
+        field_row("Length", value(format!("{} B", ch.dma_length)), "", empty()),
+        field_row("Data", value(format!("{:#010X}", ch.data_raw)), "", empty()),
+    ])
+}
+
+pub fn exi_window(exi: &ExternalInterface) -> View {
+    vscroll_fill(
+        "exi:body",
+        Row(Modifier::new().fill_max_size().gap(Dp(8.0))).child(
+            (0..3)
+                .map(|i| {
+                    let ch = channel_info(exi, i);
+                    ReposeBox(Modifier::new().weight(1.0)).child(show_channel(&ch))
+                })
+                .collect::<Vec<_>>(),
+        ),
+    )
 }

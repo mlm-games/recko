@@ -1,224 +1,200 @@
-use egui::{Color32, Context, Grid, RichText, ScrollArea};
+use image::symbols::SymbolTable;
 use recko::SystemId;
 use recko::gekko::Gekko;
 use recko::mmio::Mmio;
-use image::symbols::SymbolTable;
+use repose_core::locals::theme;
+use repose_core::{AlignItems, Dp, Modifier, Sp, View};
+use repose_ui::{Box as ReposeBox, Column, Row, Text, TextStyle, ViewExt};
 
-use super::token_color;
+use super::{SYMBOL_GOLD, bit_indicator, fixed, mono, mono_colored, separator, token_spans, vscroll};
 use crate::Breakpoint;
 
-pub fn show_cpu<const SYSTEM: SystemId>(
-    ctx: &Context,
-    open: &mut bool,
+fn special_regs(cpu: &Gekko) -> View {
+    let entries = [
+        (
+            "PC",
+            format!("{:#010X}", cpu.pc),
+            "CTR",
+            format!("{:#010X}", cpu.spr.ctr),
+        ),
+        (
+            "LR",
+            format!("{:#010X}", cpu.spr.lr),
+            "MSR",
+            format!("{:#010X}", cpu.msr.raw()),
+        ),
+        (
+            "XER",
+            format!("{:#010X}", cpu.spr.xer.raw()),
+            "FPSCR",
+            format!("{:#010X}", cpu.fpscr.raw()),
+        ),
+    ];
+
+    Column(Modifier::new().gap(Dp(2.0))).child(
+        entries
+            .into_iter()
+            .map(|(l0, v0, l1, v1)| {
+                Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
+                    fixed(34.0, Text(l0.to_owned()).size(Sp(12.0))),
+                    fixed(86.0, mono(v0)),
+                    fixed(16.0, ReposeBox(Modifier::new())),
+                    fixed(40.0, Text(l1.to_owned()).size(Sp(12.0))),
+                    mono(v1),
+                ))
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+type CrGetter = fn(u8, &Gekko) -> bool;
+
+fn cr_fields(cpu: &Gekko) -> View {
+    let getters: [(&str, CrGetter); 4] = [
+        ("LT", |i, c| c.cr.get_field(i).lt()),
+        ("GT", |i, c| c.cr.get_field(i).gt()),
+        ("EQ", |i, c| c.cr.get_field(i).eq()),
+        ("SO", |i, c| c.cr.get_field(i).so()),
+    ];
+
+    Column(Modifier::new().gap(Dp(1.0))).child((
+        Row(Modifier::new().gap(Dp(2.0))).child((
+            fixed(30.0, ReposeBox(Modifier::new())),
+            (0..8u8)
+                .map(|i| fixed(18.0, Text(format!("CR{i}")).size(Sp(11.0))))
+                .collect::<Vec<_>>(),
+        )),
+        getters
+            .into_iter()
+            .map(|(name, getter)| {
+                Row(Modifier::new().gap(Dp(2.0)).align_items(AlignItems::CENTER)).child((
+                    fixed(30.0, Text(name.to_owned()).size(Sp(11.0))),
+                    (0..8u8)
+                        .map(|i| fixed(18.0, bit_indicator(getter(i, cpu))))
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn disasm<const SYSTEM: SystemId>(
     cpu: &Gekko,
     mmio: &Mmio<SYSTEM>,
     symbols: Option<&SymbolTable>,
     breakpoints: &[Breakpoint],
-) {
-    egui::Window::new("CPU").open(open).show(ctx, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_min_width(350.0);
-                ui.set_max_width(350.0);
+) -> View {
+    let pc = cpu.pc;
+    let start = pc.saturating_sub(16 * 4);
+    let end = pc.saturating_add(16 * 4);
 
-                Grid::new("special_regs").num_columns(5).striped(true).show(ui, |ui| {
-                    ui.label("PC");
-                    ui.monospace(format!("{:#010X}", cpu.pc));
-                    ui.allocate_space(egui::vec2(16.0, 0.0));
-                    ui.label("CTR");
-                    ui.monospace(format!("{:#010X}", cpu.spr.ctr));
-                    ui.end_row();
+    let mut rows = Vec::new();
+    let mut addr = start;
+    while addr >= start && addr <= end {
+        if let Some(sym) = symbols.and_then(|s| s.lookup_exact(addr))
+            && sym.kind == image::symbols::SymbolKind::Func
+        {
+            rows.push(
+                Row(Modifier::new()).child((
+                    fixed(16.0, ReposeBox(Modifier::new())),
+                    fixed(74.0, ReposeBox(Modifier::new())),
+                    fixed(66.0, ReposeBox(Modifier::new())),
+                    Text(format!("{}:", sym.name))
+                        .font_family("monospace")
+                        .color(SYMBOL_GOLD),
+                )),
+            );
+        }
 
-                    ui.label("LR");
-                    ui.monospace(format!("{:#010X}", cpu.spr.lr));
-                    ui.allocate_space(egui::vec2(16.0, 0.0));
-                    ui.label("MSR");
-                    ui.monospace(format!("{:#010X}", cpu.msr.raw()));
-                    ui.end_row();
+        let raw = mmio.virt_read_u32(addr);
+        let text = disasm::decode_gekko(raw)
+            .map(|insn| insn.to_string())
+            .unwrap_or_else(|| format!(".word {:#010X}", raw));
 
-                    ui.label("XER");
-                    ui.monospace(format!("{:#010X}", cpu.spr.xer.raw()));
-                    ui.allocate_space(egui::vec2(16.0, 0.0));
-                    ui.label("FPSCR");
-                    ui.monospace(format!("{:#010X}", cpu.fpscr.raw()));
-                    ui.end_row();
-                });
+        let is_pc = addr == pc;
+        let breakpoint = breakpoints.iter().find(|b| b.addr == addr);
 
-                ui.separator();
+        let indicator = if let Some(bp) = breakpoint {
+            let color = if bp.enabled {
+                super::ACCENT_RED
+            } else {
+                repose_core::Color(100, 60, 60, 255)
+            };
+            mono_colored("*", color)
+        } else if is_pc {
+            mono_colored(">", super::OK_GREEN)
+        } else {
+            mono("")
+        };
 
-                ui.scope(|ui| {
-                    Grid::new("cr_fields")
-                        .num_columns(9)
-                        .spacing([1.0, 1.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            ui.label("");
-                            for i in 0..8u8 {
-                                ui.label(format!("CR{i}"));
-                            }
-                            ui.end_row();
+        rows.push(
+            Row(Modifier::new().gap(Dp(2.0)).align_items(AlignItems::CENTER)).child((
+                fixed(16.0, indicator),
+                fixed(74.0, mono(format!("{:#010X}", addr))),
+                fixed(66.0, mono_colored(format!("{:08X}", raw), super::DIM)),
+                token_spans(&text),
+            )),
+        );
 
-                            for (name, getter) in [
-                                (
-                                    "LT",
-                                    (|i: u8, c: &Gekko| c.cr.get_field(i).lt()) as fn(u8, &Gekko) -> bool,
-                                ),
-                                (
-                                    "GT",
-                                    (|i: u8, c: &Gekko| c.cr.get_field(i).gt()) as fn(u8, &Gekko) -> bool,
-                                ),
-                                (
-                                    "EQ",
-                                    (|i: u8, c: &Gekko| c.cr.get_field(i).eq()) as fn(u8, &Gekko) -> bool,
-                                ),
-                                (
-                                    "SO",
-                                    (|i: u8, c: &Gekko| c.cr.get_field(i).so()) as fn(u8, &Gekko) -> bool,
-                                ),
-                            ] {
-                                ui.label(name);
-                                for i in 0..8u8 {
-                                    let mut val = getter(i, cpu);
-                                    ui.add_enabled(false, egui::Checkbox::without_text(&mut val));
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
+        addr = addr.wrapping_add(4);
+    }
 
-                ui.separator();
+    vscroll(
+        "cpu:disasm",
+        Column(Modifier::new().fill_max_width().gap(Dp(1.0))).child(rows),
+    )
+}
 
-                let pc = cpu.pc;
-                let start = pc.saturating_sub(16 * 4);
-                let end = pc.saturating_add(16 * 4);
+fn register_list(title: &str, rows: Vec<(String, String)>) -> View {
+    let th = theme();
+    Column(Modifier::new().fill_max_height().width(Dp(150.0)).gap(Dp(3.0))).child((
+        Text(title.to_owned()).size(Sp(13.0)).color(th.on_surface),
+        vscroll(
+            &format!("cpu:regs:{title}"),
+            Column(Modifier::new().gap(Dp(1.0))).child(
+                rows.into_iter()
+                    .map(|(name, value)| {
+                        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER))
+                            .child((fixed(26.0, Text(name).size(Sp(12.0))), mono(value)))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+    ))
+}
 
-                ScrollArea::vertical()
-                    .id_salt("disasm_scroll")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                    .show(ui, |ui| {
-                        Grid::new("disasm_grid")
-                            .num_columns(4)
-                            .min_col_width(0.0)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                let mut addr = start;
-                                // The wrapped increment must not loop past the
-                                // end when the range sits at the top of the
-                                // address space.
-                                while addr >= start && addr <= end {
-                                    // Show function label if this address is a function entry
-                                    if let Some(sym) = symbols.and_then(|s| s.lookup_exact(addr))
-                                        && sym.kind == image::symbols::SymbolKind::Func
-                                    {
-                                        ui.label("");
-                                        ui.label("");
-                                        ui.label("");
-                                        ui.label(
-                                            RichText::new(format!("{}:", sym.name))
-                                                .monospace()
-                                                .color(Color32::from_rgb(220, 180, 80)),
-                                        );
-                                        ui.end_row();
-                                    }
+pub fn cpu_window<const SYSTEM: SystemId>(
+    cpu: &Gekko,
+    mmio: &Mmio<SYSTEM>,
+    symbols: Option<&SymbolTable>,
+    breakpoints: &[Breakpoint],
+) -> View {
+    let gprs = cpu
+        .gprs
+        .iter()
+        .enumerate()
+        .map(|(i, &val)| (format!("r{i:<2}"), format!("{:#010X}", val)))
+        .collect();
+    let fprs = cpu
+        .fpr_array()
+        .into_iter()
+        .enumerate()
+        .map(|(i, val)| (format!("f{i:<2}"), format!("{:+.6e}", val)))
+        .collect();
 
-                                    let raw = mmio.virt_read_u32(addr);
-                                    let text = disasm::decode_gekko(raw)
-                                        .map(|insn| insn.to_string())
-                                        .unwrap_or_else(|| format!(".word {:#010X}", raw));
-
-                                    let is_pc = addr == pc;
-                                    let bp = breakpoints.iter().find(|b| b.addr == addr);
-
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        if let Some(bp) = bp {
-                                            let color = if bp.enabled {
-                                                Color32::from_rgb(220, 80, 80)
-                                            } else {
-                                                Color32::from_rgb(100, 60, 60)
-                                            };
-                                            let font_id = egui::FontId::new(
-                                                ui.style().text_styles[&egui::TextStyle::Body].size,
-                                                egui::FontFamily::Name("phosphor-fill".into()),
-                                            );
-                                            ui.label(
-                                                RichText::new(egui_phosphor::variants::fill::CIRCLE).color(color).font(font_id),
-                                            );
-                                        }
-                                        if is_pc {
-                                            ui.label(
-                                                RichText::new(egui_phosphor::variants::regular::PLAY)
-                                                    .color(Color32::from_rgb(120, 220, 120)),
-                                            );
-                                        }
-                                        if bp.is_none() && !is_pc {
-                                            ui.label("");
-                                        }
-                                    });
-
-                                    ui.monospace(format!("{:#010X}", addr));
-
-                                    ui.label(
-                                        RichText::new(format!("{:08X}", raw))
-                                            .monospace()
-                                            .color(Color32::from_rgb(100, 100, 100)),
-                                    );
-
-                                    let tokens = disasm::tokenizer::tokenize(&text);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        for token in &tokens {
-                                            let mut rt = RichText::new(token.to_string()).monospace();
-                                            if let Some(color) = token_color(token) {
-                                                rt = rt.color(color);
-                                            }
-                                            ui.label(rt);
-                                        }
-                                    });
-
-                                    ui.end_row();
-
-                                    addr = addr.wrapping_add(4);
-                                }
-                            });
-                    });
-            });
-
-            ui.separator();
-
-            ui.vertical(|ui| {
-                ui.label("GPRs");
-                ScrollArea::vertical()
-                    .id_salt("gprs_scroll")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                    .show(ui, |ui| {
-                        Grid::new("gprs").num_columns(2).striped(true).show(ui, |ui| {
-                            for (i, &val) in cpu.gprs.iter().enumerate() {
-                                ui.label(format!("r{i:<2}"));
-                                ui.monospace(format!("{:#010X}", val));
-                                ui.end_row();
-                            }
-                        });
-                    });
-            });
-
-            ui.separator();
-
-            ui.vertical(|ui| {
-                ui.label("FPRs");
-                ScrollArea::vertical()
-                    .id_salt("fprs_scroll")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                    .show(ui, |ui| {
-                        Grid::new("fprs").num_columns(2).striped(true).show(ui, |ui| {
-                            for (i, val) in cpu.fpr_array().into_iter().enumerate() {
-                                ui.label(format!("f{i:<2}"));
-                                ui.monospace(format!("{:+.6e}", val));
-                                ui.end_row();
-                            }
-                        });
-                    });
-            });
-        });
-    });
+    Row(Modifier::new().fill_max_size().gap(Dp(6.0))).child((
+        ReposeBox(Modifier::new().weight(1.0).fill_max_height()).child(
+            Column(Modifier::new().fill_max_size().gap(Dp(4.0))).child((
+                special_regs(cpu),
+                separator(),
+                cr_fields(cpu),
+                separator(),
+                disasm(cpu, mmio, symbols, breakpoints),
+            )),
+        ),
+        super::vseparator(),
+        register_list("GPRs", gprs),
+        super::vseparator(),
+        register_list("FPRs", fprs),
+    ))
 }

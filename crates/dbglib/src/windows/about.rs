@@ -1,35 +1,41 @@
-use egui::{Context, RichText};
+use repose_core::locals::theme;
+use repose_core::{AlignItems, Dp, JustifyContent, Modifier, Sp, View};
+use repose_ui::{Column, Text, TextStyle, ViewExt};
+
+use super::vscroll_fill;
 
 const REPO_URL: &str = "https://github.com/ioncodes/recko";
 
-pub fn show_about(ctx: &Context, open: &mut bool) {
-    egui::Window::new("About")
-        .open(open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(280.0)
-        .show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Recko").size(20.0).strong());
-                ui.label("GameCube / Wii emulator");
-                ui.add_space(6.0);
-                ui.hyperlink_to(REPO_URL, REPO_URL);
-                ui.add_space(8.0);
-            });
+fn line(text: &str) -> View {
+    Text(text.to_owned()).size(Sp(13.0))
+}
 
-            ui.separator();
-            ui.add_space(4.0);
+pub fn about_window() -> View {
+    let th = theme();
 
-            ui.label(RichText::new("Author").strong());
-            ui.label("Layle");
-
-            ui.add_space(8.0);
-
-            ui.label(RichText::new("Acknowledgements").strong());
-            ui.label("zayd");
-            ui.label("vxpm");
-            ui.label("hazelwiss");
-            ui.label("Dolphin team");
-        });
+    vscroll_fill(
+        "about:body",
+        Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child(vec![
+            Column(
+                Modifier::new()
+                    .fill_max_width()
+                    .gap(Dp(4.0))
+                    .align_items(AlignItems::CENTER)
+                    .justify_content(JustifyContent::CENTER),
+            )
+            .child((
+                Text("Recko".to_owned()).size(Sp(20.0)).color(th.on_surface),
+                line("GameCube / Wii emulator"),
+                Text(REPO_URL.to_owned()).size(Sp(12.0)).color(th.primary).url(REPO_URL),
+            )),
+            super::separator(),
+            Text("Author".to_owned()).size(Sp(13.0)).color(th.on_surface),
+            line("Layle"),
+            Text("Acknowledgements".to_owned()).size(Sp(13.0)).color(th.on_surface),
+            line("zayd"),
+            line("vxpm"),
+            line("hazelwiss"),
+            line("Dolphin team"),
+        ]),
+    )
 }

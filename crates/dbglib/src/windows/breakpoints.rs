@@ -1,63 +1,59 @@
-use egui::{Context, Grid, ScrollArea};
-use egui_phosphor::variants::regular as icons;
+use std::cell::RefCell;
+use std::rc::Rc;
 
+use repose_core::{AlignItems, Dp, Modifier, View};
+use repose_ui::{Column, Row, TextFieldState, ViewExt};
+
+use super::{ActionQueue, WindowAction, caption, checkbox, fixed, mono, push_action, separator, text_input, vscroll};
 use crate::Debugger;
 
-pub fn show_breakpoints(ctx: &Context, open: &mut bool, debugger: &mut Debugger, addr_input: &mut String) {
-    egui::Window::new("Breakpoints").open(open).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            egui::TextEdit::singleline(addr_input)
-                .hint_text("address")
-                .desired_width(100.0)
-                .font(egui::TextStyle::Monospace)
-                .show(ui);
+pub fn breakpoints_window(
+    debugger: &Debugger,
+    addr_input: &Rc<RefCell<TextFieldState>>,
+    actions: &ActionQueue,
+) -> View {
+    let add_actions = actions.clone();
+    let add_input = addr_input.clone();
 
-            if ui.button(format!("{} Add", icons::PLUS)).clicked() {
-                let s = addr_input.trim().trim_start_matches("0x");
-                if let Ok(addr) = u32::from_str_radix(s, 16) {
-                    debugger.add_breakpoint(addr);
-                    addr_input.clear();
-                }
-            }
-        });
-
-        ui.separator();
-
-        if debugger.breakpoints().is_empty() {
-            ui.label("No breakpoints.");
-            return;
-        }
-
-        let mut toggle_index: Option<usize> = None;
-        let mut remove_index: Option<usize> = None;
-
-        ScrollArea::vertical().show(ui, |ui| {
-            Grid::new("breakpoint_list")
-                .num_columns(3)
-                .striped(true)
-                .show(ui, |ui| {
-                    for (i, bp) in debugger.breakpoints().iter().enumerate() {
-                        let mut enabled = bp.enabled;
-                        if ui.checkbox(&mut enabled, "").changed() {
-                            toggle_index = Some(i);
-                        }
-
-                        ui.monospace(format!("{:#010X}", bp.addr));
-
-                        if ui.button(icons::TRASH).clicked() {
-                            remove_index = Some(i);
-                        }
-
-                        ui.end_row();
-                    }
-                });
-        });
-
-        if let Some(i) = toggle_index {
-            debugger.toggle_breakpoint(i);
-        }
-        if let Some(i) = remove_index {
-            debugger.remove_breakpoint(i);
+    let add = super::button("Add", true, move || {
+        let text = add_input.borrow().text.clone();
+        let s = text.trim().trim_start_matches("0x");
+        if let Ok(addr) = u32::from_str_radix(s, 16) {
+            push_action(&add_actions, WindowAction::AddBreakpoint(addr));
         }
     });
+
+    let list = if debugger.breakpoints().is_empty() {
+        caption("No breakpoints.")
+    } else {
+        vscroll(
+            "breakpoints:list",
+            Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child(
+                debugger
+                    .breakpoints()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, bp)| {
+                        let toggle_actions = actions.clone();
+                        let remove_actions = actions.clone();
+                        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
+                            checkbox(bp.enabled, move || {
+                                push_action(&toggle_actions, WindowAction::ToggleBreakpoint(i))
+                            }),
+                            fixed(90.0, mono(format!("{:#010X}", bp.addr))),
+                            super::button("Remove", true, move || {
+                                push_action(&remove_actions, WindowAction::RemoveBreakpoint(i))
+                            }),
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    };
+
+    Column(Modifier::new().fill_max_size().gap(Dp(4.0))).child((
+        Row(Modifier::new().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((text_input(addr_input, 100.0), add)),
+        separator(),
+        list,
+    ))
 }

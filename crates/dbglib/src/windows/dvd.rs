@@ -1,125 +1,95 @@
-use egui::{Context, Grid};
 use recko::dvd::DvdInterface;
+use repose_core::{AlignItems, Dp, Modifier, Sp, View};
+use repose_ui::{Column, Row, Text, TextStyle, ViewExt};
 
-use super::flag;
+use super::{fixed, flag, kv, mono, section, separator, vscroll_fill};
 
-pub fn show_dvd(ctx: &Context, open: &mut bool, di: &DvdInterface) {
-    egui::Window::new("DVD").open(open).show(ctx, |ui| {
-        // Disc info
-        if let Some(dvd) = &di.dvd {
-            let game_name = String::from_utf8_lossy(&dvd.header().game_name);
-            let game_name = game_name.trim_end_matches('\0');
-            let game_code = String::from_utf8_lossy(&dvd.header().game_code);
-            let maker_code = String::from_utf8_lossy(&dvd.header().maker_code);
+fn row4(l0: &str, v0: View, l1: &str, v1: View) -> View {
+    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        fixed(90.0, Text(l0.to_owned()).size(Sp(12.0))),
+        fixed(70.0, v0),
+        fixed(50.0, Text(l1.to_owned()).size(Sp(12.0))),
+        v1,
+    ))
+}
 
-            ui.strong("Disc");
-            Grid::new("dvd_disc_info").num_columns(2).striped(true).show(ui, |ui| {
-                ui.label("Game");
-                ui.monospace(game_name);
-                ui.end_row();
+pub fn dvd_window(di: &DvdInterface) -> View {
+    let disc = if let Some(dvd) = &di.dvd {
+        let game_name = String::from_utf8_lossy(&dvd.header().game_name);
+        let game_name = game_name.trim_end_matches('\0');
+        let game_code = String::from_utf8_lossy(&dvd.header().game_code);
+        let maker_code = String::from_utf8_lossy(&dvd.header().maker_code);
 
-                ui.label("ID");
-                ui.monospace(format!("{}{} v{}", game_code, maker_code, dvd.header().version));
-                ui.end_row();
-            });
-        } else {
-            ui.label("No disc inserted");
-        }
+        Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child((
+            section("Disc"),
+            kv("Game", game_name),
+            kv("ID", format!("{}{} v{}", game_code, maker_code, dvd.header().version)),
+        ))
+    } else {
+        Column(Modifier::new()).child(Text("No disc inserted".to_owned()).size(Sp(12.0)))
+    };
 
-        ui.separator();
-
-        // Status register
-        ui.strong("Status (DISR)");
-        Grid::new("dvd_status").num_columns(4).striped(true).show(ui, |ui| {
-            ui.label("TCINT");
-            flag(ui, di.status.transfer_complete());
-            ui.label("Mask");
-            flag(ui, di.status.transfer_complete_mask());
-            ui.end_row();
-
-            ui.label("DEINT");
-            flag(ui, di.status.device_error());
-            ui.label("Mask");
-            flag(ui, di.status.device_error_mask());
-            ui.end_row();
-
-            ui.label("BRKINT");
-            flag(ui, di.status.break_complete());
-            ui.label("Mask");
-            flag(ui, di.status.break_complete_mask());
-            ui.end_row();
-
-            ui.label("BRK");
-            flag(ui, di.status.brk());
-            ui.label("");
-            ui.label("");
-            ui.end_row();
-        });
-
-        ui.add_space(4.0);
-
-        // Cover register
-        ui.strong("Cover (DICVR)");
-        Grid::new("dvd_cover").num_columns(4).striped(true).show(ui, |ui| {
-            ui.label("Cover");
-            flag(ui, di.cover.cover_status());
-            ui.label("CVRINT");
-            flag(ui, di.cover.cover_interrupt());
-            ui.end_row();
-
-            ui.label("Mask");
-            flag(ui, di.cover.cover_interrupt_mask());
-            ui.label("");
-            ui.label("");
-            ui.end_row();
-        });
-
-        ui.add_space(4.0);
-
-        // Control register
-        ui.strong("Control (DICR)");
-        Grid::new("dvd_control").num_columns(4).striped(true).show(ui, |ui| {
-            ui.label("TSTART");
-            flag(ui, di.control.tstart());
-            ui.label("DMA");
-            ui.monospace(format!("{:?}", di.control.dma()));
-            ui.end_row();
-
-            ui.label("RW");
-            ui.monospace(format!("{:?}", di.control.access_mode()));
-            ui.label("");
-            ui.label("");
-            ui.end_row();
-        });
-
-        ui.add_space(4.0);
-
-        // Command buffers & DMA
-        ui.strong("Command / DMA");
-        Grid::new("dvd_cmd_dma").num_columns(2).striped(true).show(ui, |ui| {
-            ui.label("CMDBUF0");
-            ui.monospace(format!("{:#010X}", di.cmdbuf0));
-            ui.end_row();
-
-            ui.label("CMDBUF1");
-            ui.monospace(format!("{:#010X}", di.cmdbuf1));
-            ui.end_row();
-
-            ui.label("CMDBUF2");
-            ui.monospace(format!("{:#010X}", di.cmdbuf2));
-            ui.end_row();
-
-            ui.label("IMMBUF");
-            ui.monospace(format!("{:#010X}", di.immbuf));
-            ui.end_row();
-
-            ui.label("DMA Address");
-            ui.monospace(format!("{:#010X}", di.dma_address.address()));
-            ui.end_row();
-
-            ui.label("DMA Length");
-            ui.monospace(format!("{:#010X}", di.dma_length.length()));
-            ui.end_row();
-        });
-    });
+    vscroll_fill(
+        "dvd:body",
+        Column(Modifier::new().fill_max_width().gap(Dp(6.0))).child(vec![
+            disc,
+            separator(),
+            section("Status (DISR)"),
+            row4(
+                "TCINT",
+                flag(di.status.transfer_complete()),
+                "Mask",
+                flag(di.status.transfer_complete_mask()),
+            ),
+            row4(
+                "DEINT",
+                flag(di.status.device_error()),
+                "Mask",
+                flag(di.status.device_error_mask()),
+            ),
+            row4(
+                "BRKINT",
+                flag(di.status.break_complete()),
+                "Mask",
+                flag(di.status.break_complete_mask()),
+            ),
+            row4("BRK", flag(di.status.brk()), "", super::ReposeBox(Modifier::new())),
+            separator(),
+            section("Cover (DICVR)"),
+            row4(
+                "Cover",
+                flag(di.cover.cover_status()),
+                "CVRINT",
+                flag(di.cover.cover_interrupt()),
+            ),
+            row4(
+                "Mask",
+                flag(di.cover.cover_interrupt_mask()),
+                "",
+                super::ReposeBox(Modifier::new()),
+            ),
+            separator(),
+            section("Control (DICR)"),
+            row4(
+                "TSTART",
+                flag(di.control.tstart()),
+                "DMA",
+                mono(format!("{:?}", di.control.dma())),
+            ),
+            row4(
+                "RW",
+                mono(format!("{:?}", di.control.access_mode())),
+                "",
+                super::ReposeBox(Modifier::new()),
+            ),
+            separator(),
+            section("Command / DMA"),
+            kv("CMDBUF0", format!("{:#010X}", di.cmdbuf0)),
+            kv("CMDBUF1", format!("{:#010X}", di.cmdbuf1)),
+            kv("CMDBUF2", format!("{:#010X}", di.cmdbuf2)),
+            kv("IMMBUF", format!("{:#010X}", di.immbuf)),
+            kv("DMA Address", format!("{:#010X}", di.dma_address.address())),
+            kv("DMA Length", format!("{:#010X}", di.dma_length.length())),
+        ]),
+    )
 }

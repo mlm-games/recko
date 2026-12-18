@@ -2,7 +2,7 @@ use recko::flipper::gx::GraphicsProcessor;
 use recko::flipper::gx::constants::*;
 use recko::flipper::gx::depth::{self, DepthPlane, ViewportTransform};
 use recko::flipper::gx::draw::Primitive;
-use recko::flipper::gx::regs::{GenMode, WrapMode, ZMode};
+use recko::flipper::gx::regs::{GenMode, ZMode};
 use recko::host::{DrawVertex, GxAction, TextureKey};
 use glam::{Vec3, Vec4};
 use std::collections::HashMap;
@@ -34,13 +34,14 @@ impl ProjectedVertex {
             stq: self.stq.lerp(other.stq, t),
         }
     }
-
-    pub fn uv(self) -> egui::Pos2 {
-        let uv = self.stq.truncate() / self.stq.z;
-
-        egui::pos2(uv.x, uv.y)
-    }
 }
+
+#[derive(Clone, Debug)]
+pub struct TextureImage {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+}
+
 
 #[derive(Clone, Debug)]
 pub struct Reference {
@@ -62,16 +63,15 @@ pub struct Geometry {
     pub depth_before: OnceLock<Option<Vec<u32>>>,
     pub reference: Option<Reference>,
     pub last_plane: Option<([usize; 3], DepthPlane)>,
-    pub texture: Option<Arc<egui::ColorImage>>,
-    pub texture_wrap: egui::TextureWrapMode,
+    pub texture: Option<Arc<TextureImage>>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct GeometryCapture {
     pub location: DrawLocation,
     pub draws: HashMap<usize, Vec<Arc<Geometry>>>,
     pub reference: Option<Reference>,
-    textures: HashMap<TextureKey, Arc<egui::ColorImage>>,
+    textures: HashMap<TextureKey, Arc<TextureImage>>,
     bindings: [Option<TextureKey>; 8],
 }
 
@@ -90,7 +90,10 @@ impl GeometryCapture {
 
                 if let Some(data) = data {
                     let rgba = data.decode_base_level(*width, *height, *fmt);
-                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                    let image = TextureImage {
+                        size,
+                        rgba,
+                    };
                     self.textures.insert(*id, Arc::new(image));
                 } else {
                     self.textures.remove(id);
@@ -117,12 +120,6 @@ impl GeometryCapture {
             .map(|order| (order.texmap() as usize, order.texcoord() as usize));
 
         let texture = texture_stage.and_then(|(slot, _)| self.textures.get(&self.bindings[slot]?).cloned());
-
-        let texture_wrap = match texture_stage.and_then(|(slot, _)| gx.cur_textures[slot]) {
-            Some(desc) if desc.wrap_s == WrapMode::Repeat => egui::TextureWrapMode::Repeat,
-            Some(desc) if desc.wrap_s == WrapMode::Mirror => egui::TextureWrapMode::MirroredRepeat,
-            _ => egui::TextureWrapMode::ClampToEdge,
-        };
 
         let vertices: Vec<_> = verts
             .iter()
@@ -167,7 +164,6 @@ impl GeometryCapture {
             reference: frozen.then(|| self.reference.clone()).flatten(),
             last_plane,
             texture,
-            texture_wrap,
         });
 
         if !frozen && let Some((triangle, plane)) = last_plane {

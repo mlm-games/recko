@@ -4,12 +4,10 @@ mod playback;
 use backend_wgpu::sink::{InlineSink, TargetAspect};
 use clap::Parser;
 use recko::system::{GC, WII};
+use repose_core::{Modifier, PaintCallbackInfo, View};
+use repose_render_wgpu::{Callback, CallbackRenderPass, CallbackResources, ScreenDescriptor, WgpuCallback};
+use repose_ui::{Embedded, ViewExt};
 use std::path::PathBuf;
-use std::sync::Arc;
-use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{Window, WindowId};
 
 use crate::playback::{Playback, PlayerSink};
 
@@ -80,12 +78,11 @@ fn main() {
     }
 
     eprintln!(
-        "{}: {} [{}] {} frames, version {}",
+        "{}: {} [{}] {} frames",
         args.file.display(),
         file.game_id,
         if file.is_wii { "Wii" } else { "GC" },
         file.frames.len(),
-        file.version,
     );
 
     if file.is_wii {
@@ -124,6 +121,7 @@ pub(crate) fn init_wgpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu:
         power_preference: wgpu::PowerPreference::default(),
         compatible_surface: None,
         force_fallback_adapter: false,
+        apply_limit_buckets: false,
     }))
     .expect("no compatible wgpu adapter");
 
@@ -177,40 +175,50 @@ fn run_headless<const SYSTEM: recko::SystemId>(
     eprintln!("wrote {}", out.display());
 }
 
-struct WindowedApp<const SYSTEM: recko::SystemId> {
+struct Windowed<const SYSTEM: recko::SystemId> {
     file: console_formats::gc::dff::DffFile,
     playback: Playback<SYSTEM>,
-    sink: PlayerSink,
+    sink: Option<PlayerSink>,
+    renderer: Option<backend_wgpu::sink::Renderer>,
+    target_aspect: TargetAspect,
     start: usize,
     end: usize,
     once: bool,
     frame_idx: usize,
     finished: bool,
-    window: Option<Arc<Window>>,
-    surface: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
-    renderer: backend_wgpu::sink::Renderer,
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface_format: wgpu::TextureFormat,
 }
 
-impl<const SYSTEM: recko::SystemId> WindowedApp<SYSTEM> {
+impl<const SYSTEM: recko::SystemId> Windowed<SYSTEM> {
+    fn start(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) {
+        if self.renderer.is_some() {
+            return;
+        }
+
+        let (renderer, sink) = backend_wgpu::sink::Renderer::new(device.clone(), queue.clone(), format, self.target_aspect, 1);
+        let mut sink = PlayerSink::new(Box::new(sink));
+        self.playback.load_state(&self.file, &mut sink);
+
+        self.sink = Some(sink);
+        self.renderer = Some(renderer);
+    }
+
     fn step(&mut self) {
         if self.finished {
             return;
         }
 
-        self.playback
-            .play_frame(&self.file.frames[self.frame_idx], &mut self.sink);
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
+
+        self.playback.play_frame(&self.file.frames[self.frame_idx], sink);
 
         if self.frame_idx >= self.end {
             if self.once {
                 self.finished = true;
             } else {
                 self.frame_idx = self.start;
-                self.playback.load_state(&self.file, &mut self.sink);
+                self.playback.load_state(&self.file, self.sink.as_mut().unwrap());
             }
         } else {
             self.frame_idx += 1;
@@ -218,91 +226,214 @@ impl<const SYSTEM: recko::SystemId> WindowedApp<SYSTEM> {
     }
 }
 
-impl<const SYSTEM: recko::SystemId> ApplicationHandler for WindowedApp<SYSTEM> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title("Recko — FIFO Player")
-                        .with_inner_size(winit::dpi::PhysicalSize::new(1280, 960)),
-                )
-                .unwrap(),
-        );
+struct PlayerView<const SYSTEM: recko::SystemId> {
+    state: std::sync::Arc<std::sync::Mutex<Windowed<SYSTEM>>>,
+}
 
-        let surface = self.instance.create_surface(window.clone()).unwrap();
-        let actual = window.inner_size();
+const BLIT_WGSL: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
 
-        let (sw, sh) =
-            backend_wgpu::sink::snap_size_to_aspect((actual.width, actual.height), self.renderer.target_aspect());
-        if (sw, sh) != (actual.width, actual.height) {
-            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(sw, sh));
-        }
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
+    var corners = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = corners[index];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+    return out;
+}
 
-        let surface_caps = surface.get_capabilities(&self.adapter);
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: self.surface_format,
-            width: sw.max(1),
-            height: sh.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_smp: sampler;
 
-        surface.configure(&self.device, &surface_config);
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(src_tex, src_smp, in.uv);
+}
+"#;
 
-        window.request_redraw();
+struct PlayerGpu {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+}
 
-        self.window = Some(window);
-        self.surface = Some((surface, surface_config));
+impl<const SYSTEM: recko::SystemId> WgpuCallback for PlayerView<SYSTEM> {
+    fn resource_key(&self) -> Option<&str> {
+        Some("recko.fifoplayer")
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let (Some((surface, config)), Some(window)) = (&mut self.surface, &self.window) {
-                    if size.width == 0 || size.height == 0 {
-                        return;
-                    }
-
-                    let (sw, sh) = backend_wgpu::sink::snap_size_to_aspect(
-                        (size.width, size.height),
-                        self.renderer.target_aspect(),
-                    );
-                    if (sw, sh) != (size.width, size.height) {
-                        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(sw, sh));
-                    }
-
-                    config.width = sw;
-                    config.height = sh;
-                    surface.configure(&self.device, config);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                self.step();
-
-                let Some((surface, config)) = &self.surface else { return };
-                let frame = match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                    status => {
-                        eprintln!("surface error: {status:?}");
-                        return;
-                    }
-                };
-                let view = frame.texture.create_view(&Default::default());
-
-                self.renderer.blit(&self.queue, &view, (config.width, config.height));
-                frame.present();
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &ScreenDescriptor,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let size = [screen.size_in_pixels[0].max(1), screen.size_in_pixels[1].max(1)];
+        let format = screen.target_format;
+        let samples = screen.sample_count.max(1);
+        let stale = resources
+            .get::<PlayerGpu>()
+            .is_none_or(|gpu| gpu.size != size || gpu.format != format || gpu.samples != samples);
+        if stale {
+            resources.insert(build_blit_gpu(device, size, format, samples));
         }
+
+        let mut state = self.state.lock().unwrap();
+        state.start(device, queue, format);
+        state.step();
+
+        if let Some(gpu) = resources.get::<PlayerGpu>()
+            && let Some(renderer) = &state.renderer
+        {
+            renderer.blit_into_encoder(encoder, &gpu.view, (size[0], size[1]), wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+        }
+
+        let running = !state.finished;
+        drop(state);
+
+        if running {
+            repose_core::request_frame_globally();
+        }
+
+        Vec::new()
+    }
+
+    fn paint(&self, info: PaintCallbackInfo, render_pass: &mut CallbackRenderPass<'_, '_>, resources: &CallbackResources) {
+        let Some(gpu) = resources.get::<PlayerGpu>() else {
+            return;
+        };
+        let viewport = info.viewport;
+        render_pass.set_viewport(viewport.x, viewport.y, viewport.w.max(1.0), viewport.h.max(1.0), 0.0, 1.0);
+        render_pass.set_pipeline(&gpu.pipeline);
+        render_pass.set_bind_group(0, &gpu.bind, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+}
+
+fn build_blit_gpu(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat, samples: u32) -> PlayerGpu {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("recko_fifoplayer_target"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&Default::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("recko_fifoplayer_sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("recko_fifoplayer_blit_layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("recko_fifoplayer_blit_bind"),
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("recko_fifoplayer_blit"),
+        source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("recko_fifoplayer_blit_pl"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("recko_fifoplayer_blit"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    PlayerGpu {
+        _texture: texture,
+        view,
+        bind,
+        pipeline,
+        size,
+        format,
+        samples,
     }
 }
 
@@ -313,35 +444,51 @@ fn run_windowed<const SYSTEM: recko::SystemId>(
     once: bool,
     target_aspect: TargetAspect,
 ) {
-    let (instance, adapter, device, queue) = self::init_wgpu();
-
-    let surface_format = wgpu::TextureFormat::Bgra8Unorm;
-    let (renderer, sink) =
-        backend_wgpu::sink::Renderer::new(device.clone(), queue.clone(), surface_format, target_aspect, 1);
-
-    let mut player_sink = PlayerSink::new(Box::new(sink));
-    let mut playback = Playback::<SYSTEM>::new();
-    playback.load_state(&file, &mut player_sink);
-
-    let mut app = WindowedApp::<SYSTEM> {
+    let state = std::sync::Arc::new(std::sync::Mutex::new(Windowed::<SYSTEM> {
         file,
-        playback,
-        sink: player_sink,
+        playback: Playback::new(),
+        sink: None,
+        renderer: None,
+        target_aspect,
         start,
         end,
         once,
         frame_idx: start,
         finished: false,
-        window: None,
-        surface: None,
-        renderer,
-        instance,
-        adapter,
-        device,
-        queue,
-        surface_format,
+    }));
+
+    let config = repose_platform::AppConfig {
+        common: Default::default(),
+        window_title: "Recko - FIFO Player".into(),
+        window_size: initial_window_size(target_aspect),
+        fullscreen: false,
+        enable_inspector: false,
     };
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.run_app(&mut app).unwrap();
+    let view = state.clone();
+    run_repose_app(
+        move |_sched, _rc| {
+            repose_ui::Box(Modifier::new().fill_max_size()).child(Embedded(
+                Modifier::new().fill_max_size(),
+                Callback::new(PlayerView { state: view.clone() }),
+            ))
+        },
+        config,
+    );
+}
+
+fn run_repose_app(root: impl FnMut(&mut repose_core::runtime::Scheduler, &repose_core::RenderContext) -> View + 'static, config: repose_platform::AppConfig) {
+    repose_platform::run_desktop_app_with_config(root, config).expect("failed to run the Repose app");
+}
+
+/// Pick a sensible initial window size for the given target aspect.
+fn initial_window_size(target_aspect: TargetAspect) -> (u32, u32) {
+    match target_aspect {
+        TargetAspect::Stretch => (1280, 720),
+        TargetAspect::Ratio(ar) => {
+            let h: u32 = 720;
+            let w = ((h as f32) * ar).round() as u32;
+            (w, h)
+        }
+    }
 }

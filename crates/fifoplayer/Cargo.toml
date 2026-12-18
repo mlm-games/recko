@@ -8,13 +8,12 @@ console-formats = { git = "https://github.com/mlm-games/console-formats", rev = 
 recko = { path = "../recko" }
 backend-wgpu = { path = "../backend-wgpu" }
 clap = { version = "4.6.1", features = ["derive"] }
-egui = "0.34.2"
-egui-phosphor = { version = "0.12.0", features = ["fill"] }
-egui-wgpu = "0.34.2"
-egui-winit = { version = "0.34.2", features = ["wayland", "x11"] }
 glam = "0.33.7"
 pollster = "0.4.0"
 tracing = { version = "0.1.44", features = ["release_max_level_off"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-wgpu = "29.0.3"
-winit = "0.30.13"
+wgpu = "31"
+repose-core = "0.39.60"
+repose-ui = "0.39.60"
+repose-render-wgpu = "0.39.60"
+repose-platform = "0.39.60"

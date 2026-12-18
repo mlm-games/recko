@@ -1,20 +1,28 @@
+use super::depth_view::{DepthCell, DepthView};
 use super::slice::CmdKind;
 use super::{DebugSession, RunState, disasm};
 use crate::playback::PlayerSink;
 use backend_wgpu::GxRenderer;
 use backend_wgpu::sink::InlineSink;
-use egui::ViewportId;
-use egui_phosphor::regular as icons;
 use recko::flipper::gx::constants::{BP_GEN_MODE, BP_PE_ALPHA_COMPARE, BP_PE_CMODE0, BP_PE_ZMODE};
 use recko::flipper::gx::regs::{AlphaCompare, BlendMode, GenMode, ZMode};
 use recko::system::SystemId;
+use repose_core::input::PhysicalKey;
+use repose_core::{
+    Color, CursorIcon, Dp, ExternalTexturePayload, ImageFit, Modifier, PaddingValues, RenderContext,
+    Scheduler, ScrollAxisBinding, ScrollBinding, ScrollState, Sp, TextDecoration, TextFieldLineLimits,
+    View, request_frame,
+};
+use repose_render_wgpu::ExternalTexturePayload as WgpuExternalTexture;
+use repose_ui::{
+    BasicTextField, Box as UxBox, Column, FlowRow, Image, ImageExt, Row, Text, TextFieldConfig,
+    TextFieldState, TextStyle as TextExt, ViewExt,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{Window, WindowId};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum ViewMode {
@@ -66,65 +74,1513 @@ enum UiAction {
     Save,
 }
 
-pub fn run_debug<const SYSTEM: SystemId>(file: console_formats::gc::dff::DffFile, path: PathBuf, start: usize, end: usize) {
-    let (instance, adapter, device, queue) = crate::init_wgpu();
+const ROW_H: f32 = 18.0;
+const MONO: f32 = 12.0;
 
-    let (gx, sink) = InlineSink::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
-    let sink = PlayerSink::new(Box::new(sink));
-    let session = DebugSession::<SYSTEM>::new(file, path, start, end, sink);
+const TEXT: Color = Color(220, 220, 225, 255);
+const WEAK: Color = Color(140, 140, 148, 255);
+const DIM: Color = Color(110, 110, 110, 255);
+const CURRENT: Color = Color(255, 220, 120, 255);
+const DRAW: Color = Color(140, 200, 255, 255);
+const WARN: Color = Color(235, 160, 80, 255);
+const EDIT: Color = Color(230, 180, 80, 255);
+const ERROR: Color = Color(235, 80, 80, 255);
+const SELECTED_BG: Color = Color(45, 70, 110, 255);
+const PANEL_BG: Color = Color(24, 24, 28, 255);
+const BUTTON_BG: Color = Color(58, 58, 66, 255);
+const BUTTON_OFF: Color = Color(38, 38, 42, 255);
+const BORDER: Color = Color(80, 80, 90, 255);
+const ACCENT: Color = Color(64, 110, 170, 255);
 
-    let egui_ctx = egui::Context::default();
+struct Boot {
+    file: console_formats::gc::dff::DffFile,
+    path: PathBuf,
+    start: usize,
+    end: usize,
+}
 
-    let mut fonts = egui::FontDefinitions::default();
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-        mono.push("phosphor".into());
+struct DebugApp<const SYSTEM: SystemId> {
+    boot: Option<Boot>,
+    debug: Option<DebugSession<SYSTEM>>,
+    gx: Option<Arc<Mutex<GxRenderer>>>,
+    device: Option<wgpu::Device>,
+    queue: Option<wgpu::Queue>,
+
+    held: HashSet<PhysicalKey>,
+    view_mode: ViewMode,
+    inspector_tab: Tab,
+    selection: Selection,
+    expanded: HashSet<usize>,
+    rows: Vec<Row>,
+    cmd_flat: Vec<usize>,
+    rows_key: (usize, u64, u64),
+    expanded_version: u64,
+    scroll_to_current: bool,
+    hex_for: Option<usize>,
+    status_msg: String,
+    geometry_subdraw: usize,
+    depth_capture_for: Option<(usize, usize)>,
+    depth_view: DepthCell,
+    collapsed: HashSet<&'static str>,
+
+    efb_image: Option<u64>,
+    xfb_image: Option<u64>,
+    seen_presents: u64,
+
+    frames_scroll: ScrollState,
+    commands_scroll: ScrollState,
+    inspector_scroll: ScrollState,
+    hex_state: Rc<RefCell<TextFieldState>>,
+    bp_state: Rc<RefCell<TextFieldState>>,
+    hex_focus: Rc<Cell<bool>>,
+    bp_focus: Rc<Cell<bool>>,
+}
+
+impl<const SYSTEM: SystemId> DebugApp<SYSTEM> {
+    fn new(file: console_formats::gc::dff::DffFile, path: PathBuf, start: usize, end: usize) -> Self {
+        Self {
+            boot: Some(Boot {
+                file,
+                path,
+                start,
+                end,
+            }),
+            debug: None,
+            gx: None,
+            device: None,
+            queue: None,
+
+            held: HashSet::new(),
+            view_mode: ViewMode::Auto,
+            inspector_tab: Tab::Disasm,
+            selection: Selection::None,
+            expanded: HashSet::new(),
+            rows: Vec::new(),
+            cmd_flat: Vec::new(),
+            rows_key: (usize::MAX, 0, 0),
+            expanded_version: 0,
+            scroll_to_current: false,
+            hex_for: None,
+            status_msg: String::new(),
+            geometry_subdraw: 0,
+            depth_capture_for: None,
+            depth_view: Rc::new(RefCell::new(DepthView::default())),
+            collapsed: HashSet::new(),
+
+            efb_image: None,
+            xfb_image: None,
+            seen_presents: 0,
+
+            frames_scroll: {
+                let scroll = ScrollState::new();
+                scroll.set_show_scrollbar(true);
+                scroll
+            },
+            commands_scroll: {
+                let scroll = ScrollState::new();
+                scroll.set_show_scrollbar(true);
+                scroll
+            },
+            inspector_scroll: {
+                let scroll = ScrollState::new();
+                scroll.set_show_scrollbar(true);
+                scroll
+            },
+            hex_state: Rc::new(RefCell::new(TextFieldState::new())),
+            bp_state: Rc::new(RefCell::new(TextFieldState::new())),
+            hex_focus: Rc::new(Cell::new(false)),
+            bp_focus: Rc::new(Cell::new(false)),
+        }
     }
-    fonts
-        .font_data
-        .insert("phosphor-fill".into(), egui_phosphor::Variant::Fill.font_data().into());
-    fonts.families.insert(
-        egui::FontFamily::Name("phosphor-fill".into()),
-        vec!["phosphor-fill".into()],
-    );
 
-    egui_ctx.set_fonts(fonts);
+    fn ensure_session(&mut self) -> bool {
+        if self.debug.is_some() {
+            return true;
+        }
 
-    let mut app = DebugApp::<SYSTEM> {
-        session,
-        gx,
-        instance,
-        adapter,
-        device,
-        queue,
-        window: None,
-        surface: None,
-        egui_ctx,
-        egui_winit: None,
-        egui_renderer: None,
-        efb_tex: None,
-        xfb_tex: None,
-        xfb_size: (1, 1),
-        seen_presents: 0,
-        view_mode: ViewMode::Auto,
-        inspector_tab: Tab::Disasm,
-        selection: Selection::None,
-        expanded: HashSet::new(),
-        rows: Vec::new(),
-        cmd_flat: Vec::new(),
-        rows_key: (usize::MAX, 0, 0),
-        expanded_version: 0,
-        scroll_to_current: false,
-        hex_text: String::new(),
-        hex_for: None,
-        bp_input: String::new(),
-        status_msg: String::new(),
-        geometry_subdraw: 0,
-        depth_view: super::depth_view::DepthView::default(),
+        let Some((device, queue, format)) = repose_render_wgpu::current_device() else {
+            return false;
+        };
+
+        let Some(boot) = self.boot.take() else {
+            return false;
+        };
+
+        let (gx, sink) = InlineSink::new(device.clone(), queue.clone(), format);
+        let sink = PlayerSink::new(Box::new(sink));
+        let session = DebugSession::<SYSTEM>::new(boot.file, boot.path, boot.start, boot.end, sink);
+
+        self.gx = Some(gx);
+        self.device = Some(device);
+        self.queue = Some(queue);
+        self.debug = Some(session);
+
+        true
+    }
+
+    fn session(&self) -> &DebugSession<SYSTEM> {
+        self.debug.as_ref().unwrap()
+    }
+
+    fn session_mut(&mut self) -> &mut DebugSession<SYSTEM> {
+        self.debug.as_mut().unwrap()
+    }
+
+    fn flush_gx(&self) {
+        let (Some(gx), Some(device), Some(queue)) = (&self.gx, &self.device, &self.queue) else {
+            return;
+        };
+
+        gx.lock().unwrap().debug_flush(device, queue);
+    }
+
+    fn update_images(&mut self, rc: &RenderContext) {
+        if self.debug.is_none() {
+            return;
+        }
+
+        let Some(gx) = &self.gx else {
+            return;
+        };
+        let gx = gx.lock().unwrap();
+
+        if self.efb_image.is_none() {
+            let handle = rc.alloc_image_handle();
+            rc.set_image_external_texture(
+                handle,
+                ExternalTexturePayload(Arc::new(WgpuExternalTexture {
+                    texture: gx.efb_texture().clone(),
+                })),
+                recko::flipper::gx::constants::EFB_WIDTH,
+                recko::flipper::gx::constants::EFB_HEIGHT,
+            );
+            self.efb_image = Some(handle);
+        }
+
+        let presents = self.session().presents;
+        if self.seen_presents != presents || self.xfb_image.is_none() {
+            self.seen_presents = presents;
+
+            let size = gx.xfb_texture.size();
+
+            let handle = match self.xfb_image {
+                Some(handle) => handle,
+                None => rc.alloc_image_handle(),
+            };
+            rc.set_image_external_texture(
+                handle,
+                ExternalTexturePayload(Arc::new(WgpuExternalTexture {
+                    texture: gx.xfb_texture.clone(),
+                })),
+                size.width,
+                size.height,
+            );
+            self.xfb_image = Some(handle);
+        }
+    }
+
+    fn rebuild_rows(&mut self) {
+        let key = (self.session().frame_idx, self.session().index_version, self.expanded_version);
+        if self.rows_key == key {
+            return;
+        }
+        self.rows_key = key;
+
+        let cmds = &self.session().index.commands;
+        let updates = &self.session().cur.updates;
+        let mut rows = Vec::with_capacity(cmds.len() + updates.len() + 1);
+        let mut cmd_flat = vec![0usize; cmds.len() + 1];
+        let mut u = 0usize;
+
+        for (i, cmd) in cmds.iter().enumerate() {
+            while u < updates.len() && (updates[u].fifo_position as usize) < cmd.end() {
+                rows.push(Row::Update(u));
+                u += 1;
+            }
+
+            cmd_flat[i] = rows.len();
+            rows.push(Row::Cmd(i));
+
+            if let CmdKind::CallDl { children, .. } = &cmd.kind
+                && self.expanded.contains(&cmd.offset)
+            {
+                for j in 0..children.len() {
+                    rows.push(Row::DlChild { parent: i, child: j });
+                }
+            }
+        }
+        while u < updates.len() {
+            rows.push(Row::Update(u));
+            u += 1;
+        }
+        cmd_flat[cmds.len()] = rows.len();
+        rows.push(Row::FrameEnd);
+
+        self.rows = rows;
+        self.cmd_flat = cmd_flat;
+    }
+
+    fn selected_command(&self) -> Option<&super::slice::Command> {
+        match self.selection {
+            Selection::None => None,
+            Selection::Cmd(i) => self.session().index.commands.get(i),
+            Selection::Child(p, c) => match &self.session().index.commands.get(p)?.kind {
+                CmdKind::CallDl { children, .. } => children.get(c),
+                _ => None,
+            },
+        }
+    }
+
+    fn select_row(&mut self, row: usize) {
+        self.selection = Selection::Cmd(row);
+        self.geometry_subdraw = 0;
+        self.depth_capture_for = None;
+    }
+
+    fn selected_draws(&self) -> Option<&[Arc<super::geometry::Geometry>]> {
+        let Selection::Cmd(row) = self.selection else {
+            return None;
+        };
+
+        let cmd = self.session().index.commands.get(row)?;
+
+        self.session()
+            .sink
+            .inspection
+            .as_ref()?
+            .draws
+            .get(&cmd.offset)
+            .map(Vec::as_slice)
+    }
+
+    fn selected_geometry(&self) -> Option<Arc<super::geometry::Geometry>> {
+        let draws = self.selected_draws()?;
+        let idx = self.geometry_subdraw.min(draws.len().saturating_sub(1));
+
+        draws.get(idx).cloned()
+    }
+
+    fn apply_action(&mut self, action: UiAction) {
+        let mut stepped = true;
+        match action {
+            UiAction::CaptureDepth => {
+                if let Some(draw) = self.selected_geometry() {
+                    self.session_mut().sink.depth_request = Some((draw.location, draw.subdraw));
+                    self.session_mut().rerender();
+                    self.session_mut().sink.depth_request = None;
+                }
+            }
+            UiAction::SelectDraw(row) => {
+                self.select_row(row);
+
+                let eligible = self.session().index.commands.get(row).is_some_and(|cmd| {
+                    matches!(cmd.kind, CmdKind::Draw { .. } | CmdKind::CallDl { .. })
+                        && !self.session().cur.disabled.contains(&cmd.offset)
+                });
+
+                if !eligible {
+                    stepped = false;
+                } else if self.selected_geometry().is_some() {
+                    self.session_mut().pause();
+                    stepped = false;
+                } else {
+                    let frame = self.session().frame_idx;
+                    let ahead = !self.session().finished && row + 1 >= self.session().row;
+
+                    self.session_mut().jump_to(frame, row + 1);
+
+                    if ahead {
+                        rerender_if_in_frame(self.session_mut(), frame);
+                    }
+                }
+            }
+            UiAction::StepCmd => {
+                let f0 = self.session().frame_idx;
+                self.session_mut().step_command();
+                rerender_if_in_frame(self.session_mut(), f0);
+            }
+            UiAction::StepDraw => {
+                let f0 = self.session().frame_idx;
+                self.session_mut().step_draw();
+                rerender_if_in_frame(self.session_mut(), f0);
+            }
+            UiAction::StepFrame => self.session_mut().step_frame(),
+            UiAction::RunPause => {
+                stepped = false;
+
+                if self.session().run_state == RunState::Paused {
+                    if self.session().finished {
+                        self.session_mut().restart();
+                        stepped = true;
+                    }
+
+                    self.session_mut().resume(RunState::Running);
+                } else {
+                    self.session_mut().pause();
+                }
+            }
+            UiAction::RunToSelection => {
+                if let Selection::Cmd(i) = self.selection {
+                    let frame = self.session().frame_idx;
+
+                    if i >= self.session().row {
+                        self.session_mut().resume(RunState::RunTo { frame, row: i });
+                        stepped = false;
+                    } else {
+                        self.session_mut().jump_to(frame, i);
+                    }
+                }
+            }
+            UiAction::Restart => self.session_mut().restart(),
+            UiAction::RestartFrame => self.session_mut().restart_frame(),
+            UiAction::JumpTo(frame, row) => {
+                self.session_mut().jump_to(frame, row);
+
+                if self.view_mode == ViewMode::Depth {
+                    self.apply_action(UiAction::SelectDraw(row));
+                } else {
+                    self.select_row(row);
+                }
+            }
+            UiAction::ToggleDisabled(off) => self.session_mut().toggle_disabled(off),
+            UiAction::ToggleRowBp(row) => {
+                stepped = false;
+
+                let key = (self.session().frame_idx, row);
+                if !self.session_mut().breakpoints.rows.remove(&key) {
+                    self.session_mut().breakpoints.rows.insert(key);
+                }
+            }
+            UiAction::ToggleExpand(off) => {
+                stepped = false;
+
+                if !self.expanded.remove(&off) {
+                    self.expanded.insert(off);
+                }
+
+                self.expanded_version += 1;
+            }
+            UiAction::ApplyHex(off, bytes) => {
+                self.session_mut().replace_command(off, bytes);
+
+                self.hex_for = None;
+                self.status_msg = "edit applied".into();
+            }
+            UiAction::Revert(off) => {
+                self.session_mut().revert_command(off);
+                self.hex_for = None;
+            }
+            UiAction::Save => {
+                stepped = false;
+
+                match self.session().save_dff() {
+                    Ok(path) => self.status_msg = format!("saved {}", path.display()),
+                    Err(err) => self.status_msg = format!("save failed: {err:?}"),
+                }
+            }
+        }
+
+        if stepped {
+            self.flush_gx();
+            self.scroll_to_current = true;
+        }
+    }
+}
+
+fn rerender_if_in_frame<const SYSTEM: SystemId>(session: &mut DebugSession<SYSTEM>, prev_frame: usize) {
+    if !session.finished && session.frame_idx == prev_frame {
+        session.rerender();
+    }
+}
+
+fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+
+    if cleaned.is_empty() {
+        return Err("empty".into());
+    }
+    if cleaned.len() % 2 != 0 {
+        return Err("odd number of hex digits".into());
+    }
+
+    (0..cleaned.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|_| "invalid hex".to_string()))
+        .collect()
+}
+
+fn mono(text: impl Into<String>) -> View {
+    Text(text).size(Sp(MONO)).font_family("monospace")
+}
+
+fn mono_colored(text: impl Into<String>, color: Color) -> View {
+    mono(text).color(color)
+}
+
+fn label(text: impl Into<String>) -> View {
+    Text(text).size(Sp(12.0)).color(TEXT)
+}
+
+fn weak(text: impl Into<String>) -> View {
+    Text(text).size(Sp(12.0)).color(WEAK)
+}
+
+fn heading(text: impl Into<String>) -> View {
+    Text(text)
+        .size(Sp(13.0))
+        .color(Color::WHITE)
+        .font_weight(repose_core::FontWeight(700))
+}
+
+fn separator() -> View {
+    UxBox(Modifier::new().height(Dp(1.0)).fill_max_width().background(Color(60, 60, 68, 255)))
+}
+
+fn vertical_separator() -> View {
+    UxBox(Modifier::new().width(Dp(1.0)).height(Dp(18.0)).background(Color(60, 60, 68, 255)))
+}
+
+fn button(label: impl Into<String>, enabled: bool, on_click: impl Fn() + 'static) -> View {
+    let mut modifier = Modifier::new()
+        .padding_values(PaddingValues {
+            left: Dp(6.0),
+            right: Dp(6.0),
+            top: Dp(3.0),
+            bottom: Dp(3.0),
+        })
+        .background(if enabled { BUTTON_BG } else { BUTTON_OFF })
+        .border(Dp(1.0), BORDER, Dp(3.0))
+        .clip_rounded(Dp(3.0));
+
+    if enabled {
+        modifier = modifier.clickable().cursor(CursorIcon::Pointer).on_click(on_click);
+    }
+
+    UxBox(modifier).child(
+        Text(label.into())
+            .size(Sp(12.0))
+            .color(if enabled { Color::WHITE } else { DIM }),
+    )
+}
+
+fn toggle(label: impl Into<String>, active: bool, on_click: impl Fn() + 'static) -> View {
+    UxBox(
+        Modifier::new()
+            .padding_values(PaddingValues {
+                left: Dp(6.0),
+                right: Dp(6.0),
+                top: Dp(3.0),
+                bottom: Dp(3.0),
+            })
+            .background(if active { ACCENT } else { BUTTON_OFF })
+            .border(Dp(1.0), BORDER, Dp(3.0))
+            .clip_rounded(Dp(3.0))
+            .clickable()
+            .cursor(CursorIcon::Pointer)
+            .on_click(on_click),
+    )
+    .child(
+        Text(label.into())
+            .size(Sp(12.0))
+            .color(if active { Color::WHITE } else { WEAK }),
+    )
+}
+
+fn checkbox_row(label: impl Into<String>, checked: bool, on_change: impl Fn(bool) + 'static) -> View {
+    let mark = if checked { "[x]" } else { "[ ]" };
+
+    UxBox(
+        Modifier::new()
+            .clickable()
+            .cursor(CursorIcon::Pointer)
+            .on_click(move || on_change(!checked)),
+    )
+    .child(Text(format!("{mark} {}", label.into())).size(Sp(12.0)).color(TEXT))
+}
+
+fn text_field(
+    state: &Rc<RefCell<TextFieldState>>,
+    focus: &Rc<Cell<bool>>,
+    hint: &str,
+    multiline: bool,
+) -> View {
+    let config = TextFieldConfig {
+        text_style: repose_core::TextStyle {
+            font_family: Some("monospace"),
+            font_size: Sp(MONO),
+            ..Default::default()
+        },
+        line_limits: if multiline {
+            TextFieldLineLimits::MultiLine {
+                min_height_in_lines: 3,
+                max_height_in_lines: 12,
+            }
+        } else {
+            TextFieldLineLimits::SingleLine
+        },
+        focus_tracker: Some(focus.clone()),
+        ..Default::default()
     };
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.run_app(&mut app).unwrap();
+    UxBox(
+        Modifier::new()
+            .fill_max_width()
+            .padding(Dp(4.0))
+            .background(Color(16, 16, 18, 255))
+            .border(Dp(1.0), BORDER, Dp(3.0))
+            .clip_rounded(Dp(3.0)),
+    )
+    .child(BasicTextField(state.clone(), Modifier::new().fill_max_width(), hint, config))
+}
+
+fn axis_binding(scroll: &ScrollState) -> ScrollAxisBinding {
+    match scroll.to_binding() {
+        ScrollBinding::Vertical(binding) => binding,
+        _ => unreachable!("vertical scroll state"),
+    }
+}
+
+fn visible_range(scroll: &ScrollState, row_height: f32, total: usize) -> (usize, usize) {
+    let offset = scroll.get().max(0.0);
+    let viewport = scroll.viewport_height().max(row_height);
+
+    let first = ((offset / row_height).floor() as usize).min(total);
+    let count = (viewport / row_height).ceil() as usize + 2;
+
+    (first, (first + count).min(total))
+}
+
+fn spacer(height: f32) -> View {
+    UxBox(Modifier::new().height(Dp(height)))
+}
+
+fn sorted<T: Copy + Ord>(mut items: Vec<T>) -> Vec<T> {
+    items.sort();
+    items
+}
+
+fn click<const SYSTEM: SystemId>(
+    me: &Rc<RefCell<DebugApp<SYSTEM>>>,
+    apply: impl Fn(&mut DebugApp<SYSTEM>) + 'static,
+) -> impl Fn() + 'static {
+    let me = me.clone();
+
+    move || {
+        apply(&mut me.borrow_mut());
+        request_frame();
+    }
+}
+
+impl<const SYSTEM: SystemId> DebugApp<SYSTEM> {
+    fn toolbar(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let running = self.session().run_state != RunState::Paused;
+        let mut items: Vec<View> = Vec::new();
+
+        items.push(button("Restart", true, click(me, |app| app.apply_action(UiAction::Restart))));
+        items.push(button("Frame", true, click(me, |app| app.apply_action(UiAction::RestartFrame))));
+        items.push(vertical_separator());
+
+        items.push(button(
+            if running { "Pause" } else { "Run" },
+            true,
+            click(me, |app| app.apply_action(UiAction::RunPause)),
+        ));
+        items.push(button("Step", !running, click(me, |app| app.apply_action(UiAction::StepCmd))));
+        items.push(button("Draw", !running, click(me, |app| app.apply_action(UiAction::StepDraw))));
+        items.push(button("Frame", !running, click(me, |app| app.apply_action(UiAction::StepFrame))));
+
+        let has_selection = matches!(self.selection, Selection::Cmd(_));
+        items.push(button(
+            "To selection",
+            !running && has_selection,
+            click(me, |app| app.apply_action(UiAction::RunToSelection)),
+        ));
+
+        items.push(vertical_separator());
+
+        for (mode, name) in [
+            (ViewMode::Auto, "Auto"),
+            (ViewMode::Efb, "EFB"),
+            (ViewMode::Xfb, "XFB"),
+            (ViewMode::Depth, "Depth"),
+        ] {
+            let me = me.clone();
+            items.push(toggle(name, self.view_mode == mode, move || {
+                let mut app = me.borrow_mut();
+                app.view_mode = mode;
+
+                if mode == ViewMode::Depth
+                    && let Selection::Cmd(row) = app.selection
+                {
+                    app.apply_action(UiAction::SelectDraw(row));
+                }
+                request_frame();
+            }));
+        }
+
+        items.push(vertical_separator());
+
+        let dirty = self.session().edits.any();
+        items.push(button("Save .dff", dirty, click(me, |app| app.apply_action(UiAction::Save))));
+
+        let s = self.session();
+        let state = if s.finished {
+            "finished"
+        } else if running {
+            "running"
+        } else {
+            "paused"
+        };
+        let status = format!(
+            "{state}  frame {}/{}  cmd {}/{}  presents {}",
+            s.frame_idx,
+            s.frame_count().saturating_sub(1),
+            s.row,
+            s.index.commands.len(),
+            s.presents,
+        );
+
+        items.push(Text(status).size(Sp(12.0)).font_family("monospace").color(WEAK));
+
+        if !self.status_msg.is_empty() {
+            items.push(Text(self.status_msg.clone()).size(Sp(12.0)).color(WARN));
+        }
+
+        FlowRow(
+            Modifier::new()
+                .fill_max_width()
+                .padding(Dp(6.0))
+                .gap(Dp(4.0))
+                .background(PANEL_BG),
+            Default::default(),
+        )
+        .child(items)
+    }
+
+    fn frame_panel(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let total = self.session().frame_count();
+        let current = self.session().frame_idx;
+        let (start, end) = (self.session().start, self.session().end);
+
+        if self.scroll_to_current {
+            let target = (current as f32 * ROW_H - self.frames_scroll.viewport_height() * 0.4).max(0.0);
+            self.frames_scroll.set_offset(target);
+        }
+
+        let (first, last) = visible_range(&self.frames_scroll, ROW_H, total);
+        let entries: Vec<(usize, bool, bool)> = (first..last)
+            .map(|f| (f, f == current, self.session().edits.frame(f).is_some()))
+            .collect();
+
+        let mut rows: Vec<View> = Vec::new();
+        rows.push(heading("Frames"));
+        rows.push(separator());
+
+        if first > 0 {
+            rows.push(spacer(first as f32 * ROW_H));
+        }
+
+        for (f, is_current, edited) in entries {
+            let in_range = (start..=end).contains(&f);
+            let color = if edited {
+                EDIT
+            } else if in_range {
+                TEXT
+            } else {
+                DIM
+            };
+
+            let background = if is_current { SELECTED_BG } else { Color::TRANSPARENT };
+            let mut modifier = Modifier::new().fill_max_width().height(Dp(ROW_H)).background(background);
+
+            if in_range {
+                let me = me.clone();
+                modifier = modifier.clickable().cursor(CursorIcon::Pointer).on_click(move || {
+                    me.borrow_mut().apply_action(UiAction::JumpTo(f, 0));
+                    request_frame();
+                });
+            }
+
+            rows.push(UxBox(modifier).child(mono_colored(format!("{f:5}"), color)));
+        }
+
+        if last < total {
+            rows.push(spacer((total - last) as f32 * ROW_H));
+        }
+
+        Column(Modifier::new().width(Dp(110.0)).fill_max_height().background(PANEL_BG)).child(
+            Column(
+                Modifier::new()
+                    .fill_max_width()
+                    .fill_max_height()
+                    .vertical_scroll(axis_binding(&self.frames_scroll)),
+            )
+            .child(rows),
+        )
+    }
+
+    fn command_panel(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        self.rebuild_rows();
+
+        let total = self.rows.len();
+
+        if self.scroll_to_current {
+            let flat = self
+                .cmd_flat
+                .get(self.session().row)
+                .copied()
+                .unwrap_or(total.saturating_sub(1));
+            let target = (flat as f32 * ROW_H - self.commands_scroll.viewport_height() * 0.4).max(0.0);
+            self.commands_scroll.set_offset(target);
+            self.scroll_to_current = false;
+        }
+
+        let (first, last) = visible_range(&self.commands_scroll, ROW_H, total);
+
+        let mut rows: Vec<View> = Vec::new();
+        rows.push(heading(format!("Frame {} commands", self.session().frame_idx)));
+
+        if self.session().index.truncated {
+            rows.push(Text("! stream ends mid-command").size(Sp(12.0)).color(WARN));
+        }
+        rows.push(separator());
+
+        if first > 0 {
+            rows.push(spacer(first as f32 * ROW_H));
+        }
+
+        for i in first..last {
+            let row = self.rows[i].clone();
+            rows.push(self.command_row(me, &row));
+        }
+
+        if last < total {
+            rows.push(spacer((total - last) as f32 * ROW_H));
+        }
+
+        Column(Modifier::new().width(Dp(480.0)).fill_max_height().background(PANEL_BG)).child(
+            Column(
+                Modifier::new()
+                    .fill_max_width()
+                    .fill_max_height()
+                    .vertical_scroll(axis_binding(&self.commands_scroll)),
+            )
+            .child(rows),
+        )
+    }
+
+    fn command_row(&mut self, me: &Rc<RefCell<Self>>, row: &Row) -> View {
+        match row.clone() {
+            Row::Update(u) => {
+                let update = &self.session().cur.updates[u];
+                let applied = u < self.session().applied_updates();
+
+                let text = format!(
+                    "       [mem] {:?} @{:08X} ({} bytes)",
+                    update.kind,
+                    update.address,
+                    update.data.len()
+                );
+
+                UxBox(Modifier::new().height(Dp(ROW_H)))
+                    .child(mono_colored(text, if applied { DIM } else { WEAK }))
+            }
+            Row::FrameEnd => {
+                let current = self.session().at_frame_end();
+
+                UxBox(Modifier::new().height(Dp(ROW_H))).child(mono_colored(
+                    "-- frame end (present) --",
+                    if current { CURRENT } else { WEAK },
+                ))
+            }
+            Row::DlChild { parent, child } => {
+                let CmdKind::CallDl {
+                    children, phys_addr, ..
+                } = &self.session().index.commands[parent].kind
+                else {
+                    return UxBox(Modifier::new());
+                };
+
+                let cmd = &children[child];
+                let selected = self.selection == Selection::Child(parent, child);
+                let text = format!(
+                    "    {:08X}  {}",
+                    (phys_addr & 0x3FFF_FFFF) as usize + cmd.offset,
+                    disasm::summary(cmd)
+                );
+
+                let me = me.clone();
+                UxBox(
+                    Modifier::new()
+                        .fill_max_width()
+                        .min_height(Dp(ROW_H))
+                        .background(if selected { SELECTED_BG } else { Color::TRANSPARENT })
+                        .clickable()
+                        .cursor(CursorIcon::Pointer)
+                        .on_click(move || {
+                            me.borrow_mut().selection = Selection::Child(parent, child);
+                            request_frame();
+                        }),
+                )
+                .child(mono_colored(text, WEAK))
+            }
+            Row::Cmd(i) => {
+                let (off, summary, disabled, current, executed, has_bp, is_edited, is_draw) = {
+                    let s = self.session();
+                    let cmd = &s.index.commands[i];
+                    let off = cmd.offset;
+
+                    let is_edited = s
+                        .cur
+                        .pristine_offset(off)
+                        .map(|orig| {
+                            s.edits
+                                .frame(s.frame_idx)
+                                .is_some_and(|fe| fe.replacements.contains_key(&orig))
+                        })
+                        .unwrap_or(false);
+
+                    (
+                        off,
+                        disasm::summary(cmd),
+                        s.cur.disabled.contains(&off),
+                        i == s.row && !s.finished,
+                        i < s.row,
+                        s.breakpoints.rows.contains(&(s.frame_idx, i)),
+                        is_edited,
+                        matches!(cmd.kind, CmdKind::Draw { .. }),
+                    )
+                };
+
+                let selected = self.selection == Selection::Cmd(i);
+
+                let text_color = if current {
+                    CURRENT
+                } else if disabled {
+                    DIM
+                } else if executed {
+                    WEAK
+                } else if is_draw {
+                    DRAW
+                } else {
+                    TEXT
+                };
+
+                let mut text = mono_colored(
+                    format!("{off:06X}  {summary}{}", if is_edited { " *" } else { "" }),
+                    text_color,
+                );
+
+                if disabled {
+                    text = text.text_decoration(TextDecoration {
+                        strikethrough: true,
+                        ..Default::default()
+                    });
+                }
+
+                let bp_color = if has_bp { ERROR } else { Color(60, 60, 60, 255) };
+                let bp = {
+                    let me = me.clone();
+                    UxBox(
+                        Modifier::new()
+                            .padding_values(PaddingValues {
+                                left: Dp(4.0),
+                                right: Dp(4.0),
+                                top: Dp(0.0),
+                                bottom: Dp(0.0),
+                            })
+                            .clickable()
+                            .cursor(CursorIcon::Pointer)
+                            .on_click(move || {
+                                me.borrow_mut().apply_action(UiAction::ToggleRowBp(i));
+                                request_frame();
+                            }),
+                    )
+                    .child(mono_colored("o", bp_color))
+                };
+
+                let enabled = {
+                    let me = me.clone();
+                    checkbox_row("", !disabled, move |_| {
+                        me.borrow_mut().apply_action(UiAction::ToggleDisabled(off));
+                        request_frame();
+                    })
+                };
+
+                let expand = {
+                    let has_children = matches!(&self.session().index.commands[i].kind, CmdKind::CallDl { children, .. } if !children.is_empty());
+
+                    if has_children {
+                        let expanded = self.expanded.contains(&off);
+                        let me = me.clone();
+                        button(if expanded { "v" } else { ">" }, true, move || {
+                            me.borrow_mut().apply_action(UiAction::ToggleExpand(off));
+                            request_frame();
+                        })
+                    } else {
+                        UxBox(Modifier::new().width(Dp(22.0)))
+                    }
+                };
+
+                let me_select = me.clone();
+                let background = if selected { SELECTED_BG } else { Color::TRANSPARENT };
+
+                let mut label_modifier = Modifier::new().flex_grow(1.0).clip_rounded(Dp(0.0));
+                label_modifier = label_modifier.clickable().cursor(CursorIcon::Pointer).on_click(move || {
+                    let mut app = me_select.borrow_mut();
+
+                    if app.view_mode == ViewMode::Depth {
+                        app.apply_action(UiAction::SelectDraw(i));
+                    } else {
+                        app.selection = Selection::Cmd(i);
+                        app.geometry_subdraw = 0;
+                    }
+                    request_frame();
+                });
+
+                UxBox(
+                    Modifier::new()
+                        .fill_max_width()
+                        .min_height(Dp(ROW_H))
+                        .background(background),
+                )
+                .child(
+                    Row(Modifier::new().fill_max_width().gap(Dp(2.0)))
+                        .child((bp, enabled, expand, UxBox(label_modifier).child(text))),
+                )
+            }
+        }
+    }
+
+    fn inspector_panel(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let mut tabs: Vec<View> = Vec::new();
+
+        for (tab, name) in [
+            (Tab::Disasm, "Disasm"),
+            (Tab::Registers, "Registers"),
+            (Tab::Hex, "Hex"),
+            (Tab::Breakpoints, "Breakpoints"),
+        ] {
+            let me = me.clone();
+            tabs.push(toggle(name, self.inspector_tab == tab, move || {
+                me.borrow_mut().inspector_tab = tab;
+                request_frame();
+            }));
+        }
+
+        let content = match self.inspector_tab {
+            Tab::Disasm => self.disasm_tab(),
+            Tab::Registers => self.registers_tab(me),
+            Tab::Hex => self.hex_tab(me),
+            Tab::Breakpoints => self.breakpoints_tab(me),
+        };
+
+        Column(Modifier::new().width(Dp(380.0)).fill_max_height().background(PANEL_BG)).child((
+            FlowRow(
+                Modifier::new().fill_max_width().padding(Dp(4.0)).gap(Dp(4.0)),
+                Default::default(),
+            )
+            .child(tabs),
+            separator(),
+            Column(
+                Modifier::new()
+                    .fill_max_width()
+                    .flex_grow(1.0)
+                    .vertical_scroll(axis_binding(&self.inspector_scroll))
+                    .padding(Dp(4.0)),
+            )
+            .child(content),
+        ))
+    }
+
+    fn disasm_tab(&self) -> View {
+        let Some(cmd) = self.selected_command() else {
+            return weak("select a command");
+        };
+
+        let mut items = vec![mono(disasm::detail(cmd))];
+
+        if matches!(self.selection, Selection::Child(..)) {
+            items.push(separator());
+            items.push(weak(
+                "display list commands live in RAM and cannot be edited or stepped individually",
+            ));
+        }
+
+        Column(Modifier::new().fill_max_width()).child(items)
+    }
+
+    fn section(&mut self, me: &Rc<RefCell<Self>>, title: &'static str, content: Vec<View>) -> View {
+        let open = !self.collapsed.contains(title);
+        let mark = if open { "v" } else { ">" };
+        let mut children = vec![
+            UxBox(
+                Modifier::new()
+                    .clickable()
+                    .cursor(CursorIcon::Pointer)
+                    .on_click({
+                        let me = me.clone();
+                        move || {
+                            let mut app = me.borrow_mut();
+                            if !app.collapsed.remove(title) {
+                                app.collapsed.insert(title);
+                            }
+                            request_frame();
+                        }
+                    }),
+            )
+            .child(heading(format!("{mark} {title}"))),
+        ];
+
+        if open {
+            children.extend(content);
+        }
+
+        Column(Modifier::new().fill_max_width().gap(Dp(2.0))).child(children)
+    }
+
+    fn registers_tab(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let (pipeline, textures, cp, bp, xf) = {
+            let gx = &self.session().playback.gx;
+
+            let genmode = GenMode::from_raw(gx.bp_regs[BP_GEN_MODE]);
+            let z = ZMode::from_raw(gx.bp_regs[BP_PE_ZMODE]);
+            let blend = BlendMode::from_raw(gx.bp_regs[BP_PE_CMODE0]);
+            let alpha = AlphaCompare::from_raw(gx.bp_regs[BP_PE_ALPHA_COMPARE]);
+
+            let pipeline = vec![mono(format!("{genmode:#?}\n{z:#?}\n{blend:#?}\n{alpha:#?}"))];
+
+            let textures = gx
+                .cur_textures
+                .iter()
+                .enumerate()
+                .map(|(i, desc)| match desc {
+                    Some(d) => mono(format!(
+                        "{i}: {}x{} {:?} @{:08X}",
+                        d.width, d.height, d.format, d.ram_addr
+                    )),
+                    None => mono_colored(format!("{i}: -"), DIM),
+                })
+                .collect();
+
+            let cp = gx
+                .cp_regs
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != 0)
+                .map(|(i, v)| mono(format!("{:18} {v:08X}", disasm::cp_reg_name(i as u8))))
+                .collect();
+
+            let bp = gx
+                .bp_regs
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != 0)
+                .map(|(i, v)| mono(format!("{:18} {v:06X}", disasm::bp_reg_name(i as u8))))
+                .collect();
+
+            let xf = gx
+                .xf_mem
+                .iter()
+                .enumerate()
+                .skip(0x1000)
+                .filter(|(_, v)| **v != 0)
+                .map(|(i, v)| mono(format!("{:18} {v:08X}", disasm::xf_addr_name(i as u16))))
+                .collect();
+
+            (pipeline, textures, cp, bp, xf)
+        };
+
+        let pipeline = self.section(me, "Pipeline state", pipeline);
+        let textures = self.section(me, "Textures", textures);
+        let cp = self.section(me, "CP registers", cp);
+        let bp = self.section(me, "BP registers", bp);
+        let xf = self.section(me, "XF registers", xf);
+
+        Column(Modifier::new().fill_max_width()).child((pipeline, textures, cp, bp, xf))
+    }
+
+    fn hex_tab(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let Selection::Cmd(i) = self.selection else {
+            return weak("select a top-level command");
+        };
+
+        let Some((off, end, len)) = self
+            .session()
+            .index
+            .commands
+            .get(i)
+            .map(|cmd| (cmd.offset, cmd.end(), cmd.len))
+        else {
+            return UxBox(Modifier::new());
+        };
+
+        let editable = self.session().cur.pristine_offset(off).is_some();
+
+        if self.hex_for != Some(off) {
+            self.hex_for = Some(off);
+            let text = self.session().cur.fifo[off..end]
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.hex_state.borrow_mut().text = text;
+        }
+
+        let hex_text = self.hex_state.borrow().text.clone();
+        let parsed = parse_hex(&hex_text);
+
+        let mut items = Vec::new();
+        items.push(mono(format!("command bytes @ {off:06X} ({len} bytes)")));
+        items.push(text_field(&self.hex_state, &self.hex_focus, "AA BB CC", true));
+
+        let mut status_row: Vec<View> = Vec::new();
+        match &parsed {
+            Ok(bytes) => status_row.push(weak(format!("{} bytes", bytes.len()))),
+            Err(err) => status_row.push(Text(err.clone()).size(Sp(12.0)).color(ERROR)),
+        }
+
+        let apply = {
+            let me = me.clone();
+            let bytes = parsed.clone().ok();
+            button("Apply", editable && bytes.is_some(), move || {
+                if let Some(bytes) = bytes.clone() {
+                    me.borrow_mut().apply_action(UiAction::ApplyHex(off, bytes));
+                    request_frame();
+                }
+            })
+        };
+
+        let revert = {
+            let me = me.clone();
+            button("Revert", editable, move || {
+                me.borrow_mut().apply_action(UiAction::Revert(off));
+                request_frame();
+            })
+        };
+
+        status_row.push(apply);
+        status_row.push(revert);
+        items.push(Row(Modifier::new().gap(Dp(6.0))).child(status_row));
+
+        if !editable {
+            items.push(weak(
+                "this command cannot be mapped back to a pristine boundary, editing disabled",
+            ));
+        }
+
+        items.push(weak(
+            "size changes are allowed: later offsets shift and memory update positions are remapped",
+        ));
+
+        Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child(items)
+    }
+
+    fn breakpoints_tab(&mut self, me: &Rc<RefCell<Self>>) -> View {
+        let mut items: Vec<View> = Vec::new();
+
+        items.push(heading("Break on command kind"));
+
+        for (name, flag) in [
+            ("draw", BreakFlag::Draw),
+            ("display list call", BreakFlag::CallDl),
+            ("EFB copy execute", BreakFlag::EfbCopy),
+            ("any CP write", BreakFlag::Cp),
+            ("any BP write", BreakFlag::Bp),
+            ("any XF write", BreakFlag::Xf),
+        ] {
+            let checked = flag.get(&self.session().breakpoints);
+            let me = me.clone();
+            items.push(checkbox_row(name, checked, move |_| {
+                let mut app = me.borrow_mut();
+                flag.toggle(&mut app.session_mut().breakpoints);
+                request_frame();
+            }));
+        }
+
+        items.push(separator());
+        items.push(heading("Add breakpoint"));
+        items.push(weak("cmd <hex offset> (current frame)\ncp <hex> | bp <hex> | xf <hex>"));
+
+        let add = {
+            let me = me.clone();
+            let state = self.bp_state.clone();
+
+            button("Add", true, move || {
+                let text = state.borrow().text.clone();
+                let frame = me.borrow().session().frame_idx;
+
+                let added = match super::parse_breakpoint(&text) {
+                    Ok(super::BreakpointSpec::Cp(v)) => {
+                        me.borrow_mut().session_mut().breakpoints.cp_regs.insert(v);
+                        Ok(())
+                    }
+                    Ok(super::BreakpointSpec::Bp(v)) => {
+                        me.borrow_mut().session_mut().breakpoints.bp_regs.insert(v);
+                        Ok(())
+                    }
+                    Ok(super::BreakpointSpec::Xf(v)) => {
+                        me.borrow_mut().session_mut().breakpoints.xf_addrs.insert(v);
+                        Ok(())
+                    }
+                    Ok(super::BreakpointSpec::Command(offset)) => {
+                        let row = me
+                            .borrow()
+                            .session()
+                            .index
+                            .commands
+                            .iter()
+                            .position(|c| c.offset == offset);
+
+                        match row {
+                            Some(row) => {
+                                me.borrow_mut().status_msg = format!("Breakpoint: frame {frame} / {offset:06X}");
+                                me.borrow_mut().session_mut().breakpoints.rows.insert((frame, row));
+                                Ok(())
+                            }
+                            None => Err(format!("{offset:06X} is not within boundary in this frame")),
+                        }
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
+
+                match added {
+                    Ok(()) => state.borrow_mut().text.clear(),
+                    Err(msg) => me.borrow_mut().status_msg = msg,
+                }
+                request_frame();
+            })
+        };
+
+        items.push(
+            Row(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+                UxBox(Modifier::new().flex_grow(1.0)).child(text_field(
+                    &self.bp_state,
+                    &self.bp_focus,
+                    "cmd 0186A3",
+                    false,
+                )),
+                add,
+            )),
+        );
+
+        let cp_regs = sorted(self.session().breakpoints.cp_regs.iter().copied().collect());
+        for reg in cp_regs {
+            let remove = {
+                let me = me.clone();
+                button("Del", true, move || {
+                    me.borrow_mut().session_mut().breakpoints.cp_regs.remove(&reg);
+                    request_frame();
+                })
+            };
+            items.push(entry_row(format!("CP {}", disasm::cp_reg_name(reg)), remove));
+        }
+
+        let bp_regs = sorted(self.session().breakpoints.bp_regs.iter().copied().collect());
+        for reg in bp_regs {
+            let remove = {
+                let me = me.clone();
+                button("Del", true, move || {
+                    me.borrow_mut().session_mut().breakpoints.bp_regs.remove(&reg);
+                    request_frame();
+                })
+            };
+            items.push(entry_row(format!("BP {}", disasm::bp_reg_name(reg)), remove));
+        }
+
+        let xf_addrs = sorted(self.session().breakpoints.xf_addrs.iter().copied().collect());
+        for addr in xf_addrs {
+            let remove = {
+                let me = me.clone();
+                button("Del", true, move || {
+                    me.borrow_mut().session_mut().breakpoints.xf_addrs.remove(&addr);
+                    request_frame();
+                })
+            };
+            items.push(entry_row(format!("XF {}", disasm::xf_addr_name(addr)), remove));
+        }
+
+        if !self.session().breakpoints.rows.is_empty() {
+            items.push(separator());
+            items.push(heading("Command breakpoints"));
+
+            let mut rows: Vec<_> = self.session().breakpoints.rows.iter().copied().collect();
+            rows.sort();
+
+            for (frame, row) in rows {
+                let text = self
+                    .session()
+                    .index
+                    .commands
+                    .get(row)
+                    .filter(|_| frame == self.session().frame_idx)
+                    .map(|c| format!("frame {frame} / {:06X}", c.offset))
+                    .unwrap_or_else(|| format!("frame {frame} cmd {row}"));
+
+                let go = {
+                    let me = me.clone();
+                    button("Go", true, move || {
+                        me.borrow_mut().apply_action(UiAction::JumpTo(frame, row));
+                        request_frame();
+                    })
+                };
+                let remove = {
+                    let me = me.clone();
+                    button("Del", true, move || {
+                        me.borrow_mut().session_mut().breakpoints.rows.remove(&(frame, row));
+                        request_frame();
+                    })
+                };
+
+                items.push(Row(Modifier::new().gap(Dp(4.0))).child((mono(text), go, remove)));
+            }
+        }
+
+        Column(Modifier::new().fill_max_width().gap(Dp(3.0))).child(items)
+    }
+
+    fn game_panel(&mut self, me: &Rc<RefCell<Self>>, rc: &RenderContext) -> View {
+        if self.view_mode == ViewMode::Depth {
+            let num_draws = self.selected_draws().map_or(0, |draws| draws.len());
+            let mut items: Vec<View> = Vec::new();
+
+            if num_draws > 1 {
+                let subdraw = self.geometry_subdraw;
+                let me_prev = me.clone();
+                let me_next = me.clone();
+
+                items.push(
+                    Row(Modifier::new().gap(Dp(4.0))).child((
+                        label("Draw"),
+                        button("-", true, move || {
+                            let mut app = me_prev.borrow_mut();
+                            app.geometry_subdraw = app.geometry_subdraw.saturating_sub(1);
+                            request_frame();
+                        }),
+                        mono(format!("{subdraw} / {}", num_draws - 1)),
+                        button("+", true, move || {
+                            let mut app = me_next.borrow_mut();
+                            app.geometry_subdraw = (app.geometry_subdraw + 1).min(num_draws - 1);
+                            request_frame();
+                        }),
+                    )),
+                );
+            }
+
+            let capture = self.session().sink.inspection.clone().unwrap_or_default();
+            let selected = self.selected_geometry();
+            let cell = self.depth_view.clone();
+
+            let output = {
+                let mut view = cell.borrow_mut();
+                view.show(&cell, rc, &capture, selected.as_ref())
+            };
+
+            if output.capture_depth
+                && self.session().run_state == RunState::Paused
+                && let Some(draw) = selected
+            {
+                let key = (draw.location.offset, draw.subdraw);
+                if self.depth_capture_for != Some(key) {
+                    self.depth_capture_for = Some(key);
+                    self.apply_action(UiAction::CaptureDepth);
+                    request_frame();
+                }
+            }
+
+            items.push(output.view);
+
+            return Column(
+                Modifier::new()
+                    .fill_max_size()
+                    .padding(Dp(4.0))
+                    .gap(Dp(4.0))
+                    .background(Color(12, 12, 14, 255)),
+            )
+            .child(items);
+        }
+
+        let show_xfb = match self.view_mode {
+            ViewMode::Xfb => true,
+            ViewMode::Efb | ViewMode::Depth => false,
+            ViewMode::Auto => {
+                (self.session().row == 0 || self.session().finished) && self.session().presents > 0
+            }
+        };
+
+        let (handle, name) = if show_xfb {
+            (self.xfb_image, "XFB")
+        } else {
+            (self.efb_image, "EFB")
+        };
+
+        let content = match handle {
+            Some(handle) => Image(Modifier::new().fill_max_width().flex_grow(1.0), handle).image_fit(ImageFit::Contain),
+            None => UxBox(Modifier::new().fill_max_width().flex_grow(1.0)),
+        };
+
+        Column(
+            Modifier::new()
+                .fill_max_size()
+                .padding(Dp(4.0))
+                .gap(Dp(4.0))
+                .background(Color(12, 12, 14, 255)),
+        )
+        .child((weak(name), content))
+    }
+}
+
+enum BreakFlag {
+    Draw,
+    CallDl,
+    EfbCopy,
+    Cp,
+    Bp,
+    Xf,
+}
+
+impl BreakFlag {
+    fn get(&self, bp: &super::Breakpoints) -> bool {
+        match self {
+            BreakFlag::Draw => bp.on_draw,
+            BreakFlag::CallDl => bp.on_calldl,
+            BreakFlag::EfbCopy => bp.on_efb_copy,
+            BreakFlag::Cp => bp.on_cp,
+            BreakFlag::Bp => bp.on_bp,
+            BreakFlag::Xf => bp.on_xf,
+        }
+    }
+
+    fn toggle(&self, bp: &mut super::Breakpoints) {
+        let flag = match self {
+            BreakFlag::Draw => &mut bp.on_draw,
+            BreakFlag::CallDl => &mut bp.on_calldl,
+            BreakFlag::EfbCopy => &mut bp.on_efb_copy,
+            BreakFlag::Cp => &mut bp.on_cp,
+            BreakFlag::Bp => &mut bp.on_bp,
+            BreakFlag::Xf => &mut bp.on_xf,
+        };
+        *flag = !*flag;
+    }
+}
+
+fn entry_row(text: String, remove: View) -> View {
+    Row(Modifier::new().fill_max_width().gap(Dp(4.0))).child((mono(text), remove))
+}
+
+pub fn run_debug<const SYSTEM: SystemId>(file: console_formats::gc::dff::DffFile, path: PathBuf, start: usize, end: usize) {
+    let state: Rc<RefCell<DebugApp<SYSTEM>>> = Rc::new(RefCell::new(DebugApp::new(file, path, start, end)));
+
+    let config = repose_platform::AppConfig {
+        common: Default::default(),
+        window_title: "Recko - FIFO Debugger".into(),
+        window_size: (1760, 990),
+        fullscreen: false,
+        enable_inspector: false,
+    };
+
+    let root_state = state.clone();
+    crate::run_repose_app(move |sched, rc| root(&root_state, sched, rc), config);
 }
 
 pub fn run_headless<const SYSTEM: SystemId>(
@@ -162,1223 +1618,61 @@ pub fn run_headless<const SYSTEM: SystemId>(
     eprintln!("wrote {}", out.display());
 }
 
-struct DebugApp<const SYSTEM: SystemId> {
-    session: DebugSession<SYSTEM>,
-    gx: Arc<Mutex<GxRenderer>>,
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    window: Option<Arc<Window>>,
-    surface: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
-    egui_ctx: egui::Context,
-    egui_winit: Option<egui_winit::State>,
-    egui_renderer: Option<egui_wgpu::Renderer>,
-    efb_tex: Option<egui::TextureId>,
-    xfb_tex: Option<egui::TextureId>,
-    xfb_size: (u32, u32),
-    seen_presents: u64,
+fn root<const SYSTEM: SystemId>(
+    state: &Rc<RefCell<DebugApp<SYSTEM>>>,
+    sched: &mut Scheduler,
+    rc: &RenderContext,
+) -> View {
+    let mut app = state.borrow_mut();
 
-    view_mode: ViewMode,
-    inspector_tab: Tab,
-    selection: Selection,
-    expanded: HashSet<usize>,
-    rows: Vec<Row>,
-    cmd_flat: Vec<usize>,
-    rows_key: (usize, u64, u64),
-    expanded_version: u64,
-    scroll_to_current: bool,
-    hex_text: String,
-    hex_for: Option<usize>,
-    bp_input: String,
-    status_msg: String,
-    geometry_subdraw: usize,
-    depth_view: super::depth_view::DepthView,
-}
-
-const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-
-impl<const SYSTEM: SystemId> DebugApp<SYSTEM> {
-    fn flush_gx(&self) {
-        self.gx.lock().unwrap().debug_flush(&self.device, &self.queue);
+    if !app.ensure_session() {
+        request_frame();
+        return UxBox(Modifier::new().fill_max_size().background(Color::BLACK));
     }
 
-    fn refresh_xfb_binding(&mut self) {
-        if self.seen_presents == self.session.presents {
-            return;
-        }
-        self.seen_presents = self.session.presents;
-
-        let (Some(renderer), Some(id)) = (self.egui_renderer.as_mut(), self.xfb_tex) else {
-            return;
-        };
-        let g = self.gx.lock().unwrap();
-        renderer.update_egui_texture_from_wgpu_texture(&self.device, &g.xfb_view, wgpu::FilterMode::Linear, id);
-
-        let size = g.xfb_texture.size();
-        self.xfb_size = (size.width, size.height);
+    let mut pressed: Vec<PhysicalKey> = Vec::new();
+    for &key in sched.held_keys.difference(&app.held) {
+        pressed.push(key);
     }
-
-    fn rebuild_rows(&mut self) {
-        let key = (
-            self.session.frame_idx,
-            self.session.index_version,
-            self.expanded_version,
-        );
-        if self.rows_key == key {
-            return;
-        }
-        self.rows_key = key;
-
-        let cmds = &self.session.index.commands;
-        let updates = &self.session.cur.updates;
-        let mut rows = Vec::with_capacity(cmds.len() + updates.len() + 1);
-        let mut cmd_flat = vec![0usize; cmds.len() + 1];
-        let mut u = 0usize;
-
-        for (i, cmd) in cmds.iter().enumerate() {
-            while u < updates.len() && (updates[u].fifo_position as usize) < cmd.end() {
-                rows.push(Row::Update(u));
-                u += 1;
-            }
-
-            cmd_flat[i] = rows.len();
-            rows.push(Row::Cmd(i));
-
-            if let CmdKind::CallDl { children, .. } = &cmd.kind
-                && self.expanded.contains(&cmd.offset)
-            {
-                for j in 0..children.len() {
-                    rows.push(Row::DlChild { parent: i, child: j });
-                }
-            }
-        }
-        while u < updates.len() {
-            rows.push(Row::Update(u));
-            u += 1;
-        }
-        cmd_flat[cmds.len()] = rows.len();
-        rows.push(Row::FrameEnd);
-
-        self.rows = rows;
-        self.cmd_flat = cmd_flat;
-    }
-
-    fn selected_command(&self) -> Option<&super::slice::Command> {
-        match self.selection {
-            Selection::None => None,
-            Selection::Cmd(i) => self.session.index.commands.get(i),
-            Selection::Child(p, c) => match &self.session.index.commands.get(p)?.kind {
-                CmdKind::CallDl { children, .. } => children.get(c),
-                _ => None,
-            },
-        }
-    }
-
-    fn apply_action(&mut self, action: UiAction) {
-        let mut stepped = true;
-        match action {
-            UiAction::CaptureDepth => {
-                if let Some(draw) = self.selected_geometry() {
-                    self.session.sink.depth_request = Some((draw.location, draw.subdraw));
-                    self.session.rerender();
-                    self.session.sink.depth_request = None;
-                }
-            }
-            UiAction::SelectDraw(row) => {
-                self.select_row(row);
-
-                let eligible = self.session.index.commands.get(row).is_some_and(|cmd| {
-                    matches!(cmd.kind, CmdKind::Draw { .. } | CmdKind::CallDl { .. })
-                        && !self.session.cur.disabled.contains(&cmd.offset)
-                });
-
-                if !eligible {
-                    stepped = false;
-                } else if self.selected_geometry().is_some() {
-                    self.session.pause();
-                    stepped = false;
-                } else {
-                    let frame = self.session.frame_idx;
-                    let ahead = !self.session.finished && row + 1 >= self.session.row;
-
-                    self.session.jump_to(frame, row + 1);
-
-                    if ahead {
-                        self::rerender_if_in_frame(&mut self.session, frame);
-                    }
-                }
-            }
-            UiAction::StepCmd => {
-                let f0 = self.session.frame_idx;
-                self.session.step_command();
-                self::rerender_if_in_frame(&mut self.session, f0);
-            }
-            UiAction::StepDraw => {
-                let f0 = self.session.frame_idx;
-                self.session.step_draw();
-                self::rerender_if_in_frame(&mut self.session, f0);
-            }
-            UiAction::StepFrame => self.session.step_frame(),
-            UiAction::RunPause => {
-                stepped = false;
-
-                if self.session.run_state == RunState::Paused {
-                    if self.session.finished {
-                        self.session.restart();
-                        stepped = true;
-                    }
-
-                    self.session.resume(RunState::Running);
-                } else {
-                    self.session.pause();
-                }
-            }
-            UiAction::RunToSelection => {
-                if let Selection::Cmd(i) = self.selection {
-                    let frame = self.session.frame_idx;
-
-                    if i >= self.session.row {
-                        self.session.resume(RunState::RunTo { frame, row: i });
-                        stepped = false;
-                    } else {
-                        self.session.jump_to(frame, i);
-                    }
-                }
-            }
-            UiAction::Restart => self.session.restart(),
-            UiAction::RestartFrame => self.session.restart_frame(),
-            UiAction::JumpTo(frame, row) => {
-                self.session.jump_to(frame, row);
-
-                if self.view_mode == ViewMode::Depth {
-                    self.apply_action(UiAction::SelectDraw(row));
-                } else {
-                    self.select_row(row);
-                }
-            }
-            UiAction::ToggleDisabled(off) => self.session.toggle_disabled(off),
-            UiAction::ToggleRowBp(row) => {
-                stepped = false;
-
-                let key = (self.session.frame_idx, row);
-                if !self.session.breakpoints.rows.remove(&key) {
-                    self.session.breakpoints.rows.insert(key);
-                }
-            }
-            UiAction::ToggleExpand(off) => {
-                stepped = false;
-
-                if !self.expanded.remove(&off) {
-                    self.expanded.insert(off);
-                }
-
-                self.expanded_version += 1;
-            }
-            UiAction::ApplyHex(off, bytes) => {
-                self.session.replace_command(off, bytes);
-
-                self.hex_for = None;
-                self.status_msg = "edit applied".into();
-            }
-            UiAction::Revert(off) => {
-                self.session.revert_command(off);
-                self.hex_for = None;
-            }
-            UiAction::Save => {
-                stepped = false;
-
-                match self.session.save_dff() {
-                    Ok(path) => self.status_msg = format!("saved {}", path.display()),
-                    Err(err) => self.status_msg = format!("save failed: {err:?}"),
-                }
-            }
-        }
-
-        if stepped {
-            self.flush_gx();
-            self.scroll_to_current = true;
-        }
-    }
-
-    fn build_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        let ctx = ui.ctx().clone();
-
-        if !ctx.egui_wants_keyboard_input() {
-            ctx.input(|i| {
-                if i.key_pressed(egui::Key::F5) {
-                    actions.push(UiAction::RunPause);
-                }
-                if i.key_pressed(egui::Key::F10) {
-                    actions.push(UiAction::StepCmd);
-                }
-                if i.key_pressed(egui::Key::F11) {
-                    actions.push(UiAction::StepDraw);
-                }
-                if i.key_pressed(egui::Key::F8) {
-                    actions.push(UiAction::StepFrame);
-                }
-            });
-        }
-
-        self.toolbar(ui, actions);
-        self.frame_panel(ui, actions);
-        self.command_panel(ui, actions);
-        self.inspector_panel(ui, actions);
-        self.game_panel(ui, actions);
-    }
-
-    fn toolbar(&mut self, root: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        let frame = egui::Frame::side_top_panel(root.style()).inner_margin(egui::Margin::symmetric(8, 6));
-
-        egui::Panel::top("toolbar").frame(frame).show_inside(root, |ui| {
-            ui.horizontal(|ui| {
-                let running = self.session.run_state != RunState::Paused;
-
-                if ui
-                    .button(format!("{} Restart", icons::SKIP_BACK))
-                    .on_hover_text("replay from the first frame")
-                    .clicked()
-                {
-                    actions.push(UiAction::Restart);
-                }
-
-                if ui
-                    .button(format!("{} Frame", icons::ARROW_COUNTER_CLOCKWISE))
-                    .on_hover_text("restart the current frame")
-                    .clicked()
-                {
-                    actions.push(UiAction::RestartFrame);
-                }
-
-                ui.separator();
-
-                let run_label = if running {
-                    format!("{} Pause", icons::PAUSE)
-                } else {
-                    format!("{} Run", icons::PLAY)
-                };
-                if ui.button(run_label).on_hover_text("F5").clicked() {
-                    actions.push(UiAction::RunPause);
-                }
-
-                ui.add_enabled_ui(!running, |ui| {
-                    if ui.button("Step").on_hover_text("F10: one command").clicked() {
-                        actions.push(UiAction::StepCmd);
-                    }
-
-                    if ui.button("Draw").on_hover_text("F11: to the next draw").clicked() {
-                        actions.push(UiAction::StepDraw);
-                    }
-
-                    if ui.button("Frame").on_hover_text("F8: to the next frame").clicked() {
-                        actions.push(UiAction::StepFrame);
-                    }
-
-                    let has_sel = matches!(self.selection, Selection::Cmd(_));
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new("To selection"))
-                        .on_hover_text("run until the selected command")
-                        .clicked()
-                    {
-                        actions.push(UiAction::RunToSelection);
-                    }
-                });
-
-                ui.separator();
-
-                egui::ComboBox::from_id_salt("view_mode")
-                    .selected_text(match self.view_mode {
-                        ViewMode::Auto => "Auto",
-                        ViewMode::Efb => "EFB",
-                        ViewMode::Xfb => "XFB",
-                        ViewMode::Depth => "Depth",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.view_mode, ViewMode::Auto, "Auto");
-                        ui.selectable_value(&mut self.view_mode, ViewMode::Efb, "EFB");
-                        ui.selectable_value(&mut self.view_mode, ViewMode::Xfb, "XFB");
-
-                        if ui
-                            .selectable_value(&mut self.view_mode, ViewMode::Depth, "Depth")
-                            .changed()
-                            && let Selection::Cmd(row) = self.selection
-                        {
-                            actions.push(UiAction::SelectDraw(row));
-                        }
-                    });
-
-                ui.separator();
-
-                let dirty = self.session.edits.any();
-                if ui
-                    .add_enabled(dirty, egui::Button::new(format!("{} Save .dff", icons::FLOPPY_DISK)))
-                    .on_hover_text("write edits to <name>.edited.dff")
-                    .clicked()
-                {
-                    actions.push(UiAction::Save);
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let s = &self.session;
-                    let state = if s.finished {
-                        "finished"
-                    } else if running {
-                        "running"
-                    } else {
-                        "paused"
-                    };
-
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{state}  frame {}/{}  cmd {}/{}  presents {}",
-                            s.frame_idx,
-                            s.frame_count().saturating_sub(1),
-                            s.row,
-                            s.index.commands.len(),
-                            s.presents,
-                        ))
-                        .monospace(),
-                    );
-
-                    if !self.status_msg.is_empty() {
-                        ui.separator();
-                        ui.label(egui::RichText::new(&self.status_msg).weak());
-                    }
-                });
-            });
-        });
-    }
-
-    fn frame_panel(&mut self, root: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        egui::Panel::left("frames")
-            .resizable(false)
-            .exact_size(110.0)
-            .show_inside(root, |ui| {
-                ui.label(egui::RichText::new("Frames").strong());
-                ui.separator();
-
-                let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-                let n = self.session.frame_count();
-
-                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false; 2]);
-                if self.scroll_to_current {
-                    let spacing = ui.spacing().item_spacing.y;
-                    let target = (self.session.frame_idx as f32) * (row_h + spacing) - ui.available_height() * 0.4;
-
-                    scroll = scroll.vertical_scroll_offset(target.max(0.0));
-                }
-
-                scroll.show_rows(ui, row_h, n, |ui, range| {
-                    for f in range {
-                        let current = f == self.session.frame_idx;
-                        let in_range = (self.session.start..=self.session.end).contains(&f);
-
-                        let mut text = egui::RichText::new(format!("{f:5}")).monospace();
-
-                        if !in_range {
-                            text = text.weak();
-                        }
-                        if self.session.edits.frame(f).is_some() {
-                            text = text.color(egui::Color32::from_rgb(230, 180, 80));
-                        }
-
-                        if ui.selectable_label(current, text).clicked() && in_range {
-                            actions.push(UiAction::JumpTo(f, 0));
-                        }
-                    }
-                });
-            });
-    }
-
-    fn command_panel(&mut self, root: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        self.rebuild_rows();
-
-        egui::Panel::left("commands")
-            .resizable(true)
-            .default_size(480.0)
-            .show_inside(root, |ui| {
-                ui.label(egui::RichText::new(format!("Frame {} commands", self.session.frame_idx)).strong());
-
-                if self.session.index.truncated {
-                    ui.label(
-                        egui::RichText::new(format!("{} stream ends mid-command", icons::WARNING))
-                            .color(egui::Color32::from_rgb(235, 160, 80)),
-                    );
-                }
-                ui.separator();
-
-                let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-                let total = self.rows.len();
-
-                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false; 2]);
-                if self.scroll_to_current {
-                    let flat = self
-                        .cmd_flat
-                        .get(self.session.row)
-                        .copied()
-                        .unwrap_or(total.saturating_sub(1));
-                    let spacing = ui.spacing().item_spacing.y;
-                    let target = (flat as f32) * (row_h + spacing) - ui.available_height() * 0.4;
-
-                    scroll = scroll.vertical_scroll_offset(target.max(0.0));
-                    self.scroll_to_current = false;
-                }
-
-                scroll.show_rows(ui, row_h, total, |ui, range| {
-                    for r in range {
-                        let row = self.rows[r].clone();
-                        self.command_row(ui, &row, actions);
-                    }
-                });
-            });
-    }
-
-    fn command_row(&mut self, ui: &mut egui::Ui, row: &Row, actions: &mut Vec<UiAction>) {
-        let s = &self.session;
-        match *row {
-            Row::Update(u) => {
-                let update = &s.cur.updates[u];
-                let applied = u < s.applied_updates();
-
-                let mut text = egui::RichText::new(format!(
-                    "        {} mem {:?} @{:08X} ({} bytes)",
-                    icons::MEMORY,
-                    update.kind,
-                    update.address,
-                    update.data.len()
-                ))
-                .monospace()
-                .weak();
-
-                if applied {
-                    text = text.color(egui::Color32::from_gray(110));
-                }
-
-                ui.label(text);
-            }
-            Row::FrameEnd => {
-                let current = s.at_frame_end();
-
-                let text = egui::RichText::new("── frame end (present) ──").monospace();
-
-                let text = if current {
-                    text.color(egui::Color32::from_rgb(255, 220, 120))
-                } else {
-                    text.weak()
-                };
-
-                ui.label(text);
-            }
-            Row::DlChild { parent, child } => {
-                let CmdKind::CallDl {
-                    children, phys_addr, ..
-                } = &s.index.commands[parent].kind
-                else {
-                    return;
-                };
-
-                let cmd = &children[child];
-                let selected = self.selection == Selection::Child(parent, child);
-                let label = format!(
-                    "    {:08X}  {}",
-                    (phys_addr & 0x3FFF_FFFF) as usize + cmd.offset,
-                    disasm::summary(cmd)
-                );
-
-                if ui
-                    .selectable_label(selected, egui::RichText::new(label).monospace().weak())
-                    .clicked()
-                {
-                    self.selection = Selection::Child(parent, child);
-                }
-            }
-            Row::Cmd(i) => {
-                let cmd = &s.index.commands[i];
-                let off = cmd.offset;
-                let is_current = i == s.row && !s.finished;
-                let is_selected = self.selection == Selection::Cmd(i);
-                let is_disabled = s.cur.disabled.contains(&off);
-
-                let is_edited = s
-                    .cur
-                    .pristine_offset(off)
-                    .map(|orig| {
-                        s.edits
-                            .frame(s.frame_idx)
-                            .is_some_and(|fe| fe.replacements.contains_key(&orig))
-                    })
-                    .unwrap_or(false);
-
-                let has_bp = s.breakpoints.rows.contains(&(s.frame_idx, i));
-                let executed = i < s.row;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-
-                    let font_id = egui::FontId::new(
-                        ui.style().text_styles[&egui::TextStyle::Body].size,
-                        egui::FontFamily::Name("phosphor-fill".into()),
-                    );
-                    let dot = egui::RichText::new(egui_phosphor::fill::CIRCLE)
-                        .font(font_id)
-                        .color(if has_bp {
-                            egui::Color32::from_rgb(235, 80, 80)
-                        } else {
-                            egui::Color32::from_gray(60)
-                        });
-
-                    if ui.add(egui::Button::new(dot).frame(false).small()).clicked() {
-                        actions.push(UiAction::ToggleRowBp(i));
-                    }
-
-                    let mut enabled = !is_disabled;
-                    if ui.checkbox(&mut enabled, "").changed() {
-                        actions.push(UiAction::ToggleDisabled(off));
-                    }
-
-                    if let CmdKind::CallDl { children, .. } = &cmd.kind
-                        && !children.is_empty()
-                    {
-                        let arrow = if self.expanded.contains(&off) {
-                            icons::CARET_DOWN
-                        } else {
-                            icons::CARET_RIGHT
-                        };
-
-                        if ui.add(egui::Button::new(arrow).frame(false).small()).clicked() {
-                            actions.push(UiAction::ToggleExpand(off));
-                        }
-                    }
-
-                    let mut text = egui::RichText::new(format!(
-                        "{off:06X}  {}{}",
-                        disasm::summary(cmd),
-                        if is_edited { " *" } else { "" }
-                    ))
-                    .monospace();
-
-                    if is_current {
-                        text = text.color(egui::Color32::from_rgb(255, 220, 120));
-                    } else if is_disabled {
-                        text = text.strikethrough().weak();
-                    } else if executed {
-                        text = text.weak();
-                    }
-
-                    if matches!(cmd.kind, CmdKind::Draw { .. }) && !is_disabled && !executed && !is_current {
-                        text = text.color(egui::Color32::from_rgb(140, 200, 255));
-                    }
-
-                    if ui.selectable_label(is_selected, text).clicked() {
-                        if self.view_mode == ViewMode::Depth {
-                            actions.push(UiAction::SelectDraw(i));
-                        } else {
-                            self.selection = Selection::Cmd(i);
-                            self.geometry_subdraw = 0;
-                        }
-                    }
-                });
+    app.held.clone_from(&sched.held_keys);
+
+    let typing = app.hex_focus.get() || app.bp_focus.get();
+    if !typing {
+        for key in pressed {
+            match key {
+                PhysicalKey::F5 => app.apply_action(UiAction::RunPause),
+                PhysicalKey::F10 => app.apply_action(UiAction::StepCmd),
+                PhysicalKey::F11 => app.apply_action(UiAction::StepDraw),
+                PhysicalKey::F8 => app.apply_action(UiAction::StepFrame),
+                _ => {}
             }
         }
     }
 
-    fn inspector_panel(&mut self, root: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .default_size(360.0)
-            .show_inside(root, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.inspector_tab, Tab::Disasm, "Disasm");
-                    ui.selectable_value(&mut self.inspector_tab, Tab::Registers, "Registers");
-                    ui.selectable_value(&mut self.inspector_tab, Tab::Hex, "Hex");
-                    ui.selectable_value(&mut self.inspector_tab, Tab::Breakpoints, "Breakpoints");
-                });
-                ui.separator();
+    if app.session().run_state != RunState::Paused {
+        app.session_mut().run_tick();
 
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| match self.inspector_tab {
-                        Tab::Disasm => self.disasm_tab(ui),
-                        Tab::Registers => self.registers_tab(ui),
-                        Tab::Hex => self.hex_tab(ui, actions),
-                        Tab::Breakpoints => self.breakpoints_tab(ui, actions),
-                    });
-            });
-    }
-
-    fn disasm_tab(&self, ui: &mut egui::Ui) {
-        let Some(cmd) = self.selected_command() else {
-            ui.label(egui::RichText::new("select a command").weak());
-            return;
-        };
-        ui.label(egui::RichText::new(disasm::detail(cmd)).monospace());
-
-        if matches!(self.selection, Selection::Child(..)) {
-            ui.separator();
-            ui.label(
-                egui::RichText::new("display list commands live in RAM and cannot be edited or stepped individually")
-                    .weak(),
-            );
-        }
-    }
-
-    fn select_row(&mut self, row: usize) {
-        self.selection = Selection::Cmd(row);
-        self.geometry_subdraw = 0;
-    }
-
-    fn selected_draws(&self) -> Option<&[Arc<super::geometry::Geometry>]> {
-        let Selection::Cmd(row) = self.selection else {
-            return None;
-        };
-
-        let cmd = self.session.index.commands.get(row)?;
-
-        self.session
-            .sink
-            .inspection
-            .as_ref()?
-            .draws
-            .get(&cmd.offset)
-            .map(Vec::as_slice)
-    }
-
-    fn selected_geometry(&self) -> Option<Arc<super::geometry::Geometry>> {
-        let draws = self.selected_draws()?;
-        let idx = self.geometry_subdraw.min(draws.len().saturating_sub(1));
-
-        draws.get(idx).cloned()
-    }
-
-    fn registers_tab(&self, ui: &mut egui::Ui) {
-        let gx = &self.session.playback.gx;
-
-        ui.collapsing("Pipeline state", |ui| {
-            let genmode = GenMode::from_raw(gx.bp_regs[BP_GEN_MODE]);
-            let z = ZMode::from_raw(gx.bp_regs[BP_PE_ZMODE]);
-            let blend = BlendMode::from_raw(gx.bp_regs[BP_PE_CMODE0]);
-            let alpha = AlphaCompare::from_raw(gx.bp_regs[BP_PE_ALPHA_COMPARE]);
-            ui.label(egui::RichText::new(format!("{genmode:#?}\n{z:#?}\n{blend:#?}\n{alpha:#?}")).monospace());
-        });
-
-        ui.collapsing("Textures", |ui| {
-            for (i, desc) in gx.cur_textures.iter().enumerate() {
-                match desc {
-                    Some(d) => ui.label(
-                        egui::RichText::new(format!(
-                            "{i}: {}x{} {:?} @{:08X}",
-                            d.width, d.height, d.format, d.ram_addr
-                        ))
-                        .monospace(),
-                    ),
-                    None => ui.label(egui::RichText::new(format!("{i}: -")).monospace().weak()),
-                };
-            }
-        });
-
-        ui.collapsing("CP registers", |ui| {
-            for (i, v) in gx.cp_regs.iter().enumerate() {
-                if *v != 0 {
-                    ui.label(egui::RichText::new(format!("{:18} {v:08X}", disasm::cp_reg_name(i as u8))).monospace());
-                }
-            }
-        });
-
-        ui.collapsing("BP registers", |ui| {
-            for (i, v) in gx.bp_regs.iter().enumerate() {
-                if *v != 0 {
-                    ui.label(egui::RichText::new(format!("{:18} {v:06X}", disasm::bp_reg_name(i as u8))).monospace());
-                }
-            }
-        });
-
-        ui.collapsing("XF registers", |ui| {
-            for (i, v) in gx.xf_mem.iter().enumerate().skip(0x1000) {
-                if *v != 0 {
-                    ui.label(egui::RichText::new(format!("{:18} {v:08X}", disasm::xf_addr_name(i as u16))).monospace());
-                }
-            }
-        });
-    }
-
-    fn hex_tab(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        let Selection::Cmd(i) = self.selection else {
-            ui.label(egui::RichText::new("select a top-level command").weak());
-            return;
-        };
-
-        let Some(cmd) = self.session.index.commands.get(i) else {
-            return;
-        };
-
-        let off = cmd.offset;
-        let editable = self.session.cur.pristine_offset(off).is_some();
-
-        if self.hex_for != Some(off) {
-            self.hex_for = Some(off);
-            self.hex_text = self.session.cur.fifo[off..cmd.end()]
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<Vec<_>>()
-                .join(" ");
+        if app.session().run_state == RunState::Paused && !app.session().finished {
+            let row = app.session().row;
+            app.select_row(row);
         }
 
-        ui.label(egui::RichText::new(format!("command bytes @ {off:06X} ({} bytes)", cmd.len)).monospace());
-
-        ui.add(
-            egui::TextEdit::multiline(&mut self.hex_text)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(f32::INFINITY),
-        );
-
-        let parsed = self::parse_hex(&self.hex_text);
-
-        ui.horizontal(|ui| {
-            match &parsed {
-                Ok(bytes) => {
-                    ui.label(egui::RichText::new(format!("{} bytes", bytes.len())).weak());
-                }
-                Err(err) => {
-                    ui.label(egui::RichText::new(err.as_str()).color(egui::Color32::from_rgb(235, 80, 80)));
-                }
-            }
-
-            if ui
-                .add_enabled(editable && parsed.is_ok(), egui::Button::new("Apply"))
-                .clicked()
-                && let Ok(bytes) = parsed
-            {
-                actions.push(UiAction::ApplyHex(off, bytes));
-            }
-
-            if ui.add_enabled(editable, egui::Button::new("Revert")).clicked() {
-                actions.push(UiAction::Revert(off));
-            }
-        });
-
-        if !editable {
-            ui.label(
-                egui::RichText::new("this command cannot be mapped back to a pristine boundary, editing disabled")
-                    .weak(),
-            );
-        }
-
-        ui.label(
-            egui::RichText::new(
-                "size changes are allowed: later offsets shift and memory update positions are remapped",
-            )
-            .weak(),
-        );
+        app.flush_gx();
+        app.scroll_to_current = true;
+        request_frame();
     }
 
-    fn breakpoints_tab(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        let bp = &mut self.session.breakpoints;
+    app.update_images(rc);
 
-        ui.label(egui::RichText::new("Break on command kind").strong());
-        ui.checkbox(&mut bp.on_draw, "draw");
-        ui.checkbox(&mut bp.on_calldl, "display list call");
-        ui.checkbox(&mut bp.on_efb_copy, "EFB copy execute");
-        ui.checkbox(&mut bp.on_cp, "any CP write");
-        ui.checkbox(&mut bp.on_bp, "any BP write");
-        ui.checkbox(&mut bp.on_xf, "any XF write");
+    let me = state.clone();
+    let toolbar = app.toolbar(&me);
+    let frames = app.frame_panel(&me);
+    let commands = app.command_panel(&me);
+    let inspector = app.inspector_panel(&me);
+    let game = app.game_panel(&me, rc);
 
-        ui.separator();
-        ui.label(egui::RichText::new("Add breakpoint").strong());
-        ui.label(egui::RichText::new("cmd <hex offset> (current frame)\ncp <hex> | bp <hex> | xf <hex>").weak());
-
-        ui.horizontal(|ui| {
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut self.bp_input)
-                    .hint_text("cmd 0186A3")
-                    .desired_width(170.0),
-            );
-
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-            if ui.button(format!("{} Add", icons::PLUS)).clicked() || enter {
-                let frame = self.session.frame_idx;
-
-                let added = match super::parse_breakpoint(&self.bp_input) {
-                    Ok(super::BreakpointSpec::Cp(v)) => Ok(bp.cp_regs.insert(v)),
-                    Ok(super::BreakpointSpec::Bp(v)) => Ok(bp.bp_regs.insert(v)),
-                    Ok(super::BreakpointSpec::Xf(v)) => Ok(bp.xf_addrs.insert(v)),
-                    Ok(super::BreakpointSpec::Command(offset)) => {
-                        let row = self.session.index.commands.iter().position(|c| c.offset == offset);
-
-                        match row {
-                            Some(row) => {
-                                self.status_msg = format!("Breakpoint: frame {frame} / {offset:06X}");
-                                Ok(bp.rows.insert((frame, row)))
-                            }
-                            None => Err(format!("{offset:06X} is not within boundary in this frame")),
-                        }
-                    }
-                    Err(err) => Err(err.into()),
-                };
-
-                match added {
-                    Ok(_) => self.bp_input.clear(),
-                    Err(msg) => self.status_msg = msg,
-                }
-            }
-        });
-
-        self::breakpoint_list(ui, &mut bp.cp_regs, |reg| format!("CP {}", disasm::cp_reg_name(reg)));
-        self::breakpoint_list(ui, &mut bp.bp_regs, |reg| format!("BP {}", disasm::bp_reg_name(reg)));
-        self::breakpoint_list(ui, &mut bp.xf_addrs, |addr| {
-            format!("XF {}", disasm::xf_addr_name(addr))
-        });
-
-        if !bp.rows.is_empty() {
-            ui.separator();
-            ui.label(egui::RichText::new("Command breakpoints").strong());
-
-            let mut remove_row = None;
-            let mut rows: Vec<_> = bp.rows.iter().copied().collect();
-            rows.sort();
-
-            for (frame, row) in rows {
-                ui.horizontal(|ui| {
-                    let label = self
-                        .session
-                        .index
-                        .commands
-                        .get(row)
-                        .filter(|_| frame == self.session.frame_idx)
-                        .map(|c| format!("frame {frame} / {:06X}", c.offset))
-                        .unwrap_or_else(|| format!("frame {frame} cmd {row}"));
-
-                    ui.label(egui::RichText::new(label).monospace());
-
-                    if ui.small_button("Go").clicked() {
-                        actions.push(UiAction::JumpTo(frame, row));
-                    }
-
-                    if ui.small_button(icons::TRASH).clicked() {
-                        remove_row = Some((frame, row));
-                    }
-                });
-            }
-
-            if let Some(key) = remove_row {
-                bp.rows.remove(&key);
-            }
-        }
-    }
-
-    fn game_panel(&mut self, root: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-        egui::CentralPanel::default().show_inside(root, |ui| {
-            if self.view_mode == ViewMode::Depth {
-                let num_draws = self.selected_draws().map_or(0, |draws| draws.len());
-
-                if num_draws > 1 {
-                    ui.horizontal(|ui| {
-                        ui.label("Draw");
-                        ui.add(egui::DragValue::new(&mut self.geometry_subdraw).range(0..=num_draws - 1));
-                        ui.weak(format!("/ {}", num_draws - 1));
-                    });
-                }
-
-                let selected = self.selected_geometry();
-
-                if let Some(capture) = &self.session.sink.inspection {
-                    self.depth_view.show(ui, capture, selected.as_ref());
-                }
-
-                if self.depth_view.show_test
-                    && self.session.run_state == RunState::Paused
-                    && selected.as_ref().is_some_and(|d| d.depth_before.get().is_none())
-                {
-                    actions.push(UiAction::CaptureDepth);
-                }
-
-                return;
-            }
-
-            let show_xfb = match self.view_mode {
-                ViewMode::Xfb => true,
-                ViewMode::Efb | ViewMode::Depth => false,
-                ViewMode::Auto => (self.session.row == 0 || self.session.finished) && self.session.presents > 0,
-            };
-
-            let (tex, size, label) = if show_xfb {
-                (
-                    self.xfb_tex,
-                    egui::vec2(self.xfb_size.0 as f32, self.xfb_size.1 as f32),
-                    "XFB",
-                )
-            } else {
-                (
-                    self.efb_tex,
-                    egui::vec2(
-                        recko::flipper::gx::constants::EFB_WIDTH as f32,
-                        recko::flipper::gx::constants::EFB_HEIGHT as f32,
-                    ),
-                    "EFB",
-                )
-            };
-
-            ui.label(egui::RichText::new(label).weak());
-
-            let Some(tex) = tex else { return };
-            let avail = ui.available_size();
-            let scale = (avail.x / size.x).min(avail.y / size.y).max(0.01);
-            let draw_size = egui::vec2(size.x * scale, size.y * scale);
-
-            ui.centered_and_justified(|ui| {
-                ui.image((tex, draw_size));
-            });
-        });
-    }
-
-    fn render(&mut self) {
-        let Some(window) = self.window.clone() else { return };
-        let (frame, width, height) = {
-            let Some((surface, config)) = self.surface.as_ref() else {
-                return;
-            };
-            let frame = match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                status => {
-                    tracing::error!(?status, "surface error");
-                    return;
-                }
-            };
-            (frame, config.width, config.height)
-        };
-        let view = frame.texture.create_view(&Default::default());
-
-        let raw_input = self.egui_winit.as_mut().unwrap().take_egui_input(&window);
-        let egui_ctx = self.egui_ctx.clone();
-        let mut actions = Vec::new();
-        let full_output = egui_ctx.run_ui(raw_input, |ui| {
-            self.build_ui(ui, &mut actions);
-        });
-
-        self.egui_winit
-            .as_mut()
-            .unwrap()
-            .handle_platform_output(&window, full_output.platform_output);
-
-        for action in actions {
-            self.apply_action(action);
-        }
-        self.refresh_xfb_binding();
-
-        let screen_desc = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [width, height],
-            pixels_per_point: window.scale_factor() as f32,
-        };
-        let tris = self
-            .egui_ctx
-            .tessellate(full_output.shapes, screen_desc.pixels_per_point);
-
-        let egui_renderer = self.egui_renderer.as_mut().unwrap();
-
-        for (id, delta) in full_output.textures_delta.set {
-            egui_renderer.update_texture(&self.device, &self.queue, id, &delta);
-        }
-
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("debug_egui"),
-        });
-        egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &tris, &screen_desc);
-        {
-            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("debug_egui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.07,
-                            g: 0.07,
-                            b: 0.08,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            egui_renderer.render(&mut rpass.forget_lifetime(), &tris, &screen_desc);
-        }
-        self.queue.submit([encoder.finish()]);
-
-        for id in full_output.textures_delta.free {
-            self.egui_renderer.as_mut().unwrap().free_texture(&id);
-        }
-
-        frame.present();
-
-        let wants_repaint = full_output
-            .viewport_output
-            .get(&ViewportId::ROOT)
-            .is_some_and(|v| v.repaint_delay.is_zero());
-        if self.session.run_state != RunState::Paused || wants_repaint {
-            window.request_redraw();
-        }
-    }
-}
-
-fn breakpoint_list<T: Copy + Eq + Ord + std::hash::Hash>(
-    ui: &mut egui::Ui,
-    set: &mut HashSet<T>,
-    name: impl Fn(T) -> String,
-) {
-    let mut items: Vec<T> = set.iter().copied().collect();
-    items.sort();
-
-    let mut remove = None;
-
-    for item in items {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(name(item)).monospace());
-            if ui.small_button(icons::TRASH).clicked() {
-                remove = Some(item);
-            }
-        });
-    }
-    if let Some(item) = remove {
-        set.remove(&item);
-    }
-}
-
-fn rerender_if_in_frame<const SYSTEM: SystemId>(session: &mut DebugSession<SYSTEM>, prev_frame: usize) {
-    if !session.finished && session.frame_idx == prev_frame {
-        session.rerender();
-    }
-}
-
-fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
-    let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-
-    if cleaned.is_empty() {
-        return Err("empty".into());
-    }
-    if cleaned.len() % 2 != 0 {
-        return Err("odd number of hex digits".into());
-    }
-
-    (0..cleaned.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|_| "invalid hex".to_string()))
-        .collect()
-}
-
-impl<const SYSTEM: SystemId> ApplicationHandler for DebugApp<SYSTEM> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title("Recko — FIFO Debugger")
-                        .with_inner_size(winit::dpi::PhysicalSize::new(1760, 990)),
-                )
-                .unwrap(),
-        );
-
-        let surface = self.instance.create_surface(window.clone()).unwrap();
-        let size = window.inner_size();
-
-        let surface_caps = surface.get_capabilities(&self.adapter);
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: SURFACE_FORMAT,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-
-        surface.configure(&self.device, &surface_config);
-
-        let mut egui_renderer =
-            egui_wgpu::Renderer::new(&self.device, SURFACE_FORMAT, egui_wgpu::RendererOptions::default());
-        let egui_winit = egui_winit::State::new(
-            self.egui_ctx.clone(),
-            ViewportId::ROOT,
-            window.as_ref(),
-            None,
-            None,
-            None,
-        );
-
-        {
-            let g = self.gx.lock().unwrap();
-            self.efb_tex =
-                Some(egui_renderer.register_native_texture(&self.device, g.efb_view(), wgpu::FilterMode::Linear));
-            self.xfb_tex =
-                Some(egui_renderer.register_native_texture(&self.device, &g.xfb_view, wgpu::FilterMode::Linear));
-            let size = g.xfb_texture.size();
-            self.xfb_size = (size.width, size.height);
-        }
-
-        self.flush_gx();
-
-        window.request_redraw();
-
-        self.window = Some(window);
-        self.surface = Some((surface, surface_config));
-        self.egui_winit = Some(egui_winit);
-        self.egui_renderer = Some(egui_renderer);
-    }
-
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.egui_winit = None;
-        self.egui_renderer = None;
-        self.surface = None;
-        self.window = None;
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let (Some(state), Some(window)) = (self.egui_winit.as_mut(), self.window.as_ref()) {
-            let response = state.on_window_event(window, &event);
-
-            if response.repaint {
-                window.request_redraw();
-            }
-            if response.consumed {
-                return;
-            }
-        }
-
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if size.width == 0 || size.height == 0 {
-                    return;
-                }
-
-                if let Some((surface, config)) = &mut self.surface {
-                    config.width = size.width;
-                    config.height = size.height;
-
-                    surface.configure(&self.device, config);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if self.session.run_state != RunState::Paused {
-                    self.session.run_tick();
-
-                    if self.session.run_state == RunState::Paused && !self.session.finished {
-                        self.select_row(self.session.row);
-                    }
-
-                    self.flush_gx();
-                    self.scroll_to_current = true;
-                }
-
-                self.render();
-            }
-            _ => {}
-        }
-    }
+    Column(Modifier::new().fill_max_size().background(Color(16, 16, 18, 255))).child((
+        toolbar,
+        Row(Modifier::new().fill_max_width().flex_grow(1.0)).child((frames, commands, inspector, game)),
+    ))
 }

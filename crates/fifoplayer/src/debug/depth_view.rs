@@ -1,16 +1,34 @@
 use super::geometry::{Geometry, GeometryCapture, ProjectedVertex, clip_polygon};
-use egui::{Color32, Pos2, Sense, Stroke, Vec2, vec2};
+use glam::{Mat3, Vec3};
 use recko::flipper::gx::constants::{DEPTH_24_BIT_MAX, EFB_HEIGHT, EFB_WIDTH};
 use recko::flipper::gx::depth::DepthPlane;
 use recko::flipper::gx::regs::CompareFunc;
-use glam::{Mat3, Vec3};
-use std::collections::{HashMap, HashSet};
+use repose_core::{
+    BlendMode, Brush, Color, CursorIcon, Dp, ImageAlignment, ImageFilter, ImageFit, ImageHandle,
+    ImagePaintStyle, Modifier, PaintDesc, PaddingValues, PointerButton, PointerEventKind, Px, Rect,
+    RenderContext, Scene, SceneNode, Sp, TextAlign, TextPaintStyle, Vec2, VectorMeshData, VectorVertex,
+    View, request_frame,
+};
+use repose_ui::TextStyle as TextExt;
+use repose_ui::{Box as UxBox, Column, FlowRow, Text, ViewExt};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-const OWN: Color32 = Color32::from_rgb(70, 220, 255);
-const FROZEN: Color32 = Color32::from_rgb(120, 240, 160);
-const REFERENCE: Color32 = Color32::GOLD;
-const SCENE: Color32 = Color32::from_rgb(135, 155, 185);
+const OWN: Color = Color(70, 220, 255, 255);
+const FROZEN: Color = Color(120, 240, 160, 255);
+const REFERENCE: Color = Color(255, 215, 0, 255);
+const SCENE: Color = Color(135, 155, 185, 255);
+const GRAY: Color = Color(128, 128, 128, 255);
+
+const TEXT_SIZE: f32 = 12.0;
+
+pub type DepthCell = Rc<RefCell<DepthView>>;
+
+pub struct DepthViewOutput {
+    pub view: View,
+    pub capture_depth: bool,
+}
 
 pub struct DepthView {
     yaw: f32,
@@ -26,9 +44,18 @@ pub struct DepthView {
     writers_only: bool,
     show_textures: bool,
     pub show_test: bool,
-    textures: HashMap<(usize, egui::TextureWrapMode), egui::TextureHandle>,
+    options_open: bool,
+    hover: Option<Vec2>,
+    drag: Option<Drag>,
     cached_draws: Vec<Arc<Geometry>>,
     polygons: Vec<Polygon>,
+    thumbnail: Option<ImageHandle>,
+    thumbnail_source: Option<usize>,
+}
+
+struct Drag {
+    last: Vec2,
+    pan: bool,
 }
 
 struct Polygon {
@@ -52,11 +79,23 @@ impl Default for DepthView {
             writers_only: false,
             show_textures: true,
             show_test: true,
-            textures: HashMap::new(),
+            options_open: false,
+            hover: None,
+            drag: None,
             cached_draws: Vec::new(),
             polygons: Vec::new(),
+            thumbnail: None,
+            thumbnail_source: None,
         }
     }
+}
+
+fn v2(x: f32, y: f32) -> Vec2 {
+    Vec2 { x, y }
+}
+
+fn scaled(v: Vec2, s: f32) -> Vec2 {
+    v2(v.x * s, v.y * s)
 }
 
 fn depth_fraction(z: f32, expand_far: bool) -> f32 {
@@ -91,15 +130,15 @@ fn compare_symbol(func: CompareFunc) -> &'static str {
         CompareFunc::Never => "never",
         CompareFunc::Less => "<",
         CompareFunc::Equal => "=",
-        CompareFunc::LessEqual => "≤",
+        CompareFunc::LessEqual => "<=",
         CompareFunc::Greater => ">",
-        CompareFunc::NotEqual => "≠",
-        CompareFunc::GreaterEqual => "≥",
+        CompareFunc::NotEqual => "!=",
+        CompareFunc::GreaterEqual => ">=",
         CompareFunc::Always => "always",
     }
 }
 
-fn probe_point(pointer: Pos2, xy: [Pos2; 3], vertices: [Vec3; 3]) -> Option<Vec3> {
+fn probe_point(pointer: Vec2, xy: [Vec2; 3], vertices: [Vec3; 3]) -> Option<Vec3> {
     let matrix = Mat3::from_cols_array_2d(&xy.map(|p| [p.x, p.y, 1.0]));
 
     if matrix.determinant().abs() < 1e-6 {
@@ -124,135 +163,6 @@ fn probe_point(pointer: Pos2, xy: [Pos2; 3], vertices: [Vec3; 3]) -> Option<Vec3
     Some(self::on_plane(Vec3::new(x + 0.5, y + 0.5, 0.0), plane))
 }
 
-fn draw_probe(painter: &egui::Painter, camera: &Camera, draw: &Geometry, original: Vec3) -> String {
-    let incoming = if draw.frozen {
-        let Some(reference) = &draw.reference else {
-            return "Reference plane unavailable".into();
-        };
-
-        let incoming = self::on_plane(original, reference.plane);
-
-        let original_xy = camera.project(original).0;
-        let incoming_xy = camera.project(incoming).0;
-
-        painter.extend(egui::Shape::dashed_line(
-            &[original_xy, incoming_xy],
-            Stroke::new(1.5, OWN),
-            5.0,
-            4.0,
-        ));
-        painter.circle_stroke(original_xy, 4.0, Stroke::new(1.5, OWN));
-
-        incoming
-    } else {
-        original
-    };
-
-    let incoming_z = incoming.z.clamp(0.0, DEPTH_24_BIT_MAX) as u32;
-    let incoming_xy = camera.project(incoming).0;
-
-    let Some(depth) = draw.depth_before.get().and_then(Option::as_ref) else {
-        painter.circle_stroke(incoming_xy, 4.0, Stroke::new(1.5, Color32::GRAY));
-        return "Depth snapshot unavailable".into();
-    };
-
-    let (x, y) = (original.x as usize, original.y as usize);
-
-    let Some(&stored_z) = depth.get(y * EFB_WIDTH as usize + x) else {
-        return "Outside depth snapshot".into();
-    };
-
-    let func = draw.zmode.func();
-
-    let (result, color, status) = if !draw.zmode.enable() {
-        ("TEST OFF", Color32::GRAY, "Depth test off".to_string())
-    } else if draw.z_texture {
-        (
-            "Z-TEXTURE",
-            Color32::GRAY,
-            "Z-texture: comparison unavailable".to_string(),
-        )
-    } else {
-        let (result, color) = if self::depth_passes(func, incoming_z, stored_z) {
-            ("PASS", Color32::LIGHT_GREEN)
-        } else {
-            ("FAIL", Color32::LIGHT_RED)
-        };
-
-        let status = match func {
-            CompareFunc::Never | CompareFunc::Always => format!("{result} ({})", self::compare_symbol(func)),
-            _ => format!(
-                "{result} (incoming {incoming_z} {} stored {stored_z})",
-                self::compare_symbol(func)
-            ),
-        };
-
-        (result, color, status)
-    };
-
-    let stored_xy = camera.project(Vec3::new(original.x, original.y, stored_z as f32)).0;
-
-    painter.line_segment([incoming_xy, stored_xy], Stroke::new(2.5, Color32::BLACK));
-    painter.line_segment([incoming_xy, stored_xy], Stroke::new(1.5, color));
-    painter.circle_filled(incoming_xy, 4.0, color);
-    painter.circle_stroke(stored_xy, 5.0, Stroke::new(2.0, color));
-
-    painter.text(
-        incoming_xy + vec2(10.0, -10.0),
-        egui::Align2::LEFT_BOTTOM,
-        result,
-        egui::FontId::monospace(12.0),
-        color,
-    );
-    painter.text(
-        stored_xy + vec2(10.0, 10.0),
-        egui::Align2::LEFT_TOP,
-        "Stored",
-        egui::FontId::monospace(12.0),
-        color,
-    );
-
-    status
-}
-
-fn surface(
-    points: &[Pos2],
-    fill: Color32,
-    stroke: Stroke,
-    texture: Option<(egui::TextureId, &[ProjectedVertex])>,
-) -> Vec<egui::Shape> {
-    let mut shapes = Vec::with_capacity(points.len() + 1);
-
-    if fill != Color32::TRANSPARENT {
-        let mut mesh = egui::Mesh::default();
-
-        for &point in points {
-            mesh.colored_vertex(point, fill);
-        }
-
-        for i in 1..points.len().saturating_sub(1) {
-            mesh.add_triangle(0, i as u32, (i + 1) as u32);
-        }
-
-        if let Some((id, vertices)) = texture {
-            mesh.texture_id = id;
-
-            for (vertex, source) in mesh.vertices.iter_mut().zip(vertices) {
-                vertex.uv = source.uv();
-            }
-        }
-
-        shapes.push(egui::Shape::mesh(mesh));
-    }
-
-    for i in 0..points.len() {
-        let edge = [points[i], points[(i + 1) % points.len()]];
-        shapes.push(egui::Shape::line_segment(edge, stroke));
-    }
-
-    shapes
-}
-
 fn clip_efb(polygon: Vec<ProjectedVertex>) -> Vec<ProjectedVertex> {
     let bounds = [
         (0, 0.0, 1.0),
@@ -269,15 +179,271 @@ fn clip_efb(polygon: Vec<ProjectedVertex>) -> Vec<ProjectedVertex> {
     )
 }
 
-fn status_label(painter: &egui::Painter, position: Pos2, galley: Arc<egui::Galley>, color: Color32) {
-    let backdrop = egui::Rect::from_min_size(position, galley.size()).expand(3.0);
+fn fade(color: Color, factor: f32) -> Color {
+    color.with_alpha_f32((color.3 as f32 / 255.0) * factor)
+}
 
-    painter.rect_filled(backdrop, 2.0, Color32::from_black_alpha(200));
-    painter.galley(position, galley, color);
+fn vertex(p: Vec2, color: Color) -> VectorVertex {
+    let [r, g, b, a] = color.to_linear();
+
+    VectorVertex {
+        pos: [p.x, p.y],
+        color: [r * a, g * a, b * a, a],
+        uv: [0.0, 0.0],
+    }
+}
+
+fn fill_mesh(points: &[Vec2], color: Color) -> Arc<VectorMeshData> {
+    let vertices: Arc<[VectorVertex]> = points.iter().map(|&p| vertex(p, color)).collect();
+    let mut indices = Vec::with_capacity(points.len().saturating_sub(2) * 3);
+
+    for i in 1..points.len().saturating_sub(1) {
+        indices.extend([0, i as u32, (i + 1) as u32]);
+    }
+
+    Arc::new(VectorMeshData {
+        vertices,
+        indices: indices.into(),
+    })
+}
+
+fn line_quad(a: Vec2, b: Vec2, width: f32, color: Color) -> Option<(Vec<VectorVertex>, Vec<u32>)> {
+    let d = b - a;
+    let len = (d.x * d.x + d.y * d.y).sqrt();
+
+    if len < 1e-6 {
+        return None;
+    }
+
+    let n = v2(-d.y / len * width * 0.5, d.x / len * width * 0.5);
+
+    Some((
+        vec![
+            vertex(a + n, color),
+            vertex(b + n, color),
+            vertex(b - n, color),
+            vertex(a - n, color),
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+    ))
+}
+
+fn polyline_mesh(points: &[Vec2], closed: bool, width: f32, color: Color) -> Option<Arc<VectorMeshData>> {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let edges = if closed { points.len() } else { points.len().saturating_sub(1) };
+
+    for i in 0..edges {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+
+        if let Some((quad, idx)) = line_quad(a, b, width, color) {
+            let base = vertices.len() as u32;
+            vertices.extend(quad);
+            indices.extend(idx.into_iter().map(|i| i + base));
+        }
+    }
+
+    (!indices.is_empty()).then(|| {
+        Arc::new(VectorMeshData {
+            vertices: vertices.into(),
+            indices: indices.into(),
+        })
+    })
+}
+
+fn dashed_mesh(a: Vec2, b: Vec2, width: f32, color: Color, dash: f32, gap: f32) -> Option<Arc<VectorMeshData>> {
+    let d = b - a;
+    let len = (d.x * d.x + d.y * d.y).sqrt();
+
+    if len < 1e-6 {
+        return None;
+    }
+
+    let dir = v2(d.x / len, d.y / len);
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let mut t = 0.0;
+
+    while t < len {
+        let end = (t + dash).min(len);
+        let p0 = a + v2(dir.x * t, dir.y * t);
+        let p1 = a + v2(dir.x * end, dir.y * end);
+
+        if let Some((quad, idx)) = line_quad(p0, p1, width, color) {
+            let base = vertices.len() as u32;
+            vertices.extend(quad);
+            indices.extend(idx.into_iter().map(|i| i + base));
+        }
+
+        t = end + gap;
+    }
+
+    (!indices.is_empty()).then(|| {
+        Arc::new(VectorMeshData {
+            vertices: vertices.into(),
+            indices: indices.into(),
+        })
+    })
+}
+
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.6
+}
+
+struct Painter<'a> {
+    scene: &'a mut Scene,
+    origin: Vec2,
+    clip: Rect,
+}
+
+impl<'a> Painter<'a> {
+    fn new(scene: &'a mut Scene, rect: Rect) -> Self {
+        scene.nodes.push(SceneNode::PushClip {
+            rect,
+            radius: [Px(4.0); 4],
+            op: repose_core::ClipOp::Intersect,
+        });
+
+        Self {
+            scene,
+            origin: v2(rect.x, rect.y),
+            clip: rect,
+        }
+    }
+
+    fn rect(&self, rect: Rect) -> Rect {
+        Rect {
+            x: rect.x + self.origin.x,
+            y: rect.y + self.origin.y,
+            w: rect.w,
+            h: rect.h,
+        }
+    }
+
+    fn local_rect(&self) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.clip.w,
+            h: self.clip.h,
+        }
+    }
+
+    fn rect_filled(&mut self, rect: Rect, color: Color, radius: f32) {
+        self.scene.nodes.push(SceneNode::Rect {
+            rect: self.rect(rect),
+            brush: Brush::Solid(color),
+            radius: [Px(radius); 4],
+        });
+    }
+
+    fn mesh(&mut self, mesh: Arc<VectorMeshData>) {
+        if mesh.indices.is_empty() {
+            return;
+        }
+
+        let origin = self.origin;
+        let shifted = Arc::new(VectorMeshData {
+            vertices: mesh
+                .vertices
+                .iter()
+                .map(|v| VectorVertex {
+                    pos: [v.pos[0] + origin.x, v.pos[1] + origin.y],
+                    color: v.color,
+                    uv: v.uv,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            indices: mesh.indices.clone(),
+        });
+
+        self.scene.nodes.push(SceneNode::VectorMesh {
+            mesh: shifted,
+            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            paint: PaintDesc::Solid,
+            clip: None,
+            blend: BlendMode::Alpha,
+        });
+    }
+
+    fn line(&mut self, a: Vec2, b: Vec2, width: f32, color: Color) {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        if let Some((quad, idx)) = line_quad(a, b, width, color) {
+            vertices.extend(quad);
+            indices.extend(idx);
+        }
+
+        if !indices.is_empty() {
+            self.mesh(Arc::new(VectorMeshData {
+                vertices: vertices.into(),
+                indices: indices.into(),
+            }));
+        }
+    }
+
+    fn dashed(&mut self, a: Vec2, b: Vec2, width: f32, color: Color, dash: f32, gap: f32) {
+        if let Some(mesh) = dashed_mesh(a, b, width, color, dash, gap) {
+            self.mesh(mesh);
+        }
+    }
+
+    fn polygon_stroke(&mut self, points: &[Vec2], width: f32, color: Color) {
+        if let Some(mesh) = polyline_mesh(points, true, width, color) {
+            self.mesh(mesh);
+        }
+    }
+
+    fn circle(&mut self, center: Vec2, radius: f32, filled: bool, width: f32, color: Color) {
+        let rect = self.rect(Rect {
+            x: center.x - radius,
+            y: center.y - radius,
+            w: radius * 2.0,
+            h: radius * 2.0,
+        });
+        let brush = Brush::Solid(color);
+
+        if filled {
+            self.scene.nodes.push(SceneNode::Ellipse { rect, brush });
+        } else {
+            self.scene.nodes.push(SceneNode::EllipseBorder {
+                rect,
+                brush,
+                width: Px(width),
+            });
+        }
+    }
+
+    fn text(&mut self, position: Vec2, anchor_bottom: bool, text: impl Into<String>, size: f32, color: Color) {
+        let rect = self.rect(Rect {
+            x: position.x,
+            y: if anchor_bottom { position.y - size } else { position.y },
+            w: (self.clip.x + self.clip.w - self.origin.x - position.x).max(1.0),
+            h: size * 1.4,
+        });
+
+        self.scene.nodes.push(SceneNode::Text {
+            rect,
+            text: text.into().into(),
+            color,
+            size: Px(size),
+            style: TextPaintStyle {
+                font_family: Some("monospace"),
+                text_align: TextAlign::Start,
+                ..Default::default()
+            },
+        });
+    }
+
+    fn finish(self) {
+        self.scene.nodes.push(SceneNode::PopClip);
+    }
 }
 
 struct Camera {
-    center: Pos2,
+    center: Vec2,
     scale: f32,
     rotation: Mat3,
     stretch: f32,
@@ -285,24 +451,62 @@ struct Camera {
 }
 
 impl Camera {
-    fn new(view: &DepthView, rect: egui::Rect) -> Self {
+    fn new(view: &DepthView, rect: Rect) -> Self {
         Self {
-            center: rect.center() + view.pan,
-            scale: rect.width().min(rect.height()) * 0.65 * view.zoom,
+            center: v2(rect.w * 0.5, rect.h * 0.5) + view.pan,
+            scale: rect.w.min(rect.h) * 0.65 * view.zoom,
             rotation: Mat3::from_rotation_x(view.pitch) * Mat3::from_rotation_y(view.yaw),
             stretch: view.stretch,
             expand_far: view.expand_far,
         }
     }
 
-    fn project(&self, p: Vec3) -> (Pos2, f32) {
+    fn project(&self, p: Vec3) -> (Vec2, f32) {
         let x = p.x / EFB_WIDTH as f32 - 0.5;
         let y = (p.y - EFB_HEIGHT as f32 * 0.5) / EFB_WIDTH as f32;
         let z = (self::depth_fraction(p.z, self.expand_far) - 0.5) * self.stretch;
 
         let p = self.rotation * Vec3::new(x, y, z);
 
-        (self.center + vec2(p.x, p.y) * self.scale, p.z)
+        (self.center + scaled(v2(p.x, p.y), self.scale), p.z)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Bounds {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    any: bool,
+}
+
+impl Bounds {
+    fn extend(&mut self, p: Vec2) {
+        if !self.any {
+            self.min_x = p.x;
+            self.min_y = p.y;
+            self.max_x = p.x;
+            self.max_y = p.y;
+            self.any = true;
+        } else {
+            self.min_x = self.min_x.min(p.x);
+            self.min_y = self.min_y.min(p.y);
+            self.max_x = self.max_x.max(p.x);
+            self.max_y = self.max_y.max(p.y);
+        }
+    }
+
+    fn is_finite(&self) -> bool {
+        self.any
+            && self.min_x.is_finite()
+            && self.min_y.is_finite()
+            && self.max_x.is_finite()
+            && self.max_y.is_finite()
+    }
+
+    fn center_x(&self) -> f32 {
+        (self.min_x + self.max_x) * 0.5
     }
 }
 
@@ -323,7 +527,7 @@ impl DepthView {
         })
     }
 
-    fn update_scene(&mut self, capture: &GeometryCapture, ctx: &egui::Context) {
+    fn update_scene(&mut self, capture: &GeometryCapture) {
         if self.scene_is_current(capture) {
             return;
         }
@@ -331,33 +535,11 @@ impl DepthView {
         let mut draws: Vec<_> = capture.draws.values().flatten().cloned().collect();
         draws.sort_by_key(|d| (d.location.row, d.subdraw));
 
-        let mut used = HashSet::new();
-
-        for draw in &draws {
-            let Some(texture) = &draw.texture else {
-                continue;
-            };
-
-            let key = (Arc::as_ptr(texture) as usize, draw.texture_wrap);
-            used.insert(key);
-
-            self.textures.entry(key).or_insert_with(|| {
-                let options = egui::TextureOptions {
-                    wrap_mode: draw.texture_wrap,
-                    ..egui::TextureOptions::LINEAR
-                };
-
-                ctx.load_texture("FIFO draw texture", texture.clone(), options)
-            });
-        }
-
-        self.textures.retain(|key, _| used.contains(key));
-
         self.polygons.clear();
 
         for (index, draw) in draws.iter().enumerate() {
             for &triangle in &draw.triangles {
-                let points = self::clip_efb(draw.projected_vertices(triangle));
+                let points = clip_efb(draw.projected_vertices(triangle));
 
                 if points.len() >= 3 && points.iter().all(|p| p.screen.is_finite()) {
                     self.polygons.push(Polygon { draw: index, points });
@@ -368,211 +550,212 @@ impl DepthView {
         self.cached_draws = draws;
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, selected: Option<&Arc<Geometry>>) {
-        ui.horizontal_wrapped(|ui| {
-            for (label, yaw, pitch) in [
-                ("Front", 0.0, 0.0),
-                ("Side", -std::f32::consts::FRAC_PI_2, 0.0),
-                ("Reset", -0.85, 0.25),
-            ] {
-                if ui.button(label).clicked() {
-                    self.yaw = yaw;
-                    self.pitch = pitch;
-                    self.pan = Vec2::ZERO;
-                    self.zoom = 1.0;
-                }
+    fn update_thumbnail(&mut self, rc: &RenderContext, selected: Option<&Arc<Geometry>>) {
+        let texture = selected.and_then(|d| d.texture.clone());
+
+        let Some(texture) = texture else {
+            if self.thumbnail_source.take().is_some()
+                && let Some(handle) = self.thumbnail.take()
+            {
+                rc.remove_image(handle);
             }
-
-            ui.separator();
-
-            ui.checkbox(&mut self.show_textures, "Textures");
-            ui.checkbox(&mut self.show_own, egui::RichText::new("Original").color(OWN));
-
-            ui.add_enabled_ui(selected.is_some_and(|d| d.frozen), |ui| {
-                ui.checkbox(&mut self.show_frozen, egui::RichText::new("Frozen").color(FROZEN));
-            });
-
-            ui.checkbox(&mut self.show_plane, egui::RichText::new("Plane").color(REFERENCE));
-
-            ui.checkbox(&mut self.show_test, "Depth test");
-
-            ui.menu_button("Options", |ui| {
-                ui.checkbox(&mut self.show_scene, "Scene geometry");
-                ui.checkbox(&mut self.writers_only, "Depth writers only");
-
-                ui.separator();
-
-                ui.checkbox(&mut self.expand_far, "Log depth");
-                ui.add(egui::Slider::new(&mut self.stretch, 0.2..=4.0).text("Z scale"));
-            });
-        });
-    }
-
-    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        if response.dragged() {
-            let delta = ui.input(|i| i.pointer.delta());
-
-            if response.dragged_by(egui::PointerButton::Secondary) || ui.input(|i| i.modifiers.shift) {
-                self.pan += delta;
-            } else if response.dragged_by(egui::PointerButton::Primary) {
-                self.yaw += delta.x * 0.008;
-                self.pitch = (self.pitch - delta.y * 0.008).clamp(-1.5, 1.5);
-            }
-        }
-
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(0.1, 20.0);
-        }
-    }
-
-    fn draw_bounds(painter: &egui::Painter, camera: &Camera) {
-        let (w, h) = (EFB_WIDTH as f32, EFB_HEIGHT as f32);
-        let corners = [
-            Vec3::ZERO,
-            Vec3::new(w, 0.0, 0.0),
-            Vec3::new(w, h, 0.0),
-            Vec3::new(0.0, h, 0.0),
-        ];
-
-        for z in [0.0, DEPTH_24_BIT_MAX] {
-            let points = corners.map(|p| camera.project(p.with_z(z)).0);
-
-            let stroke = Stroke::new(1.0, Color32::from_gray(65));
-            painter.extend(self::surface(&points, Color32::TRANSPARENT, stroke, None));
-        }
-
-        for p in corners {
-            let near = camera.project(p).0;
-            let far = camera.project(p.with_z(DEPTH_24_BIT_MAX)).0;
-
-            painter.line_segment([near, far], Stroke::new(1.0, Color32::from_gray(50)));
-        }
-
-        for (z, label) in [(0.0, "Z = 0 (near)"), (DEPTH_24_BIT_MAX, "Z = 1 (far)")] {
-            let p = camera.project(Vec3::new(0.0, h, z)).0;
-
-            painter.text(
-                p + vec2(0.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                label,
-                egui::FontId::monospace(12.0),
-                Color32::LIGHT_GRAY,
-            );
-        }
-    }
-
-    fn draw_reference(painter: &egui::Painter, camera: &Camera, draw: &Arc<Geometry>) {
-        let reference = match (&draw.reference, draw.last_plane) {
-            (Some(r), _) => (&*r.draw, r.triangle, r.plane),
-            (None, Some((triangle, plane))) if !draw.frozen => (&**draw, triangle, plane),
-            _ => return,
+            return;
         };
 
-        let (source, triangle, plane) = reference;
-        let (w, h) = (EFB_WIDTH as f32, EFB_HEIGHT as f32);
-        let grid_stroke = Stroke::new(0.8, REFERENCE.gamma_multiply(0.35));
-
-        for i in 0..=8 {
-            let x = w * i as f32 / 8.0;
-            let y = h * i as f32 / 8.0;
-
-            for segment in [
-                [Vec3::new(x, 0.0, 0.0), Vec3::new(x, h, 0.0)],
-                [Vec3::new(0.0, y, 0.0), Vec3::new(w, y, 0.0)],
-            ] {
-                let line = segment.map(|p| camera.project(self::on_plane(p, plane)).0);
-                painter.line_segment(line, grid_stroke);
-            }
-        }
-
-        let xy: Vec<_> = source
-            .projected_vertices(triangle)
-            .iter()
-            .map(|p| camera.project(p.screen).0)
-            .collect();
-
-        if xy.is_empty() {
+        let source = Arc::as_ptr(&texture) as usize;
+        if self.thumbnail_source == Some(source) {
             return;
         }
 
-        painter.extend(self::surface(
-            &xy,
-            Color32::TRANSPARENT,
-            Stroke::new(2.0, REFERENCE),
-            None,
-        ));
+        if let Some(handle) = self.thumbnail.take() {
+            rc.remove_image(handle);
+        }
 
-        let center = (xy.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2()) / xy.len() as f32).to_pos2();
-        let label = center + vec2(20.0, 26.0);
-
-        painter.circle_stroke(center, 6.0, Stroke::new(1.5, REFERENCE));
-        painter.line_segment([center, label], Stroke::new(1.0, REFERENCE));
-        painter.text(
-            label,
-            egui::Align2::LEFT_TOP,
-            format!("Reference {:06X}", source.location.offset),
-            egui::FontId::monospace(12.0),
-            REFERENCE,
+        let handle = rc.alloc_image_handle();
+        rc.set_image_rgba8(
+            handle,
+            texture.size[0] as u32,
+            texture.size[1] as u32,
+            texture.rgba.clone(),
+            false,
         );
+
+        self.thumbnail = Some(handle);
+        self.thumbnail_source = Some(source);
     }
 
-    fn draw_bound_labels(painter: &egui::Painter, rect: egui::Rect, selected_bounds: [egui::Rect; 2]) {
-        let area = rect.shrink(6.0);
+    fn toolbar(&mut self, cell: &DepthCell, selected: Option<&Arc<Geometry>>) -> View {
+        let mut children: Vec<View> = Vec::new();
 
-        for (bounds, text, color) in [
-            (selected_bounds[0], "Original depth", OWN),
-            (selected_bounds[1], "Frozen depth", FROZEN),
+        for (label, yaw, pitch) in [
+            ("Front", 0.0, 0.0),
+            ("Side", -std::f32::consts::FRAC_PI_2, 0.0),
+            ("Reset", -0.85, 0.25),
         ] {
-            if !bounds.is_finite() {
-                continue;
+            children.push(button(cell, label, true, move |view| {
+                view.yaw = yaw;
+                view.pitch = pitch;
+                view.pan = Vec2::ZERO;
+                view.zoom = 1.0;
+            }));
+        }
+
+        children.push(checkbox(cell, "Textures", true, self.show_textures, Color::WHITE, |view| {
+            view.show_textures = !view.show_textures;
+        }));
+        children.push(checkbox(cell, "Original", true, self.show_own, OWN, |view| {
+            view.show_own = !view.show_own;
+        }));
+        let frozen_available = selected.is_some_and(|d| d.frozen);
+        children.push(checkbox(cell, "Frozen", frozen_available, self.show_frozen, FROZEN, |view| {
+            view.show_frozen = !view.show_frozen;
+        }));
+        children.push(checkbox(cell, "Plane", true, self.show_plane, REFERENCE, |view| {
+            view.show_plane = !view.show_plane;
+        }));
+        children.push(checkbox(cell, "Depth test", true, self.show_test, Color::WHITE, |view| {
+            view.show_test = !view.show_test;
+        }));
+
+        children.push(button(cell, "Options", true, |view| {
+            view.options_open = !view.options_open;
+        }));
+
+        if self.options_open {
+            children.push(checkbox(cell, "Scene geometry", true, self.show_scene, Color::WHITE, |view| {
+                view.show_scene = !view.show_scene;
+            }));
+            children.push(checkbox(cell, "Depth writers only", true, self.writers_only, Color::WHITE, |view| {
+                view.writers_only = !view.writers_only;
+            }));
+            children.push(checkbox(cell, "Log depth", true, self.expand_far, Color::WHITE, |view| {
+                view.expand_far = !view.expand_far;
+            }));
+
+            children.push(Text(format!("Z scale {:.2}", self.stretch)).size(Sp(12.0)).color(Color::WHITE));
+
+            for (label, value) in [("-", (self.stretch - 0.2).max(0.2)), ("+", (self.stretch + 0.2).min(4.0))] {
+                children.push(button(cell, label, true, move |view| {
+                    view.stretch = value;
+                }));
             }
+        }
 
-            let label = painter.layout_no_wrap(text.into(), egui::FontId::monospace(12.0), color);
-            let size = label.size();
+        FlowRow(Modifier::new().fill_max_width().gap(Dp(4.0)), Default::default()).child(children)
+    }
 
-            let x = bounds.center().x - size.x * 0.5;
-            let y = bounds.top() - size.y - 8.0;
+    pub fn show(
+        &mut self,
+        cell: &DepthCell,
+        rc: &RenderContext,
+        capture: &GeometryCapture,
+        selected: Option<&Arc<Geometry>>,
+    ) -> DepthViewOutput {
+        self.update_scene(capture);
+        self.update_thumbnail(rc, selected);
 
-            let position = egui::pos2(
-                x.clamp(area.left(), (area.right() - size.x).max(area.left())),
-                y.clamp(area.top(), (area.bottom() - size.y).max(area.top())),
-            );
+        let toolbar = self.toolbar(cell, selected);
 
-            self::status_label(painter, position, label, color);
+        let selected_for_paint = selected.cloned();
+        let painter_cell = cell.clone();
+
+        let canvas = UxBox(
+            Modifier::new()
+                .fill_max_width()
+                .flex_grow(1.0)
+                .min_height(Dp(1.0))
+                .draw_with_content(move |scene: &mut Scene, rect: Rect, _density: f32| {
+                    painter_cell
+                        .borrow_mut()
+                        .paint(scene, rect, selected_for_paint.as_ref());
+                })
+                .on_pointer_down({
+                    let cell = cell.clone();
+                    move |pe| {
+                        if let PointerEventKind::Down(button) = pe.event {
+                            cell.borrow_mut().drag = Some(Drag {
+                                last: pe.position,
+                                pan: pe.modifiers.shift || button == PointerButton::Secondary,
+                            });
+                        }
+                    }
+                })
+                .on_pointer_move({
+                    let cell = cell.clone();
+                    move |pe| {
+                        let mut view = cell.borrow_mut();
+                        view.hover = Some(pe.position);
+
+                        if let Some(drag) = &mut view.drag {
+                            let delta = pe.position - drag.last;
+                            drag.last = pe.position;
+
+                            if drag.pan {
+                                view.pan = view.pan + delta;
+                            } else {
+                                view.yaw += delta.x * 0.008;
+                                view.pitch = (view.pitch - delta.y * 0.008).clamp(-1.5, 1.5);
+                            }
+                        }
+
+                        request_frame();
+                    }
+                })
+                .on_pointer_up({
+                    let cell = cell.clone();
+                    move |_pe| {
+                        cell.borrow_mut().drag = None;
+                    }
+                })
+                .on_pointer_leave({
+                    let cell = cell.clone();
+                    move |_pe| {
+                        let mut view = cell.borrow_mut();
+                        view.hover = None;
+                        view.drag = None;
+                    }
+                })
+                .on_scroll_with_source({
+                    let cell = cell.clone();
+                    move |delta, _source| {
+                        let mut view = cell.borrow_mut();
+                        view.zoom = (view.zoom * (delta.y * 0.002).exp()).clamp(0.1, 20.0);
+                        request_frame();
+                        Vec2::ZERO
+                    }
+                }),
+        );
+
+        let capture_depth = self.show_test && selected.is_some_and(|d| d.depth_before.get().is_none());
+
+        DepthViewOutput {
+            view: Column(Modifier::new().fill_max_size().gap(Dp(4.0))).child((toolbar, canvas)),
+            capture_depth,
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, capture: &GeometryCapture, selected: Option<&Arc<Geometry>>) {
-        self.update_scene(capture, ui.ctx());
-        self.toolbar(ui, selected);
+    fn paint(&mut self, scene: &mut Scene, rect: Rect, selected: Option<&Arc<Geometry>>) {
+        let mut painter = Painter::new(scene, rect);
+        let local = painter.local_rect();
 
-        let padding = egui::Frame::central_panel(ui.style()).inner_margin.top as f32;
-        ui.add_space((padding - ui.spacing().item_spacing.y).max(0.0));
+        painter.rect_filled(local, Color(16, 20, 26, 255), 4.0);
 
-        let size = ui.available_size().max(vec2(1.0, 1.0));
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        self.handle_input(ui, &response);
+        let camera = Camera::new(self, local);
 
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 4.0, Color32::from_rgb(16, 20, 26));
+        self::draw_bounds(&mut painter, &camera);
 
-        let camera = Camera::new(self, rect);
-
-        Self::draw_bounds(&painter, &camera);
-
-        let mut surfaces = Vec::new();
-        let mut selected_bounds = [egui::Rect::NOTHING; 2];
-        let mut hover = None;
+        let mut surfaces: Vec<(f32, Vec<Arc<VectorMeshData>>)> = Vec::new();
+        let mut selected_bounds = [Bounds::default(); 2];
+        let mut hover: Option<(&Arc<Geometry>, bool, Vec3)> = None;
         let mut probe: Option<(Vec3, f32)> = None;
-        let pointer = response.hover_pos();
+        let pointer = self.hover;
         let mut nearest = 6.0_f32;
 
         for polygon in &self.polygons {
             let draw = &self.cached_draws[polygon.draw];
             let is_selected = selected.is_some_and(|s| Arc::ptr_eq(s, draw));
 
-            let variants: &[(bool, Color32)] = if is_selected {
+            let variants: &[(bool, Color)] = if is_selected {
                 &[(false, OWN), (true, FROZEN)]
             } else {
                 &[(draw.frozen, SCENE)]
@@ -582,7 +765,8 @@ impl DepthView {
                 let hidden = if is_selected {
                     (!frozen && !self.show_own) || (frozen && (!draw.frozen || !self.show_frozen))
                 } else {
-                    !self.show_scene || (self.writers_only && !(draw.zmode.enable() && draw.zmode.update_enable()))
+                    !self.show_scene
+                        || (self.writers_only && !(draw.zmode.enable() && draw.zmode.update_enable()))
                 };
 
                 if hidden {
@@ -612,41 +796,32 @@ impl DepthView {
 
                 if is_selected {
                     for &p in &xy {
-                        selected_bounds[frozen as usize].extend_with(p);
+                        selected_bounds[frozen as usize].extend(p);
                     }
                 }
 
-                let texture = draw
-                    .texture
-                    .as_ref()
-                    .filter(|_| self.show_textures)
-                    .and_then(|t| self.textures.get(&(Arc::as_ptr(t) as usize, draw.texture_wrap)))
-                    .filter(|_| polygon.points.iter().all(|p| p.uv().is_finite()));
-
-                let (width, fade, opacity, tex_alpha) = if is_selected {
-                    (2.0, 1.0, 45, 190)
-                } else if texture.is_some() {
-                    (0.6, 0.12, 6, 150)
+                let (width, fade_factor, opacity) = if is_selected {
+                    (2.0, 1.0, 45)
+                } else if draw.texture.is_some() {
+                    (0.6, 0.12, 6)
                 } else {
-                    (0.6, 0.35, 6, 150)
+                    (0.6, 0.35, 6)
                 };
 
-                let stroke = Stroke::new(width, color.gamma_multiply(fade));
+                let stroke = fade(color, fade_factor);
+                let fill = Color(color.0, color.1, color.2, opacity);
 
-                let fill = if texture.is_some() {
-                    Color32::from_white_alpha(tex_alpha)
-                } else {
-                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), opacity)
-                };
-
-                let shapes = self::surface(&xy, fill, stroke, texture.map(|t| (t.id(), polygon.points.as_slice())));
-                surfaces.push((depth, shapes));
+                let mut meshes = vec![fill_mesh(&xy, fill)];
+                if let Some(stroke_mesh) = polyline_mesh(&xy, true, width, stroke) {
+                    meshes.push(stroke_mesh);
+                }
+                surfaces.push((depth, meshes));
 
                 let Some(pointer) = pointer else {
                     continue;
                 };
 
-                if self.show_test && is_selected && !response.dragged() {
+                if self.show_test && is_selected && self.drag.is_none() {
                     for i in 1..xy.len() - 1 {
                         let indices = [0, i, i + 1];
 
@@ -669,36 +844,45 @@ impl DepthView {
                 for i in 0..xy.len() {
                     let j = (i + 1) % xy.len();
                     let segment = xy[j] - xy[i];
-                    let t = ((pointer - xy[i]).dot(segment) / segment.length_sq().max(1e-12)).clamp(0.0, 1.0);
+                    let len_sq = segment.x * segment.x + segment.y * segment.y;
+                    let diff = pointer - xy[i];
+                    let t = ((diff.x * segment.x + diff.y * segment.y) / len_sq.max(1e-12)).clamp(0.0, 1.0);
 
-                    let distance = pointer.distance(xy[i] + segment * t);
+                    let closest = xy[i] + v2(segment.x * t, segment.y * t);
+                    let d = closest - pointer;
+                    let distance = (d.x * d.x + d.y * d.y).sqrt();
 
                     if distance < nearest {
                         nearest = distance;
-                        hover = Some((draw, frozen, points[i].lerp(points[j], t)));
+                        let lerped = points[i].lerp(points[j], t);
+                        hover = Some((draw, frozen, lerped));
                     }
                 }
             }
         }
 
         surfaces.sort_by(|a, b| b.0.total_cmp(&a.0));
-        painter.extend(surfaces.into_iter().flat_map(|(_, shapes)| shapes));
+        for (_, meshes) in surfaces {
+            for mesh in meshes {
+                painter.mesh(mesh);
+            }
+        }
 
         if self.show_plane
             && let Some(draw) = selected
         {
-            Self::draw_reference(&painter, &camera, draw);
+            self::draw_reference(&mut painter, &camera, draw);
         }
 
-        Self::draw_bound_labels(&painter, rect, selected_bounds);
+        self::draw_bound_labels(&mut painter, local, selected_bounds);
 
         let status = if let Some((point, _)) = probe
             && let Some(draw) = selected
         {
-            self::draw_probe(&painter, &camera, draw, point)
+            self::draw_probe(&mut painter, &camera, draw, point)
         } else if let Some((draw, frozen, p)) = hover {
             format!(
-                "{:06X} · {} · depth {:.0}",
+                "{:06X} - {} - depth {:.0}",
                 draw.location.offset,
                 if frozen { "frozen" } else { "original" },
                 p.z,
@@ -708,10 +892,281 @@ impl DepthView {
         };
 
         if !status.is_empty() {
-            let label = painter.layout_no_wrap(status, egui::FontId::monospace(12.0), Color32::LIGHT_GRAY);
-            let position = rect.left_bottom() + vec2(8.0, -8.0 - label.size().y);
+            let position = v2(8.0, local.h - 8.0 - TEXT_SIZE);
+            status_label(&mut painter, position, &status, TEXT_SIZE, Color(200, 200, 200, 255));
+        }
 
-            self::status_label(&painter, position, label, Color32::LIGHT_GRAY);
+        if let Some(handle) = self.thumbnail
+            && self.show_textures
+        {
+            painter.scene.nodes.push(SceneNode::Image {
+                rect: painter.rect(Rect {
+                    x: local.w - 132.0,
+                    y: 8.0,
+                    w: 128.0,
+                    h: 128.0,
+                }),
+                handle,
+                tint: Color::WHITE,
+                style: ImagePaintStyle {
+                    fit: ImageFit::Contain,
+                    filter: ImageFilter::Nearest,
+                    source_rect: None,
+                    alignment: ImageAlignment::Center,
+                },
+            });
+        }
+
+        painter.finish();
+    }
+}
+
+fn draw_bounds(painter: &mut Painter, camera: &Camera) {
+    let (w, h) = (EFB_WIDTH as f32, EFB_HEIGHT as f32);
+    let corners = [
+        Vec3::ZERO,
+        Vec3::new(w, 0.0, 0.0),
+        Vec3::new(w, h, 0.0),
+        Vec3::new(0.0, h, 0.0),
+    ];
+
+    for z in [0.0, DEPTH_24_BIT_MAX] {
+        let points = corners.map(|p| camera.project(p.with_z(z)).0);
+
+        painter.polygon_stroke(&points, 1.0, Color(65, 65, 65, 255));
+    }
+
+    for p in corners {
+        let near = camera.project(p).0;
+        let far = camera.project(p.with_z(DEPTH_24_BIT_MAX)).0;
+
+        painter.line(near, far, 1.0, Color(50, 50, 50, 255));
+    }
+
+    for (z, label) in [(0.0, "Z = 0 (near)"), (DEPTH_24_BIT_MAX, "Z = 1 (far)")] {
+        let p = camera.project(Vec3::new(0.0, h, z)).0;
+
+        painter.text(p + v2(0.0, 10.0), false, label, TEXT_SIZE, Color(200, 200, 200, 255));
+    }
+}
+
+fn draw_reference(painter: &mut Painter, camera: &Camera, draw: &Arc<Geometry>) {
+    let reference = match (&draw.reference, draw.last_plane) {
+        (Some(r), _) => (&*r.draw, r.triangle, r.plane),
+        (None, Some((triangle, plane))) if !draw.frozen => (&**draw, triangle, plane),
+        _ => return,
+    };
+
+    let (source, triangle, plane) = reference;
+    let (w, h) = (EFB_WIDTH as f32, EFB_HEIGHT as f32);
+    let grid_stroke = fade(REFERENCE, 0.35);
+
+    for i in 0..=8 {
+        let x = w * i as f32 / 8.0;
+        let y = h * i as f32 / 8.0;
+
+        for segment in [
+            [Vec3::new(x, 0.0, 0.0), Vec3::new(x, h, 0.0)],
+            [Vec3::new(0.0, y, 0.0), Vec3::new(w, y, 0.0)],
+        ] {
+            let line = segment.map(|p| camera.project(self::on_plane(p, plane)).0);
+            painter.line(line[0], line[1], 0.8, grid_stroke);
         }
     }
+
+    let xy: Vec<_> = source
+        .projected_vertices(triangle)
+        .iter()
+        .map(|p| camera.project(p.screen).0)
+        .collect();
+
+    if xy.is_empty() {
+        return;
+    }
+
+    painter.polygon_stroke(&xy, 2.0, REFERENCE);
+
+    let sum = xy.iter().fold(Vec2::ZERO, |sum, p| sum + *p);
+    let center = v2(sum.x / xy.len() as f32, sum.y / xy.len() as f32);
+    let label = center + v2(20.0, 26.0);
+
+    painter.circle(center, 6.0, false, 1.5, REFERENCE);
+    painter.line(center, label, 1.0, REFERENCE);
+    painter.text(label, false, format!("Reference {:06X}", source.location.offset), TEXT_SIZE, REFERENCE);
+}
+
+fn draw_bound_labels(painter: &mut Painter, rect: Rect, selected_bounds: [Bounds; 2]) {
+    let area = Rect {
+        x: rect.x + 6.0,
+        y: rect.y + 6.0,
+        w: (rect.w - 12.0).max(1.0),
+        h: (rect.h - 12.0).max(1.0),
+    };
+
+    for (bounds, text, color) in [
+        (selected_bounds[0], "Original depth", OWN),
+        (selected_bounds[1], "Frozen depth", FROZEN),
+    ] {
+        if !bounds.is_finite() {
+            continue;
+        }
+
+        let width = text_width(text, TEXT_SIZE);
+        let x = bounds.center_x() - width * 0.5;
+        let y = bounds.min_y - TEXT_SIZE - 8.0;
+
+        let position = v2(
+            x.clamp(area.x, (area.x + area.w - width).max(area.x)),
+            y.clamp(area.y, (area.y + area.h - TEXT_SIZE).max(area.y)),
+        );
+
+        status_label(painter, position, text, TEXT_SIZE, color);
+    }
+}
+
+fn status_label(painter: &mut Painter, position: Vec2, text: &str, size: f32, color: Color) {
+    let width = text_width(text, size);
+
+    painter.rect_filled(
+        Rect {
+            x: position.x - 3.0,
+            y: position.y - 1.0,
+            w: width + 6.0,
+            h: size * 1.2 + 2.0,
+        },
+        Color(0, 0, 0, 200),
+        2.0,
+    );
+    painter.text(position, false, text, size, color);
+}
+
+fn draw_probe(painter: &mut Painter, camera: &Camera, draw: &Geometry, original: Vec3) -> String {
+    let incoming = if draw.frozen {
+        let Some(reference) = &draw.reference else {
+            return "Reference plane unavailable".into();
+        };
+
+        let incoming = self::on_plane(original, reference.plane);
+
+        let original_xy = camera.project(original).0;
+        let incoming_xy = camera.project(incoming).0;
+
+        painter.dashed(original_xy, incoming_xy, 1.5, OWN, 5.0, 4.0);
+        painter.circle(original_xy, 4.0, false, 1.5, OWN);
+
+        incoming
+    } else {
+        original
+    };
+
+    let incoming_z = incoming.z.clamp(0.0, DEPTH_24_BIT_MAX) as u32;
+    let incoming_xy = camera.project(incoming).0;
+
+    let Some(depth) = draw.depth_before.get().and_then(Option::as_ref) else {
+        painter.circle(incoming_xy, 4.0, false, 1.5, GRAY);
+        return "Depth snapshot unavailable".into();
+    };
+
+    let (x, y) = (original.x as usize, original.y as usize);
+
+    let Some(&stored_z) = depth.get(y * EFB_WIDTH as usize + x) else {
+        return "Outside depth snapshot".into();
+    };
+
+    let func = draw.zmode.func();
+
+    let (result, color, status) = if !draw.zmode.enable() {
+        ("TEST OFF", GRAY, "Depth test off".to_string())
+    } else if draw.z_texture {
+        ("Z-TEXTURE", GRAY, "Z-texture: comparison unavailable".to_string())
+    } else {
+        let (result, color) = if self::depth_passes(func, incoming_z, stored_z) {
+            ("PASS", Color(144, 238, 144, 255))
+        } else {
+            ("FAIL", Color(255, 99, 71, 255))
+        };
+
+        let status = match func {
+            CompareFunc::Never | CompareFunc::Always => format!("{result} ({})", self::compare_symbol(func)),
+            _ => format!(
+                "{result} (incoming {incoming_z} {} stored {stored_z})",
+                self::compare_symbol(func)
+            ),
+        };
+
+        (result, color, status)
+    };
+
+    let stored_xy = camera.project(Vec3::new(original.x, original.y, stored_z as f32)).0;
+
+    painter.line(incoming_xy, stored_xy, 2.5, Color::BLACK);
+    painter.line(incoming_xy, stored_xy, 1.5, color);
+    painter.circle(incoming_xy, 4.0, true, 0.0, color);
+    painter.circle(stored_xy, 5.0, false, 2.0, color);
+
+    painter.text(incoming_xy + v2(10.0, -10.0), true, result, TEXT_SIZE, color);
+    painter.text(stored_xy + v2(10.0, 10.0), false, "Stored", TEXT_SIZE, color);
+
+    status
+}
+
+fn button(cell: &DepthCell, label: &str, enabled: bool, apply: impl Fn(&mut DepthView) + 'static) -> View {
+    let cell = cell.clone();
+
+    let mut modifier = Modifier::new()
+        .padding_values(PaddingValues {
+            left: Dp(6.0),
+            right: Dp(6.0),
+            top: Dp(3.0),
+            bottom: Dp(3.0),
+        })
+        .background(Color(60, 60, 68, 255))
+        .border(Dp(1.0), Color(90, 90, 100, 255), Dp(3.0))
+        .clip_rounded(Dp(3.0));
+
+    if enabled {
+        modifier = modifier
+            .clickable()
+            .cursor(CursorIcon::Pointer)
+            .on_click(move || {
+                apply(&mut cell.borrow_mut());
+                request_frame();
+            });
+    }
+
+    UxBox(modifier).child(Text(label.to_owned()).size(Sp(12.0)).color(if enabled {
+        Color::WHITE
+    } else {
+        Color(120, 120, 120, 255)
+    }))
+}
+
+fn checkbox(
+    cell: &DepthCell,
+    label: &str,
+    enabled: bool,
+    checked: bool,
+    color: Color,
+    apply: impl Fn(&mut DepthView) + 'static,
+) -> View {
+    let cell = cell.clone();
+    let mark = if checked { "[x]" } else { "[ ]" };
+
+    let mut modifier = Modifier::new();
+
+    if enabled {
+        modifier = modifier
+            .clickable()
+            .cursor(CursorIcon::Pointer)
+            .on_click(move || {
+                apply(&mut cell.borrow_mut());
+                request_frame();
+            });
+    }
+
+    UxBox(modifier).child(
+        Text(format!("{mark} {label}"))
+            .size(Sp(12.0))
+            .color(if enabled { color } else { GRAY }),
+    )
 }

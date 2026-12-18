@@ -1,6 +1,11 @@
-use egui::Context;
-use egui_phosphor::variants::regular as icons;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use recko::flipper::gx::recorder::{FifoRecorder, RecorderState};
+use repose_core::{AlignItems, Dp, Modifier, Sp, View};
+use repose_ui::{Column, Row, Text, TextFieldState, TextStyle, ViewExt};
+
+use super::{ActionQueue, WindowAction, caption, mono, push_action, separator, text_input, wide_button};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FifoRecorderAction {
@@ -19,73 +24,57 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn show_fifo_recorder(
-    ctx: &Context,
-    open: &mut bool,
+pub fn fifo_window(
     recorder: Option<&FifoRecorder>,
-    path_input: &mut String,
+    path_input: &Rc<RefCell<TextFieldState>>,
     last_result: &str,
-    action: &mut Option<FifoRecorderAction>,
-) {
-    egui::Window::new("FIFO Recorder")
-        .open(open)
-        .resizable(false)
-        .default_size(egui::vec2(240.0, 0.0))
-        .show(ctx, |ui| {
-            ui.set_min_width(220.0);
-            let btn_size = egui::vec2(ui.available_width(), 0.0);
+    actions: &ActionQueue,
+) -> View {
+    let body = match recorder {
+        None => {
+            let can_record = !path_input.borrow().text.trim().is_empty();
+            let record_actions = actions.clone();
 
-            match recorder {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.label("Output:");
-                        egui::TextEdit::singleline(path_input)
-                            .desired_width(160.0)
-                            .font(egui::TextStyle::Monospace)
-                            .show(ui);
-                    });
+            Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+                Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER))
+                    .child((Text("Output:".to_owned()).size(Sp(12.0)), text_input(path_input, 160.0))),
+                wide_button("Record", can_record, move || {
+                    push_action(&record_actions, WindowAction::FifoRecorder(FifoRecorderAction::Start))
+                }),
+                caption("Starts at the next presented frame"),
+            ))
+        }
+        Some(rec) => {
+            let state_label = match rec.state() {
+                RecorderState::Waiting => "waiting for a frame",
+                RecorderState::Recording => "recording",
+                RecorderState::Done => "finishing",
+            };
+            let stop_actions = actions.clone();
+            let cancel_actions = actions.clone();
 
-                    if ui
-                        .add_enabled(
-                            !path_input.trim().is_empty(),
-                            egui::Button::new(format!("{} Record", icons::RECORD)).min_size(btn_size),
-                        )
-                        .clicked()
-                    {
-                        *action = Some(FifoRecorderAction::Start);
-                    }
-                    ui.label(egui::RichText::new("Starts at the next presented frame").small().weak());
-                }
-                Some(rec) => {
-                    let state_label = match rec.state() {
-                        RecorderState::Waiting => "waiting for a frame",
-                        RecorderState::Recording => "recording",
-                        RecorderState::Done => "finishing",
-                    };
-                    ui.label(format!("{} {state_label}", icons::RECORD));
-                    ui.label(format!("frames: {}", rec.frames_recorded()));
-                    ui.label(format!("stream: {}", human_bytes(rec.fifo_bytes())));
-                    ui.label(format!("memory: {}", human_bytes(rec.update_bytes())));
+            Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+                Text(state_label.to_owned()).size(Sp(12.0)).color(super::OK_GREEN),
+                mono(format!("frames: {}", rec.frames_recorded())),
+                mono(format!("stream: {}", human_bytes(rec.fifo_bytes()))),
+                mono(format!("memory: {}", human_bytes(rec.update_bytes()))),
+                separator(),
+                wide_button("Stop & Save", true, move || {
+                    push_action(&stop_actions, WindowAction::FifoRecorder(FifoRecorderAction::Stop))
+                }),
+                wide_button("Cancel", true, move || {
+                    push_action(&cancel_actions, WindowAction::FifoRecorder(FifoRecorderAction::Cancel))
+                }),
+            ))
+        }
+    };
 
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new(format!("{} Stop & Save", icons::STOP)).min_size(btn_size))
-                        .clicked()
-                    {
-                        *action = Some(FifoRecorderAction::Stop);
-                    }
-                    if ui
-                        .add(egui::Button::new(format!("{} Cancel", icons::TRASH)).min_size(btn_size))
-                        .clicked()
-                    {
-                        *action = Some(FifoRecorderAction::Cancel);
-                    }
-                }
-            }
-
-            if !last_result.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new(last_result).small());
-            }
-        });
+    Column(Modifier::new().fill_max_width().gap(Dp(4.0))).child((
+        body,
+        if last_result.is_empty() {
+            super::empty()
+        } else {
+            Column(Modifier::new().gap(Dp(4.0))).child((separator(), caption(last_result.to_owned())))
+        },
+    ))
 }

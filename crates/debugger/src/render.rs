@@ -1,508 +1,291 @@
-use backend_wgpu::capture::{self, CaptureRequest, ScreenshotControl};
-use dbglib::EmulatorState;
-use egui::ViewportId;
-use recko::system::{System, SystemId};
-use std::sync::Arc;
-use winit::window::Window;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
-use crate::debugger::DebuggerUi;
+use backend_wgpu::capture;
+use backend_wgpu::sink::{Renderer, TargetAspect, ThreadedSink};
+use repose_core::{Modifier, PaintCallbackInfo, View};
+use repose_render_wgpu::{Callback, CallbackRenderPass, CallbackResources, ScreenDescriptor, WgpuCallback};
+use repose_ui::Embedded;
 
-pub struct RenderState {
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    renderer: backend_wgpu::sink::Renderer,
-    pub egui_ctx: egui::Context,
-    pub egui_renderer: egui_wgpu::Renderer,
-    pub egui_winit: egui_winit::State,
-    screenshots: ScreenshotControl,
+pub const CAPTURE_NONE: u8 = 0;
+pub const CAPTURE_GAME: u8 = 1;
+pub const CAPTURE_FULL: u8 = 2;
+#[cfg(feature = "renderdoc-capture")]
+pub const CAPTURE_RENDERDOC: u8 = 3;
+
+/// GPU state shared between the debugger shell and the XFB paint callback.
+/// The renderer is created lazily from the Repose device in `prepare`, and the
+/// matching emulator sink is handed back to the shell on the next frame.
+pub struct SharedRender {
+    pub renderer: Mutex<Option<Renderer>>,
+    pub pending_sink: Mutex<Option<ThreadedSink>>,
+    pub target_aspect: TargetAspect,
+    pub upscale: u32,
+    pub capture: AtomicU8,
 }
 
-impl RenderState {
-    pub fn new(
-        window: Arc<Window>,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        surface: wgpu::Surface<'static>,
-        surface_config: wgpu::SurfaceConfiguration,
-        renderer: backend_wgpu::sink::Renderer,
-        _present_mode: wgpu::PresentMode,
-    ) -> Self {
-        let egui_ctx = egui::Context::default();
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        fonts
-            .font_data
-            .insert("phosphor-fill".into(), egui_phosphor::Variant::Fill.font_data().into());
-        fonts.families.insert(
-            egui::FontFamily::Name("phosphor-fill".into()),
-            vec!["phosphor-fill".into()],
-        );
-        egui_ctx.set_fonts(fonts);
-        egui_ctx.global_style_mut(|style| {
-            let f = &style.visuals.window_fill;
-            style.visuals.window_fill = egui::Color32::from_rgba_unmultiplied(f.r(), f.g(), f.b(), 240);
-        });
-        let egui_renderer =
-            egui_wgpu::Renderer::new(&device, surface_config.format, egui_wgpu::RendererOptions::default());
-        let egui_winit = egui_winit::State::new(egui_ctx.clone(), ViewportId::ROOT, window.as_ref(), None, None, None);
-
-        RenderState {
-            surface,
-            surface_config,
-            device,
-            queue,
-            renderer,
-            egui_ctx,
-            egui_renderer,
-            egui_winit,
-            screenshots: ScreenshotControl::new(),
+impl SharedRender {
+    pub fn new(target_aspect: TargetAspect, upscale: u32) -> Self {
+        Self {
+            renderer: Mutex::new(None),
+            pending_sink: Mutex::new(None),
+            target_aspect,
+            upscale,
+            capture: AtomicU8::new(CAPTURE_NONE),
         }
     }
 
-    pub fn request_screenshot(&mut self, req: CaptureRequest) {
-        self.screenshots.request(req);
+    pub fn request_capture(&self, kind: u8) {
+        self.capture.store(kind, Ordering::Relaxed);
+    }
+}
+
+const BLIT_WGSL: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
+    var corners = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = corners[index];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+    return out;
+}
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_smp: sampler;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(src_tex, src_smp, in.uv);
+}
+"#;
+
+struct GameViewGpu {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+}
+
+pub struct GameView {
+    shared: Arc<SharedRender>,
+}
+
+impl GameView {
+    pub fn view(shared: Arc<SharedRender>) -> View {
+        Embedded(Modifier::new().fill_max_size(), Callback::new(Self { shared }))
+    }
+}
+
+impl WgpuCallback for GameView {
+    fn resource_key(&self) -> Option<&str> {
+        Some("recko.debugger")
     }
 
-    #[cfg(feature = "renderdoc-capture")]
-    pub fn request_renderdoc_capture(&self) {
-        self.renderer.capture_next_renderdoc_emulated_frame();
-    }
-
-    pub fn resize(&mut self, window: &Window, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &ScreenDescriptor,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let size = [screen.size_in_pixels[0].max(1), screen.size_in_pixels[1].max(1)];
+        let format = screen.target_format;
+        let samples = screen.sample_count.max(1);
+        let stale = resources
+            .get::<GameViewGpu>()
+            .is_none_or(|gpu| gpu.size != size || gpu.format != format || gpu.samples != samples);
+        if stale {
+            resources.insert(build_gpu(device, size, format, samples));
         }
-        let (sw, sh) = backend_wgpu::sink::snap_size_to_aspect((width, height), self.renderer.target_aspect());
-        if (sw, sh) != (width, height) {
-            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(sw, sh));
+
+        let mut slot = self.shared.renderer.lock().unwrap();
+        if slot.is_none() {
+            let (renderer, sink) = Renderer::new(
+                device.clone(),
+                queue.clone(),
+                format,
+                self.shared.target_aspect,
+                self.shared.upscale,
+            );
+            renderer.set_frame_ready_callback(|_| repose_core::request_frame_globally());
+            *self.shared.pending_sink.lock().unwrap() = Some(sink);
+            *slot = Some(renderer);
         }
-        self.surface_config.width = sw;
-        self.surface_config.height = sh;
-        self.surface.configure(&self.device, &self.surface_config);
+
+        if let Some(renderer) = slot.as_ref() {
+            if let Some(gpu) = resources.get::<GameViewGpu>() {
+                renderer.blit_into_encoder(
+                    encoder,
+                    &gpu.view,
+                    (size[0], size[1]),
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                );
+            }
+
+            match self.shared.capture.swap(CAPTURE_NONE, Ordering::Relaxed) {
+                CAPTURE_NONE => {}
+                #[cfg(feature = "renderdoc-capture")]
+                CAPTURE_RENDERDOC => renderer.capture_next_renderdoc_emulated_frame(),
+                _ => {
+                    if let Some(captured) = renderer.capture_xfb() {
+                        capture::save_png_async(capture::timestamped_path("game"), captured, true);
+                    }
+                }
+            }
+        }
+
+        Vec::new()
     }
 
-    pub fn render<const SYSTEM: SystemId>(
-        &mut self,
-        emulator: &mut System<SYSTEM>,
-        debugger_ui: &mut DebuggerUi,
-        window: &Window,
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        render_pass: &mut CallbackRenderPass<'_, '_>,
+        resources: &CallbackResources,
     ) {
-        if let Some(open) = debugger_ui.dvd_cover_open.take() {
-            if open {
-                emulator.open_cover();
-            } else {
-                emulator.close_cover();
-            }
-        }
-
-        // Drain Lua log messages from the script host. `drain_logs` is on the
-        // generic `Host` trait so this works regardless of system. Loading a
-        // new Lua script is handled by the App, since `LuaHost` only impls
-        // `Host<{ GC }>`.
-        if debugger_ui.show_lua
-            && let Some(ref mut host) = emulator.hook_host
-        {
-            debugger_ui.lua_log.extend(host.drain_logs());
-        }
-
-        debugger_ui.debugger.tick(emulator);
-
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            status => {
-                eprintln!("surface error: {status:?}");
-                return;
-            }
+        let Some(gpu) = resources.get::<GameViewGpu>() else {
+            return;
         };
-        let view = frame.texture.create_view(&Default::default());
-        let pending_capture = self.screenshots.take_pending();
-
-        // Blit the latest XFB output from the renderer worker to the swapchain.
-        self.renderer.blit(
-            &self.queue,
-            &view,
-            (self.surface_config.width, self.surface_config.height),
+        let viewport = info.viewport;
+        render_pass.set_viewport(
+            viewport.x,
+            viewport.y,
+            viewport.w.max(1.0),
+            viewport.h.max(1.0),
+            0.0,
+            1.0,
         );
-
-        // Capture the game-only screen before the egui overlay is drawn. Reads
-        // the swapchain instead of the XFB directly so the blit's fullscreen
-        // sample resolves any partial-update state in the XFB accumulator.
-        if let CaptureRequest::GameOnly = pending_capture
-            && let Some(cap) = capture::capture_texture(&self.device, &self.queue, &frame.texture)
-        {
-            capture::save_png_async(capture::timestamped_path("game"), cap, true);
-        }
-
-        let cpu = &emulator.gekko;
-        let mmio = &emulator.mmio;
-        let gx = &emulator.gx;
-
-        let raw_input = self.egui_winit.take_egui_input(window);
-        let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
-            let ctx = ui.ctx().clone();
-            if let Some((_, message)) = debugger_ui
-                .input_notice
-                .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(3))
-            {
-                egui::Window::new("Wii input")
-                    .title_bar(false)
-                    .resizable(false)
-                    .movable(false)
-                    .anchor(egui::Align2::CENTER_TOP, [0.0, 32.0])
-                    .show(&ctx, |ui| {
-                        ui.label(message);
-                    });
-            }
-
-            egui::Panel::top("menu_bar").show_inside(ui, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
-                    ui.menu_button("Emulator", |ui| {
-                        let is_paused = debugger_ui.debugger.state() == EmulatorState::Paused;
-                        let is_running = debugger_ui.debugger.state() == EmulatorState::Running;
-
-                        use egui_phosphor::regular as icons;
-                        if ui
-                            .add_enabled(is_paused, egui::Button::new(format!("{} Continue", icons::PLAY)))
-                            .clicked()
-                        {
-                            debugger_ui.debugger.set_state(EmulatorState::Running);
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(is_running, egui::Button::new(format!("{} Pause", icons::PAUSE)))
-                            .clicked()
-                        {
-                            debugger_ui.debugger.set_state(EmulatorState::Paused);
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(
-                                is_paused,
-                                egui::Button::new(format!("{} Step CPU", icons::SKIP_FORWARD)),
-                            )
-                            .clicked()
-                        {
-                            debugger_ui.debugger.set_state(EmulatorState::Step);
-                            ui.close();
-                        }
-                        if ui.button(format!("{} Run Until VSync", icons::FAST_FORWARD)).clicked() {
-                            debugger_ui.debugger.set_state(EmulatorState::RunUntilVsync);
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(
-                                is_paused,
-                                egui::Button::new(format!("{} Run Until DSP", icons::FAST_FORWARD)),
-                            )
-                            .clicked()
-                        {
-                            debugger_ui.debugger.set_state(EmulatorState::RunUntilDsp);
-                            ui.close();
-                        }
-
-                        ui.separator();
-
-                        if ui.button(format!("{} Save State (F5)", icons::FLOPPY_DISK)).clicked() {
-                            debugger_ui.save_state_requested = true;
-                            ui.close();
-                        }
-                        if ui.button(format!("{} Load State (F7)", icons::FOLDER_OPEN)).clicked() {
-                            debugger_ui.load_state_requested = true;
-                            ui.close();
-                        }
-
-                        if !debugger_ui.savestate_last_result.is_empty() {
-                            ui.separator();
-                            ui.label(debugger_ui.savestate_last_result.as_str());
-                        }
-                    });
-
-                    ui.menu_button("Windows", |ui| {
-                        ui.checkbox(&mut debugger_ui.show_cpu, "CPU");
-                        ui.checkbox(&mut debugger_ui.show_callstack, "Call Stack");
-                        ui.checkbox(&mut debugger_ui.show_dsp, "DSP");
-                        ui.checkbox(&mut debugger_ui.show_gx_state, "GX");
-                        ui.checkbox(&mut debugger_ui.show_mmio, "MMIO");
-                        ui.checkbox(&mut debugger_ui.show_dvd, "DVD");
-                        ui.checkbox(&mut debugger_ui.show_exi, "EXI");
-                        ui.checkbox(&mut debugger_ui.show_irqs, "IRQ");
-                        ui.checkbox(&mut debugger_ui.show_controls, "Controls");
-                        ui.checkbox(&mut debugger_ui.show_breakpoints, "Breakpoints");
-                        ui.checkbox(&mut debugger_ui.show_fifo_recorder, "FIFO Recorder");
-                        ui.checkbox(&mut debugger_ui.show_lua, "Lua");
-                    });
-
-                    ui.menu_button("Help", |ui| {
-                        ui.checkbox(&mut debugger_ui.show_about, "About");
-                    });
-                });
-            });
-
-            if debugger_ui.show_cpu {
-                dbglib::windows::cpu::show_cpu(
-                    &ctx,
-                    &mut debugger_ui.show_cpu,
-                    cpu,
-                    mmio,
-                    debugger_ui.symbols.as_ref(),
-                    debugger_ui.debugger.breakpoints(),
-                );
-            }
-            if debugger_ui.show_callstack {
-                dbglib::windows::callstack::show_callstack(
-                    &ctx,
-                    &mut debugger_ui.show_callstack,
-                    cpu,
-                    mmio,
-                    debugger_ui.symbols.as_ref(),
-                );
-            }
-            if debugger_ui.show_dsp {
-                dbglib::windows::dsp::show_dsp(&ctx, &mut debugger_ui.show_dsp, &emulator.dsp);
-            }
-            if debugger_ui.show_controls {
-                let mut start_trace = false;
-                let mut stop_trace = false;
-                let mut start_dsp_trace = false;
-                let mut stop_dsp_trace = false;
-                let tracing = debugger_ui.debugger.is_tracing();
-                let dsp_tracing = debugger_ui.debugger.is_dsp_tracing();
-                let mut state = debugger_ui.debugger.state();
-                dbglib::windows::controls::show_controls(
-                    &ctx,
-                    &mut debugger_ui.show_controls,
-                    &mut state,
-                    &mut debugger_ui.run_until_addr_input,
-                    &mut debugger_ui.dvd_cover_open,
-                    tracing,
-                    &mut start_trace,
-                    &mut stop_trace,
-                    dsp_tracing,
-                    &mut start_dsp_trace,
-                    &mut stop_dsp_trace,
-                );
-                debugger_ui.debugger.set_state(state);
-                if start_trace {
-                    debugger_ui.start_trace();
-                }
-                if stop_trace {
-                    debugger_ui.stop_trace();
-                }
-                if start_dsp_trace {
-                    debugger_ui.start_dsp_trace();
-                }
-                if stop_dsp_trace {
-                    debugger_ui.stop_dsp_trace();
-                }
-            }
-            if debugger_ui.show_gx_state {
-                dbglib::windows::gx::show_gx(
-                    &ctx,
-                    &mut debugger_ui.show_gx_state,
-                    gx,
-                    mmio,
-                    &mut debugger_ui.gx_invalidate_requested,
-                    &mut debugger_ui.gx_dump_requested,
-                    &mut debugger_ui.freecam,
-                );
-            }
-            debugger_ui.freecam.update_input(&ctx);
-            if debugger_ui.show_mmio {
-                dbglib::windows::mmio::show_mmio(
-                    &ctx,
-                    &mut debugger_ui.show_mmio,
-                    &mut debugger_ui.memory_base,
-                    &mut debugger_ui.memory_addr_input,
-                    mmio,
-                );
-            }
-            if debugger_ui.show_dvd {
-                dbglib::windows::dvd::show_dvd(&ctx, &mut debugger_ui.show_dvd, &emulator.di);
-            }
-            if debugger_ui.show_exi {
-                dbglib::windows::exi::show_exi(&ctx, &mut debugger_ui.show_exi, &emulator.exi);
-            }
-            if debugger_ui.show_irqs {
-                dbglib::windows::irq::show_irq(&ctx, &mut debugger_ui.show_irqs, &emulator.gekko, &emulator.pi);
-            }
-            if debugger_ui.show_breakpoints {
-                dbglib::windows::breakpoints::show_breakpoints(
-                    &ctx,
-                    &mut debugger_ui.show_breakpoints,
-                    &mut debugger_ui.debugger,
-                    &mut debugger_ui.breakpoint_addr_input,
-                );
-            }
-            if debugger_ui.show_fifo_recorder {
-                let mut action = None;
-                dbglib::windows::fifo::show_fifo_recorder(
-                    &ctx,
-                    &mut debugger_ui.show_fifo_recorder,
-                    gx.recorder.as_deref(),
-                    &mut debugger_ui.fifo_path_input,
-                    &debugger_ui.fifo_last_result,
-                    &mut action,
-                );
-                debugger_ui.fifo_action = debugger_ui.fifo_action.or(action);
-            }
-            if debugger_ui.show_about {
-                dbglib::windows::about::show_about(&ctx, &mut debugger_ui.show_about);
-            }
-            if debugger_ui.show_lua {
-                let mut load_script = false;
-                let mut clear_log = false;
-                dbglib::windows::lua::show_lua(
-                    &ctx,
-                    &mut debugger_ui.show_lua,
-                    &mut debugger_ui.lua_source,
-                    &debugger_ui.lua_log,
-                    &mut load_script,
-                    &mut clear_log,
-                );
-                if clear_log {
-                    debugger_ui.lua_log.clear();
-                }
-                if load_script {
-                    debugger_ui.lua_load_pending = true;
-                }
-            }
-        });
-
-        match debugger_ui.fifo_action.take() {
-            Some(dbglib::windows::fifo::FifoRecorderAction::Start) => {
-                emulator.gx.recorder = Some(Box::new(recko::flipper::gx::recorder::FifoRecorder::new()));
-                debugger_ui.fifo_last_result = "recording until stopped".to_string();
-            }
-            Some(dbglib::windows::fifo::FifoRecorderAction::Stop) => {
-                if let Some(rec) = emulator.gx.recorder.as_deref_mut() {
-                    rec.request_stop();
-                }
-            }
-            Some(dbglib::windows::fifo::FifoRecorderAction::Cancel) => {
-                emulator.gx.recorder = None;
-                debugger_ui.fifo_last_result = "recording cancelled".to_string();
-            }
-            None => {}
-        }
-
-        if emulator
-            .gx
-            .recorder
-            .as_deref()
-            .is_some_and(|r| r.state() == recko::flipper::gx::recorder::RecorderState::Done)
-        {
-            let rec = emulator.gx.recorder.take().unwrap();
-            let file = rec.into_file();
-            let frame_count = file.frames.len();
-            if frame_count == 0 {
-                debugger_ui.fifo_last_result = "no frames recorded, nothing saved".to_string();
-            } else {
-                let path = std::path::PathBuf::from(debugger_ui.fifo_path_input.trim());
-                debugger_ui.fifo_last_result = match file.save(&path) {
-                    Ok(()) => format!("saved {frame_count} frames to {}", path.display()),
-                    Err(e) => format!("save failed: {e}"),
-                };
-            }
-        }
-
-        if std::mem::take(&mut debugger_ui.save_state_requested) {
-            debugger_ui.savestate_last_result = match emulator.save_state_to_file(&debugger_ui.savestate_path) {
-                Ok(()) => format!("state saved to {}", debugger_ui.savestate_path.display()),
-                Err(err) => format!("state save failed: {err}"),
-            };
-        }
-
-        if std::mem::take(&mut debugger_ui.load_state_requested) {
-            debugger_ui.savestate_last_result = match emulator.load_state_from_file(&debugger_ui.savestate_path) {
-                Ok(()) => format!("state loaded from {}", debugger_ui.savestate_path.display()),
-                Err(err) => format!("state load failed: {err}"),
-            };
-        }
-
-        if std::mem::take(&mut debugger_ui.gx_invalidate_requested) {
-            emulator.gx.texture_hashes.clear();
-            emulator.render_sink.exec(recko::host::GxAction::InvalidateCaches);
-        }
-
-        if let Some((matrix, enabled)) = debugger_ui.freecam.take_action() {
-            emulator
-                .render_sink
-                .exec(recko::host::GxAction::SetFreelook { matrix, enabled });
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if std::mem::take(&mut debugger_ui.gx_dump_requested) {
-            emulator.render_sink.exec(recko::host::GxAction::DumpTextures {
-                dir: std::path::PathBuf::from("textures"),
-            });
-        }
-
-        self.egui_winit
-            .handle_platform_output(window, full_output.platform_output);
-
-        let screen_desc = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.surface_config.width, self.surface_config.height],
-            pixels_per_point: window.scale_factor() as f32,
-        };
-        let tris = self
-            .egui_ctx
-            .tessellate(full_output.shapes, screen_desc.pixels_per_point);
-
-        for (id, delta) in full_output.textures_delta.set {
-            self.egui_renderer.update_texture(&self.device, &self.queue, id, &delta);
-        }
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.egui_renderer
-            .update_buffers(&self.device, &self.queue, &mut encoder, &tris, &screen_desc);
-        {
-            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.egui_renderer
-                .render(&mut rpass.forget_lifetime(), &tris, &screen_desc);
-        }
-        self.queue.submit([encoder.finish()]);
-
-        for id in full_output.textures_delta.free {
-            self.egui_renderer.free_texture(&id);
-        }
-
-        if let CaptureRequest::FullWindow = pending_capture
-            && let Some(cap) = capture::capture_texture(&self.device, &self.queue, &frame.texture)
-        {
-            capture::save_png_async(capture::timestamped_path("full"), cap, true);
-        }
-
-        #[cfg(feature = "renderdoc-capture")]
-        self.submit_swapchain_present_marker();
-        frame.present();
+        render_pass.set_pipeline(&gpu.pipeline);
+        render_pass.set_bind_group(0, &gpu.bind, &[]);
+        render_pass.draw(0..3, 0..1);
     }
+}
 
-    #[cfg(feature = "renderdoc-capture")]
-    fn submit_swapchain_present_marker(&self) {
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("swapchain_present_marker_encoder"),
-        });
-        encoder.push_debug_group("Swapchain Present");
-        encoder.insert_debug_marker("SurfaceTexture::present follows this marker");
-        encoder.pop_debug_group();
-        self.queue.submit([encoder.finish()]);
+fn build_gpu(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat, samples: u32) -> GameViewGpu {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("recko_debugger_target"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&Default::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("recko_debugger_sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("recko_debugger_blit_layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("recko_debugger_blit_bind"),
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("recko_debugger_blit"),
+        source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("recko_debugger_blit_pl"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("recko_debugger_blit"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        // The repose callback pass carries a depth-stencil attachment, and
+        // the pipeline's format has to match it even when unused.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    GameViewGpu {
+        _texture: texture,
+        view,
+        bind,
+        pipeline,
+        size,
+        format,
+        samples,
     }
 }
