@@ -655,7 +655,7 @@ impl InlineSink {
                 frame_ns: u64,
                 draws: u64,
                 verts: u64,
-                prev: [u64; 19],
+                prev: [u64; 22],
             }
             static PERF: OnceLock<std::sync::Mutex<Perf>> = OnceLock::new();
             let perf = PERF.get_or_init(|| {
@@ -665,7 +665,7 @@ impl InlineSink {
                     frame_ns: 0,
                     draws: 0,
                     verts: 0,
-                    prev: [0; 19],
+                    prev: [0; 22],
                 })
             });
             let mut p = perf.lock().unwrap();
@@ -696,10 +696,13 @@ impl InlineSink {
                     gx.stats.submit_queue_ns.load(std::sync::atomic::Ordering::Relaxed),
                     gx.stats.staging_bytes.load(std::sync::atomic::Ordering::Relaxed),
                     gx.stats.staging_calls.load(std::sync::atomic::Ordering::Relaxed),
+                    s.draw_uniform_changes,
+                    s.frame_uniform_changes,
+                    s.potential_merged_draws,
                 ];
                 let d = |i: usize| cur[i].saturating_sub(p.prev[i]);
                 eprintln!(
-                    "recko-perf presents={} draws={} verts={} encoded={} passes={} submits={} cmdbufs={} binds={} pipes={} submitcpu_ms={:.2} encode_ms={:.2} writebacks={} pipechanges={} flush_ms={:.2} frame_ms={:.2} cache_spec={} cache_uber={} pending={} spec={} uber={} pack={} packMpx={:.2} write_ms={:.2} belt_ms={:.2} queue_ms={:.2} stagingMB={:.2} stagingcalls={}",
+                    "recko-perf presents={} draws={} verts={} encoded={} passes={} submits={} cmdbufs={} binds={} pipes={} submitcpu_ms={:.2} encode_ms={:.2} writebacks={} pipechanges={} flush_ms={:.2} frame_ms={:.2} cache_spec={} cache_uber={} pending={} spec={} uber={} pack={} packMpx={:.2} write_ms={:.2} belt_ms={:.2} queue_ms={:.2} stagingMB={:.2} stagingcalls={} drawchanges={} framechanges={} potential={}",
                     p.presents,
                     p.draws / 60,
                     p.verts / 60,
@@ -727,6 +730,9 @@ impl InlineSink {
                     d(16) as f64 / 1e6 / 60.0,
                     d(17) as f64 / 1e6 / 60.0,
                     d(18) / 60,
+                    d(19) / 60,
+                    d(20) / 60,
+                    d(21) / 60,
                 );
                 p.prev = cur;
                 p.flush_ns = 0;
