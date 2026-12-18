@@ -535,8 +535,8 @@ pub async fn run_install(sources: Sources, cfg: Config) -> Result<Config, String
         .map_err(|e| e.to_string())?
 }
 
-use repose_core::{AlignItems, JustifyContent, Modifier, PaddingValues, UnitExt, View};
-use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
+use repose_core::{AlignItems, JustifyContent, Modifier, PaddingValues, ScrollAxisBinding, UnitExt, View};
+use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 
 use crate::launcher::{Action, Actions};
 use crate::theme::Palette;
@@ -693,13 +693,22 @@ pub fn view(setup: &Setup, palette: &Palette, actions: &Actions) -> View {
             .padding(20.dp())
             .background(palette.bg_2)
             .border(1.dp(), palette.border_2, 12.dp()))
-        .child(Column(Modifier::new().gap(14.dp())).child(vec![
-            heading,
-            steps,
-            Scroll(Modifier::new().height(300.dp()).fill_max_width()).child(fields),
-            summary,
-            error,
-            controls,
-        ])),
+        .child(
+            Column(Modifier::new().gap(14.dp())).child(vec![
+                heading,
+                steps,
+                Box(Modifier::new()
+                    .height(300.dp())
+                    .fill_max_width()
+                    .vertical_scroll(ScrollAxisBinding {
+                        show_scrollbar: true,
+                        ..Default::default()
+                    }))
+                .child(fields),
+                summary,
+                error,
+                controls,
+            ]),
+        ),
     )
 }

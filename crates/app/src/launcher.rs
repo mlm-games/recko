@@ -5,8 +5,10 @@ use std::rc::Rc;
 use futures::stream::Stream;
 use futures::{FutureExt, StreamExt};
 
-use repose_core::{AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, UnitExt, View};
-use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, ZStack};
+use repose_core::{
+    AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, ScrollAxisBinding, UnitExt, View,
+};
+use repose_ui::{Box, Column, Text, TextFieldState, TextStyle, ViewExt, ZStack};
 
 use crate::cache::LibraryCache;
 use crate::config::{Config, WiiPresetId};
@@ -779,7 +781,11 @@ impl Launcher {
         let body = if games.is_empty() {
             game_row::empty_state(&palette, "No games found", "Add a game folder from the menu")
         } else {
-            Scroll(Modifier::new().fill_max_size()).child(list)
+            Box(Modifier::new().fill_max_size().vertical_scroll(ScrollAxisBinding {
+                show_scrollbar: true,
+                ..Default::default()
+            }))
+            .child(list)
         };
 
         let main = Column(Modifier::new().fill_max_size().background(palette.bg)).child(vec![

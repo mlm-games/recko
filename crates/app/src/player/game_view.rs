@@ -208,7 +208,15 @@ fn build_gpu(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat,
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
+        // The repose callback pass carries a depth-stencil attachment, and
+        // the pipeline's format has to match it even when unused.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState {
             count: samples,
             ..Default::default()

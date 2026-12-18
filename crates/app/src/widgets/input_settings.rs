@@ -203,8 +203,10 @@ pub fn pressed_button(fresh: u32) -> Option<Button> {
     Button::ALL.iter().copied().find(|b| fresh & b.mask() != 0)
 }
 
-use repose_core::{AlignItems, Modifier, PaddingValues, RenderContext as _RenderContext, UnitExt, View};
-use repose_ui::{Box, Column, Row, Scroll, Text, TextStyle, ViewExt};
+use repose_core::{
+    AlignItems, Modifier, PaddingValues, RenderContext as _RenderContext, ScrollAxisBinding, UnitExt, View,
+};
+use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 
 use crate::config::WiiPresetId;
 use crate::keybinds::{GC_KEY_TARGETS, HOTKEY_TARGETS, WII_KEY_TARGETS};
@@ -439,7 +441,14 @@ fn keyboard_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -
     Column(Modifier::new().gap(6.dp())).child(vec![
         Text("Keyboard".to_owned()).size(13.sp()).color(palette.text_dim),
         chips,
-        Scroll(Modifier::new().height(180.dp()).fill_max_width()).child(rows),
+        Box(Modifier::new()
+            .height(180.dp())
+            .fill_max_width()
+            .vertical_scroll(ScrollAxisBinding {
+                show_scrollbar: true,
+                ..Default::default()
+            }))
+        .child(rows),
     ])
 }
 
@@ -513,7 +522,14 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
 
     Column(Modifier::new().fill_max_size().padding(12.dp()).gap(10.dp())).child(vec![
         tabs,
-        Scroll(Modifier::new().weight(1.0).fill_max_width()).child(binds),
+        Box(Modifier::new()
+            .weight(1.0)
+            .fill_max_width()
+            .vertical_scroll(ScrollAxisBinding {
+                show_scrollbar: true,
+                ..Default::default()
+            }))
+        .child(binds),
         invert_rows,
         if tab == InputTab::Wii {
             Column(Modifier::new().gap(8.dp())).child(vec![
