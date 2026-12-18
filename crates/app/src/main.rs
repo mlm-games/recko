@@ -148,6 +148,7 @@ fn main() -> anyhow::Result<()> {
                             .iter()
                             .position(|index| *index == launcher.selected)
                             .unwrap_or(0);
+                        launcher.selected = filtered[pos];
                         if pressed(repose_core::input::PhysicalKey::ArrowDown) {
                             launcher.selected = filtered[(pos + 1) % filtered.len()];
                         }
