@@ -10,7 +10,10 @@ pub fn process(file: &str, output: Option<&str>, action: Action) {
         eprintln!("failed to read {}: {}", file, e);
         process::exit(1);
     });
-    assert_eq!(data.len(), IPL_ROM_SIZE);
+    if data.len() != IPL_ROM_SIZE {
+        eprintln!("IPL ROM must be {IPL_ROM_SIZE} bytes, got {}", data.len());
+        process::exit(1);
+    }
 
     let encoded = is_encoded(&data);
 

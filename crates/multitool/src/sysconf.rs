@@ -259,6 +259,9 @@ fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     if !s.len().is_multiple_of(2) {
         return Err(format!("hex string has an odd length ({})", s.len()));
     }
+    if !s.is_ascii() {
+        return Err("hex string contains non-ASCII characters".into());
+    }
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| format!("invalid hex: {e}")))
