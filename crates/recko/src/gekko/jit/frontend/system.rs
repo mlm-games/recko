@@ -516,9 +516,15 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                         builder.trunc(Type::I32, shifted)
                     }
                     924..=926 => builder.iconst(Type::I32, Spr::default().read(number as u32) as u64),
-                    _ => builder.get_state(
-                        self.registers.special[number].unwrap_or_else(|| panic!("unknown SPR {number} at {pc:#010X}")),
-                    ),
+                    _ => match self.registers.special[number] {
+                        Some(slot) => builder.get_state(slot),
+                        None => {
+                            // Same degradation as the interpreter: an
+                            // unmodelled SPR reads zero instead of aborting.
+                            tracing::warn!(number, pc = format!("{pc:#010X}"), "unknown SPR read");
+                            builder.iconst(Type::I32, 0)
+                        }
+                    },
                 };
 
                 builder.set_state(self.registers.general[instruction.rd() as usize], value);
@@ -549,11 +555,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     let ticks = builder.isub(current, offset);
                     let offset = builder.isub(next, ticks);
                     builder.set_state(self.registers.timebase_offset, offset);
-                } else {
-                    let slot = self.registers.special[number as usize]
-                        .unwrap_or_else(|| panic!("unknown SPR {number} at {pc:#010X}"));
-
+                } else if let Some(slot) = self.registers.special[number as usize] {
                     builder.set_state(slot, value);
+                } else {
+                    tracing::warn!(number, pc = format!("{pc:#010X}"), "unknown SPR write");
                 }
             }
             _ => return false,
