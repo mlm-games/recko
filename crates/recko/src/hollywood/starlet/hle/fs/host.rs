@@ -74,12 +74,19 @@ impl IosDevice for HostBackedFile {
                 return IPC_EINVAL;
             }
         };
-        ctx.mmio.phys_slice_mut(out_ptr, n).copy_from_slice(&buf[..n]);
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, n) else {
+            tracing::warn!(path = format!("{}", self.path.display()), "HostBackedFile: read target unmapped");
+            return IPC_EINVAL;
+        };
+        dst.copy_from_slice(&buf[..n]);
         n as i32
     }
 
     fn write(&mut self, ctx: &mut DeviceContext<'_>, in_ptr: u32, in_len: u32) -> i32 {
-        let buf = ctx.mmio.phys_slice(in_ptr, in_len as usize).to_vec();
+        let Some(src) = ctx.mmio.phys_slice_checked(in_ptr, in_len as usize) else {
+            return IPC_EINVAL;
+        };
+        let buf = src.to_vec();
         match self.file.write_all(&buf) {
             Ok(()) => in_len as i32,
             Err(err) => {

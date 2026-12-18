@@ -20,9 +20,17 @@ impl IosDevice for Immediate {
                 tracing::warn!(
                     device = &ctx.device_path,
                     cmd = format!("{cmd:#010X}"),
-                    in_buf = format!("{:02X?}", ctx.mmio.phys_slice(in_ptr, in_len as usize)),
+                    in_buf = ctx
+                .mmio
+                .phys_slice_checked(in_ptr, in_len as usize)
+                .map(|b| format!("{b:02X?}"))
+                .unwrap_or_default(),
                     in_len,
-                    out_buf = format!("{:02X?}", ctx.mmio.phys_slice(out_ptr, out_len as usize)),
+                    out_buf = ctx
+                .mmio
+                .phys_slice_checked(out_ptr, out_len as usize)
+                .map(|b| format!("{b:02X?}"))
+                .unwrap_or_default(),
                     out_len,
                     "STM_Immediate: unimplemented ioctl"
                 );
