@@ -416,15 +416,20 @@ fn rvz_unpack(src: &[u8], out_len: usize, data_offset: u64) -> Vec<u8> {
     let mut out_pos = 0usize;
 
     while out_pos < out_len {
-        let hdr = u32::from_be_bytes(src[cursor..cursor + 4].try_into().unwrap());
+        let Some(header) = src.get(cursor..cursor + 4) else { break };
+        let hdr = u32::from_be_bytes(header.try_into().unwrap());
         cursor += 4;
 
         let is_junk = (hdr & 0x8000_0000) != 0;
         let size = (hdr & 0x7FFF_FFFF) as usize;
+        if size == 0 || size > out_len - out_pos {
+            break;
+        }
 
         if is_junk {
+            let Some(seed_bytes) = src.get(cursor..cursor + 68) else { break };
             let mut seed = [0u8; 68];
-            seed.copy_from_slice(&src[cursor..cursor + 68]);
+            seed.copy_from_slice(seed_bytes);
             cursor += 68;
 
             let mut lfg = Lfg::new(&seed);
@@ -436,7 +441,8 @@ fn rvz_unpack(src: &[u8], out_len: usize, data_offset: u64) -> Vec<u8> {
             );
             lfg.get_bytes(&mut out[out_pos..out_pos + size]);
         } else {
-            out[out_pos..out_pos + size].copy_from_slice(&src[cursor..cursor + size]);
+            let Some(bytes) = src.get(cursor..cursor + size) else { break };
+            out[out_pos..out_pos + size].copy_from_slice(bytes);
             cursor += size;
         }
 

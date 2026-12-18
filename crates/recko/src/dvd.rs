@@ -145,6 +145,7 @@ pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     // Else it will get trapped inside restore_irq, right after mtmsr, executing in a loop
     // of the DVD dispatch handler which in turn re-issues the same command...
     const DI_TRANSFER_DELAY_US: u64 = 20; // Based off of vxpm and hazel (~10k cycles at GC clock)
+    sys.scheduler.cancel(crate::scheduler::Handler::DiTransferDone);
     sys.scheduler.schedule_in(
         crate::scheduler::microseconds_to_cycles(SYSTEM, DI_TRANSFER_DELAY_US),
         crate::scheduler::Handler::DiTransferDone,
@@ -289,6 +290,8 @@ impl DvdInterface {
         w.u32(self.cmdbuf1);
         w.u32(self.cmdbuf2);
         w.u32(self.immbuf);
+        w.bool(self.pending_device_error);
+        w.u32(self.drive_error);
     }
 
     pub fn load_state(
@@ -305,6 +308,8 @@ impl DvdInterface {
         self.cmdbuf1 = r.u32()?;
         self.cmdbuf2 = r.u32()?;
         self.immbuf = r.u32()?;
+        self.pending_device_error = r.bool()?;
+        self.drive_error = r.u32()?;
         Ok(())
     }
 }
