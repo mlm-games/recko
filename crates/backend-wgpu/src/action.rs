@@ -350,7 +350,7 @@ impl GxRenderer {
                         .iter()
                         .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == tid.ram_addr))
                 {
-                    self.flush_draws_keep_vertices(device);
+                    self.flush_draws_keep_vertices(device, queue);
                 }
                 if !keep_cached {
                     let stale: Vec<crate::EfbCopyKey> = self
@@ -463,7 +463,7 @@ impl GxRenderer {
                     .iter()
                     .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == id.ram_addr))
                 {
-                    self.flush_draws_keep_vertices(device);
+                    self.flush_draws_keep_vertices(device, queue);
                 }
 
                 let Some(entry) = self.efb_palette_entry(id.ram_addr, *width, *height) else {
@@ -532,7 +532,7 @@ impl GxRenderer {
                 );
             }
             GxAction::InvalidateStateCaches | GxAction::InvalidateCaches => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 let _ = self.submit_pending(queue);
                 self.texture_cache.clear();
                 let drained: Vec<_> = self.efb_copy_cache.drain().map(|(_, e)| (e.texture, e.view)).collect();
@@ -546,7 +546,7 @@ impl GxRenderer {
             }
             #[cfg(not(target_arch = "wasm32"))]
             GxAction::DumpTextures { dir } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.dump_textures(device, queue, dir);
             }
             GxAction::SetTexture {
@@ -570,14 +570,37 @@ impl GxRenderer {
 
             GxAction::Draw(draw) => {
                 let batch_state_changed = draw.state.is_some();
-                let first_record = self.scratch_draws.len();
                 if draw.raw.is_some() {
                     self.draw_fast_path_compatible = false;
                 }
+                let raw_offsets = draw
+                    .raw
+                    .as_deref()
+                    .map(|raw| {
+                        let to_words = |bytes: &[u8]| -> Vec<u32> {
+                            bytes
+                                .chunks(4)
+                                .map(|chunk| {
+                                    let mut word = [0u8; 4];
+                                    word[..chunk.len()].copy_from_slice(chunk);
+                                    u32::from_le_bytes(word)
+                                })
+                                .collect()
+                        };
+                        let src = self.raw_src.len() as u32;
+                        self.raw_src.extend(to_words(&raw.data));
+                        let xf = self.raw_xf.len() as u32;
+                        self.raw_xf.extend_from_slice(&raw.xf);
+                        let ram = self.raw_ram.len() as u32;
+                        self.raw_ram.extend(to_words(&raw.ram));
+                        [src, ram, xf]
+                    })
+                    .unwrap_or([0; 3]);
 
                 if let Some(state) = draw.state.as_ref() {
                     self.current_draw_state.clone_from(state);
-                    let shader_key = ShaderKey::from_draw(state, self.current_alpha_compare);
+                    let mut shader_key = ShaderKey::from_draw(state, self.current_alpha_compare);
+                    shader_key.raw_vertex = draw.raw.as_deref().map(|raw| raw.key);
                     self.current_shader_key = Some(shader_key);
                     self.current_specialization_key =
                         ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key);
@@ -705,9 +728,9 @@ impl GxRenderer {
                         mvp,
                         tex_dims,
                         tex_lod_bias: self.current_lod_bias,
-                        raw_src_offset: 0,
-                        raw_ram_offset: 0,
-                        raw_xf_offset: 0,
+                        raw_src_offset: raw_offsets[0],
+                        raw_ram_offset: raw_offsets[1],
+                        raw_xf_offset: raw_offsets[2],
                         _raw_pad: 0,
                     };
                     let draw_uniform_bytes = bytemuck::bytes_of(&draw_uniform);
@@ -796,19 +819,6 @@ impl GxRenderer {
                     self.draw_fast_path_compatible = true;
                 }
 
-                if let Some(raw) = draw.raw.as_deref() {
-                    let records = &self.scratch_draws[first_record..];
-                    if let (Some(first), Some(last)) = (records.first(), records.last()) {
-                        let start = first.packed_vertex_byte_offset;
-                        let end = last.packed_vertex_byte_offset + last.vertex_count * last.packed_vertex_stride;
-                        self.raw_vertex_jobs.push(crate::RawVertexJob {
-                            packed_offset: start,
-                            byte_len: end - start,
-                            stride_floats: first.packed_vertex_stride / 4,
-                            raw: raw.clone(),
-                        });
-                    }
-                }
             }
 
             GxAction::CopyXfb {
@@ -828,7 +838,7 @@ impl GxRenderer {
                 z_update,
                 alpha_supported,
             } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.execute_copy_xfb(
                     device,
                     *filter,
@@ -850,21 +860,21 @@ impl GxRenderer {
             }
 
             GxAction::PresentXfb { width, height, parts } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.execute_present_xfb(device, queue, *width, *height, parts);
             }
 
             GxAction::PresentRawXfb { width, height, pixels } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.execute_present_raw_xfb(device, queue, *width, *height, pixels);
             }
 
             GxAction::BeginOffscreen { width, height } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.begin_offscreen(device, *width, *height);
             }
             GxAction::EndOffscreen => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.end_offscreen();
             }
             GxAction::RequestDepthSnapshot => {
@@ -874,12 +884,12 @@ impl GxRenderer {
                 self.flush_frame(device, queue);
             }
             GxAction::InvalidateEfbCopies { dest_addr } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 let _ = self.submit_pending(queue);
                 self.evict_efb_copies_for(*dest_addr);
             }
             GxAction::InvalidateTexRegion { addr, len } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 let _ = self.submit_pending(queue);
                 self.invalidate_tex_region(*addr, *len);
             }
@@ -905,7 +915,7 @@ impl GxRenderer {
                 depth_copy,
                 is_intensity,
             } => {
-                self.flush_pending_draws(device);
+                self.flush_pending_draws(device, queue);
                 self.execute_copy_efb_to_texture(
                     device,
                     *filter,
@@ -943,13 +953,13 @@ impl GxRenderer {
     }
 
     /// Flush accumulated draw calls into a render pass.
-    pub fn flush_pending_draws(&mut self, device: &wgpu::Device) {
-        if self.flush_draws_keep_vertices(device) {
+    pub fn flush_pending_draws(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.flush_draws_keep_vertices(device, queue) {
             self.scratch_vertices.clear();
         }
     }
 
-    fn flush_draws_keep_vertices(&mut self, device: &wgpu::Device) -> bool {
+    fn flush_draws_keep_vertices(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         self.poll_compiled_pipelines();
         if self.scratch_draws.is_empty() {
             return false;
@@ -966,12 +976,15 @@ impl GxRenderer {
         );
 
         let fub = std::mem::take(&mut self.frame_uniform_bytes);
-        self.upload_buffers(device, &fub);
+        self.upload_buffers(device, queue, &fub);
         self.frame_uniform_bytes = fub;
 
         self.execute_action_render_pass(device);
 
         self.scratch_indices.clear();
+        self.raw_src.clear();
+        self.raw_xf.clear();
+        self.raw_ram.clear();
         self.scratch_draws.clear();
         self.scratch_uniform_bytes.clear();
         self.frame_uniform_bytes.clear();
@@ -1065,7 +1078,7 @@ impl GxRenderer {
                     }
                 }
 
-                let entries: [wgpu::BindGroupEntry; 18] = std::array::from_fn(|i| match i {
+                let entries: [wgpu::BindGroupEntry; 21] = std::array::from_fn(|i| match i {
                     0 => wgpu::BindGroupEntry {
                         binding: 0,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -1086,9 +1099,13 @@ impl GxRenderer {
                         binding: i as u32,
                         resource: wgpu::BindingResource::TextureView(tex_views[i - 2]),
                     },
-                    _ => wgpu::BindGroupEntry {
+                    10..=17 => wgpu::BindGroupEntry {
                         binding: i as u32,
                         resource: wgpu::BindingResource::Sampler(tex_samplers[i - 10]),
+                    },
+                    _ => wgpu::BindGroupEntry {
+                        binding: i as u32,
+                        resource: self.raw_buffers[i - 18].as_entire_binding(),
                     },
                 });
 

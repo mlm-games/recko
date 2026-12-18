@@ -493,8 +493,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let n_len = length(n3);
     let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
 
-    let binormal_in = {binormal_in};
-    let tangent_in = {tangent_in};
+    var binormal_in = {binormal_in};
+    var tangent_in = {tangent_in};
     let b3 = vec3<f32>(
         xf_f32(nrm_base) * binormal_in.x + xf_f32(nrm_base + 1u) * binormal_in.y + xf_f32(nrm_base + 2u) * binormal_in.z,
         xf_f32(nrm_base + 3u) * binormal_in.x + xf_f32(nrm_base + 4u) * binormal_in.y + xf_f32(nrm_base + 5u) * binormal_in.z,
@@ -955,8 +955,8 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
     let n_len = length(n3);
     let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
 
-    let binormal_in = {binormal_in};
-    let tangent_in = {tangent_in};
+    var binormal_in = {binormal_in};
+    var tangent_in = {tangent_in};
     let b3 = vec3<f32>(
         xf_f32(nrm_base) * binormal_in.x + xf_f32(nrm_base + 1u) * binormal_in.y + xf_f32(nrm_base + 2u) * binormal_in.z,
         xf_f32(nrm_base + 3u) * binormal_in.x + xf_f32(nrm_base + 4u) * binormal_in.y + xf_f32(nrm_base + 5u) * binormal_in.z,

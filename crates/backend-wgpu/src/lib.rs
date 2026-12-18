@@ -391,10 +391,12 @@ pub struct GxRenderer {
     pub(crate) efb_color_readback_target: Option<(wgpu::Texture, wgpu::TextureView)>,
     pub(crate) fallback_view: wgpu::TextureView,
     pub(crate) scratch_vertices: Vec<GpuVertex>,
+    pub(crate) raw_src: Vec<u32>,
+    pub(crate) raw_xf: Vec<u32>,
+    pub(crate) raw_ram: Vec<u32>,
+    pub(crate) raw_buffers: [wgpu::Buffer; 3],
+    pub(crate) raw_buffer_capacities: [u64; 3],
     pub(crate) scratch_draws: Vec<DrawRecord>,
-    pub(crate) raw_vertex_jobs: Vec<RawVertexJob>,
-    pub(crate) raw_decode_pipelines:
-        FxHashMap<recko::host::VertexDecodeKey, (wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     pub(crate) scratch_uniform_bytes: Vec<u8>,
     pub(crate) scratch_vertex_bytes: Vec<u8>,
     pub(crate) bind_group_cache: FxHashMap<BindGroupCacheKey, wgpu::BindGroup>,
@@ -473,15 +475,6 @@ pub struct GxRenderer {
     pub(crate) efb_readback_staging_pool: FxHashMap<u64, Vec<wgpu::Buffer>>,
     pub(crate) pending_writebacks: Vec<PendingWriteback>,
     pub(crate) efb_writeback_enabled: bool,
-}
-
-/// A raw GX vertex range that still has to be decoded on the GPU into the
-/// packed vertex section of `draw_buffer`.
-pub(crate) struct RawVertexJob {
-    pub packed_offset: u32,
-    pub byte_len: u32,
-    pub stride_floats: u32,
-    pub raw: recko::host::RawVertexDraw,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -629,6 +622,18 @@ impl GxRenderer {
                 binding: 10 + i,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            });
+        }
+        for i in 0..3u32 {
+            layout_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 18 + i,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
                 count: None,
             });
         }
@@ -1092,9 +1097,19 @@ impl GxRenderer {
             efb_depth_cache_bind_group,
             fallback_view,
             scratch_vertices: Vec::new(),
+            raw_src: Vec::new(),
+            raw_xf: Vec::new(),
+            raw_ram: Vec::new(),
+            raw_buffers: std::array::from_fn(|i| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(["gx_raw_src", "gx_raw_xf", "gx_raw_ram"][i]),
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            }),
+            raw_buffer_capacities: [4; 3],
             scratch_draws: Vec::new(),
-            raw_vertex_jobs: Vec::new(),
-            raw_decode_pipelines: FxHashMap::default(),
             scratch_uniform_bytes: Vec::new(),
             scratch_vertex_bytes: Vec::new(),
             bind_group_cache: FxHashMap::default(),
@@ -1182,12 +1197,12 @@ impl GxRenderer {
     }
 
     pub fn debug_flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device);
+        self.flush_pending_draws(device, queue);
         let _ = self.submit_pending(queue);
     }
 
     pub fn reset_efb(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device);
+        self.flush_pending_draws(device, queue);
         let _ = self.submit_pending(queue);
 
         self.clear_efb_region(

@@ -412,6 +412,13 @@ fn create_pipeline(
         attributes: &attrs,
     };
 
+    let vertex_buffers: [Option<wgpu::VertexBufferLayout>; 1] = [Some(vertex_layout)];
+    let vertex_buffers: &[Option<wgpu::VertexBufferLayout>] = if shader_key.raw_vertex.is_some() {
+        &[]
+    } else {
+        &vertex_buffers[..1]
+    };
+
     let color_pass = key.splits_dst_alpha() && !key.alpha_pass;
     let stored_alpha = key.dst_alpha && !color_pass;
     let blend = if key.alpha_pass {
@@ -457,7 +464,7 @@ fn create_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vs_main"),
-            buffers: &[Some(vertex_layout)],
+            buffers: vertex_buffers,
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
                 ..Default::default()

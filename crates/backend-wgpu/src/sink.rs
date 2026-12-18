@@ -614,7 +614,7 @@ impl InlineSink {
             (gx.scratch_draws.len() as u64, gx.scratch_vertices.len() as u64)
         };
         let mut gx = self.gx.lock().unwrap();
-        gx.flush_pending_draws(&self.device);
+        gx.flush_pending_draws(&self.device, &self.queue);
         #[cfg(feature = "gx-stats")]
         let perf_flush_ns = perf_t0.elapsed().as_nanos() as u64;
         self.scratch.truncate(gx.scratch_vertices.len());
