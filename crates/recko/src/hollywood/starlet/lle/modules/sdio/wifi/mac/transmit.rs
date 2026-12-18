@@ -51,11 +51,11 @@ impl Transmit {
             return None;
         }
 
-        assert!(
-            self.data.len() >= HEADER_SIZE + PLCP_SIZE,
-            "short Wi-Fi transmit record: {} bytes",
-            self.data.len()
-        );
+        if self.data.len() < HEADER_SIZE + PLCP_SIZE {
+            tracing::error!(len = self.data.len(), "short Wi-Fi transmit record");
+            self.data.clear();
+            return None;
+        }
 
         let frame_id = u16::from_le_bytes([self.data[FRAME_ID_OFFSET], self.data[FRAME_ID_OFFSET + 1]]);
         let frame = self.data.split_off(HEADER_SIZE + PLCP_SIZE);
