@@ -3061,7 +3061,7 @@ mod tests {
         run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
 
-    fn indexed_case() -> (impl Fn(&mut Gx), impl Fn(&mut Gx), VertexDecodeKey, Vec<u8>) {
+    fn indexed_case(le: bool) -> (impl Fn(&mut Gx), impl Fn(&mut Gx), VertexDecodeKey, Vec<u8>) {
         const RAM_BASE: u32 = 0x1000;
         const POS_ARRAY: u32 = 0x1000;
         const NRM_ARRAY: u32 = 0x2000;
@@ -3076,19 +3076,22 @@ mod tests {
         for (i, e) in pos_entries.iter().enumerate() {
             let off = (POS_ARRAY - RAM_BASE) as usize + i * 8;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                let bytes = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&bytes);
             }
         }
         for (i, e) in nrm_entries.iter().enumerate() {
             let off = (NRM_ARRAY - RAM_BASE) as usize + i * 6;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                let bytes = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&bytes);
             }
         }
         for (i, e) in tex_entries.iter().enumerate() {
             let off = (TEX_ARRAY - RAM_BASE) as usize + i * 8;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&v.to_be_bytes());
+                let bytes = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&bytes);
             }
         }
         let ram_for_setup = ram.clone();
@@ -3102,9 +3105,9 @@ mod tests {
                 gx.mmio().ram_write_u8(RAM_BASE + i as u32, *b);
             }
             let ram_ptr = gx.mmio().ram_view().mem1.as_ptr() as u64;
-            gx.set_array(gx::VA_POS, ram_ptr + POS_ARRAY as u64, 0x100, 8, false);
-            gx.set_array(gx::VA_NRM, ram_ptr + NRM_ARRAY as u64, 0x100, 6, false);
-            gx.set_array(gx::VA_TEX0, ram_ptr + TEX_ARRAY as u64, 0x100, 8, false);
+            gx.set_array(gx::VA_POS, ram_ptr + POS_ARRAY as u64, 0x100, 8, le);
+            gx.set_array(gx::VA_NRM, ram_ptr + NRM_ARRAY as u64, 0x100, 6, le);
+            gx.set_array(gx::VA_TEX0, ram_ptr + TEX_ARRAY as u64, 0x100, 8, le);
             gx.set_vtx_desc(gx::VA_POS, gx::INDEX8);
             gx.set_vtx_desc(gx::VA_NRM, gx::INDEX8);
             gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
@@ -3127,12 +3130,14 @@ mod tests {
         let key = VertexDecodeKey {
             stride: 8,
             pos: Attribute {
+                little_endian: le,
                 source: backend_wgpu::vertex_decode::AttributeSource::Index8,
                 array_base: POS_ARRAY,
                 array_stride: 8,
                 ..attr(0, 3, ScalarFormat::U16, 2)
             },
             nrm: Attribute {
+                little_endian: le,
                 source: backend_wgpu::vertex_decode::AttributeSource::Index8,
                 array_base: NRM_ARRAY,
                 array_stride: 6,
@@ -3146,6 +3151,7 @@ mod tests {
             tex: std::array::from_fn(|i| {
                 if i == 0 {
                     Attribute {
+                        little_endian: le,
                         source: backend_wgpu::vertex_decode::AttributeSource::Index16,
                         array_base: TEX_ARRAY,
                         array_stride: 8,
@@ -3167,7 +3173,17 @@ mod tests {
             eprintln!("no wgpu adapter; skipping gpu vertex decode test");
             return;
         };
-        let (setup, emit, key, ram) = indexed_case();
+        let (setup, emit, key, ram) = indexed_case(false);
+        run_gpu_decode_case(&device, &queue, setup, emit, key, &ram);
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_indexed_le() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let (setup, emit, key, ram) = indexed_case(true);
         run_gpu_decode_case(&device, &queue, setup, emit, key, &ram);
     }
 
@@ -3359,7 +3375,7 @@ mod tests {
             eprintln!("no wgpu adapter; skipping raw vertex seam test");
             return;
         };
-        let (setup, emit, _, _) = indexed_case();
+        let (setup, emit, _, _) = indexed_case(false);
 
         let mut cpu_gx = Gx::new();
         setup(&mut cpu_gx);
@@ -3566,19 +3582,22 @@ mod tests {
         for (i, e) in pos_entries.iter().enumerate() {
             let off = (POS_ARRAY - RAM_BASE) as usize + i * 6;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                let bytes = v.to_be_bytes();
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&bytes);
             }
         }
         for (i, e) in nrm_entries.iter().enumerate() {
             let off = (NRM_ARRAY - RAM_BASE) as usize + i * 6;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                let bytes = v.to_be_bytes();
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&bytes);
             }
         }
         for (i, e) in tex_entries.iter().enumerate() {
             let off = (TEX_ARRAY - RAM_BASE) as usize + i * 8;
             for (c, v) in e.iter().enumerate() {
-                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&v.to_be_bytes());
+                let bytes = v.to_be_bytes();
+                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&bytes);
             }
         }
         let ram = std::rc::Rc::new(ram);
