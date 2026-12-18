@@ -696,7 +696,8 @@ impl GxRenderer {
             .texture_cache
             .iter()
             .filter(|(key, cached)| {
-                let bytes = texture::mip_data_size(cached.native_w, cached.native_h, cached.fmt, 1) as u64;
+                let levels = cached.texture.mip_level_count();
+                let bytes = texture::mip_data_size(cached.native_w, cached.native_h, cached.fmt, levels) as u64;
                 overlaps(key.ram_addr, bytes)
             })
             .map(|(key, _)| *key)
