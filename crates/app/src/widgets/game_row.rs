@@ -1,4 +1,4 @@
-use repose_core::{AlignItems, JustifyContent, Modifier, PaddingValues, RenderContext, UnitExt, View};
+use repose_core::{AlignItems, Color, JustifyContent, Modifier, PaddingValues, RenderContext, UnitExt, View};
 use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 
 use crate::game::Game;
@@ -10,7 +10,14 @@ const REGION_COL_WIDTH: f32 = 80.0;
 const PLATFORM_COL_WIDTH: f32 = 48.0;
 const FORMAT_COL_WIDTH: f32 = 40.0;
 
-pub fn game_row(palette: &Palette, index: usize, game: &Game, ctx: &RenderContext, actions: &Actions) -> View {
+pub fn game_row(
+    palette: &Palette,
+    index: usize,
+    game: &Game,
+    selected: bool,
+    ctx: &RenderContext,
+    actions: &Actions,
+) -> View {
     let disc_marker = if game.disc_id > 0 {
         format!("  ·  disc {}", game.disc_id + 1)
     } else {
@@ -48,6 +55,7 @@ pub fn game_row(palette: &Palette, index: usize, game: &Game, ctx: &RenderContex
     let clicked = actions.clone();
     Box(Modifier::new()
         .fill_max_width()
+        .background(if selected { palette.surface } else { Color(0, 0, 0, 0) })
         .padding_values(PaddingValues {
             left: 12.dp(),
             right: 12.dp(),

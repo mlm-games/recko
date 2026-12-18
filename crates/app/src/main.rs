@@ -139,6 +139,33 @@ fn main() -> anyhow::Result<()> {
                     launcher.capture = None;
                 }
             }
+            {
+                let capturing = launcher.borrow().capture.is_some();
+                let playing = launcher.borrow().player.is_some();
+                if !capturing && !playing {
+                    let pressed = |key: repose_core::input::PhysicalKey| {
+                        sched.held_keys.contains(&key) && !prev_held.contains(&key)
+                    };
+                    let mut launcher = launcher.borrow_mut();
+                    let filtered: Vec<usize> = launcher.filtered().iter().map(|(index, _)| *index).collect();
+                    if !filtered.is_empty() {
+                        let pos = filtered
+                            .iter()
+                            .position(|index| *index == launcher.selected)
+                            .unwrap_or(0);
+                        if pressed(repose_core::input::PhysicalKey::ArrowDown) {
+                            launcher.selected = filtered[(pos + 1) % filtered.len()];
+                        }
+                        if pressed(repose_core::input::PhysicalKey::ArrowUp) {
+                            launcher.selected = filtered[(pos + filtered.len() - 1) % filtered.len()];
+                        }
+                        let selected = launcher.selected;
+                        if pressed(repose_core::input::PhysicalKey::Enter) {
+                            launcher.launch(selected);
+                        }
+                    }
+                }
+            }
             prev_held.clone_from(&sched.held_keys);
             let view = {
                 let mut launcher = launcher.borrow_mut();
@@ -182,6 +209,25 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::SetupInstall => launcher.borrow_mut().setup_install(),
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
+                    }
+                    launcher::Action::ToggleSetting(setting) => {
+                        let mut launcher = launcher.borrow_mut();
+                        let config = &mut launcher.config;
+                        match setting {
+                            launcher::Setting::IplHle => config.ipl_hle = !config.ipl_hle,
+                            launcher::Setting::SkipIpl => config.skip_ipl = !config.skip_ipl,
+                            launcher::Setting::StarletLle => config.starlet_lle = !config.starlet_lle,
+                            launcher::Setting::MemoryCard => {
+                                config.memcard_enabled = !config.memcard_enabled;
+                            }
+                            launcher::Setting::Sram => config.sram_enabled = !config.sram_enabled,
+                            launcher::Setting::TexturePacks => {
+                                config.texture_packs = !config.texture_packs;
+                            }
+                        }
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
                     }
                     launcher::Action::SetPointerSource(source) => {
                         launcher.borrow_mut().config.input.wii.pointer = Some(source.to_owned());

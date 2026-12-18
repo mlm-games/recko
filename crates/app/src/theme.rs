@@ -62,6 +62,11 @@ impl Palette {
         is_dark: true,
     };
 
+    /// Text colour that reads on an accent-coloured surface.
+    pub fn on_accent(&self) -> Color {
+        if self.is_dark { self.bg } else { self.text }
+    }
+
     pub fn for_mode(mode: Mode) -> Self {
         match mode {
             Mode::Dark => Self::DARK,

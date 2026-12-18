@@ -24,6 +24,18 @@ pub fn menubar(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vie
         item("Help", Menu::Help),
     ]);
 
+    let bar = Box(Modifier::new()
+        .fill_max_width()
+        .height(30.dp())
+        .padding_values(PaddingValues {
+            left: 6.dp(),
+            right: 6.dp(),
+            top: 0.dp(),
+            bottom: 0.dp(),
+        })
+        .background(palette.bg_2))
+    .child(bar);
+
     Column(Modifier::new().fill_max_width()).child(match launcher.open_menu {
         Some(menu) => vec![bar, menu_panel(palette, menu, &launcher.menu_rows(menu), actions)],
         None => vec![bar],

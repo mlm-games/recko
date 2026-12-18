@@ -49,11 +49,23 @@ pub enum Action {
     CheckForUpdates,
     SetPointerSource(&'static str),
     AdjustSensitivity(f32),
+    ToggleSetting(Setting),
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,
     SetupNext,
     SetupInstall,
+}
+
+/// Boolean emulation settings the menu can flip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    IplHle,
+    SkipIpl,
+    StarletLle,
+    MemoryCard,
+    Sram,
+    TexturePacks,
 }
 
 /// A pending native dialog request.
@@ -150,6 +162,36 @@ impl Launcher {
                     label: "JIT CPU",
                     checked: Some(self.cpu == CpuMode::Jit),
                     action: Action::ToggleCpu,
+                },
+                MenuRow::Entry {
+                    label: "IPL HLE",
+                    checked: Some(self.config.ipl_hle),
+                    action: Action::ToggleSetting(Setting::IplHle),
+                },
+                MenuRow::Entry {
+                    label: "Skip IPL",
+                    checked: Some(self.config.skip_ipl),
+                    action: Action::ToggleSetting(Setting::SkipIpl),
+                },
+                MenuRow::Entry {
+                    label: "Starlet LLE",
+                    checked: Some(self.config.starlet_lle),
+                    action: Action::ToggleSetting(Setting::StarletLle),
+                },
+                MenuRow::Entry {
+                    label: "Memory Card",
+                    checked: Some(self.config.memcard_enabled),
+                    action: Action::ToggleSetting(Setting::MemoryCard),
+                },
+                MenuRow::Entry {
+                    label: "SRAM",
+                    checked: Some(self.config.sram_enabled),
+                    action: Action::ToggleSetting(Setting::Sram),
+                },
+                MenuRow::Entry {
+                    label: "Texture Packs",
+                    checked: Some(self.config.texture_packs),
+                    action: Action::ToggleSetting(Setting::TexturePacks),
                 },
                 MenuRow::Separator,
                 MenuRow::Entry {
@@ -537,7 +579,7 @@ impl Launcher {
         let list = Column(Modifier::new().gap(2.dp()).fill_max_width()).child(
             games
                 .iter()
-                .map(|(index, game)| game_row::game_row(&palette, *index, game, ctx, actions))
+                .map(|(index, game)| game_row::game_row(&palette, *index, game, *index == self.selected, ctx, actions))
                 .collect::<Vec<_>>(),
         );
 

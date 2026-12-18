@@ -212,7 +212,11 @@ use crate::theme::Palette;
 
 fn chip(palette: &Palette, label: &str, selected: bool, action: Action, actions: &Actions) -> View {
     let background = if selected { palette.accent } else { palette.surface_2 };
-    let foreground = if selected { palette.bg } else { palette.text_dim };
+    let foreground = if selected {
+        palette.on_accent()
+    } else {
+        palette.text_dim
+    };
     let actions = actions.clone();
     Box(Modifier::new()
         .padding_values(PaddingValues {
