@@ -205,10 +205,13 @@ impl Hardware {
 
     pub(super) fn read_broadway_word(&self, address: u32) -> Option<u32> {
         if (LOW_WINDOW_BASE..=LOW_WINDOW_END).contains(&address) {
-            assert!(
-                SramProtection::from_raw(self.reg(HW_SRNPROT)).broadway_access(),
-                "Broadway SRAM read with access disabled at {address:#010X}"
-            );
+            if !SramProtection::from_raw(self.reg(HW_SRNPROT)).broadway_access() {
+                tracing::error!(
+                    address = format!("{address:#010X}"),
+                    "Broadway SRAM read with access disabled"
+                );
+                return None;
+            }
 
             return self
                 .internal_memory
