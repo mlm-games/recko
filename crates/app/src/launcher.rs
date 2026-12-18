@@ -652,7 +652,10 @@ impl Launcher {
                 ScanProgress::Started { cached, .. } => {
                     self.games = cached;
                 }
-                ScanProgress::Loaded(game) => self.games.push(*game),
+                ScanProgress::Loaded(game) => match self.games.iter_mut().find(|known| known.path == game.path) {
+                    Some(known) => *known = *game,
+                    None => self.games.push(*game),
+                },
                 ScanProgress::Checkpoint(cache) => self.cache = *cache,
                 ScanProgress::Finished(cache) => {
                     self.cache = *cache;
