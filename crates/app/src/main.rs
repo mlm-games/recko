@@ -210,6 +210,20 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::CheckForUpdates => {
                         launcher.borrow_mut().request_update_check();
                     }
+                    launcher::Action::SetUpscale(scale) => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.upscale = scale;
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
+                    }
+                    launcher::Action::SetAspect(aspect) => {
+                        let mut launcher = launcher.borrow_mut();
+                        launcher.config.aspect = aspect;
+                        if let Err(err) = config::save(&config::config_path(), &launcher.config) {
+                            tracing::warn!(%err, "failed to save config");
+                        }
+                    }
                     launcher::Action::ToggleAbout => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.show_about = !launcher.show_about;

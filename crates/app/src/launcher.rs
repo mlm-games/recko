@@ -10,7 +10,7 @@ use repose_ui::{Box, Column, Scroll, Text, TextFieldState, TextStyle, ViewExt, Z
 
 use crate::cache::LibraryCache;
 use crate::config::Config;
-use crate::game::{CpuMode, Game, Platform, ThemePreference};
+use crate::game::{AspectMode, CpuMode, Game, Platform, ThemePreference};
 use crate::keybinds::KeyTarget;
 use crate::library::{self, ScanProgress};
 use crate::player::game_view::GameView;
@@ -51,6 +51,8 @@ pub enum Action {
     AdjustSensitivity(f32),
     ToggleSetting(Setting),
     ToggleAbout,
+    SetUpscale(u32),
+    SetAspect(AspectMode),
     SetupPick(Field),
     SetupToggleAdvanced,
     SetupBack,
@@ -194,6 +196,50 @@ impl Launcher {
                     label: "Texture Packs",
                     checked: Some(self.config.texture_packs),
                     action: Action::ToggleSetting(Setting::TexturePacks),
+                },
+                MenuRow::Separator,
+                MenuRow::Header("Internal Resolution"),
+                MenuRow::Entry {
+                    label: "1x (Native)",
+                    checked: Some(self.config.upscale == 1),
+                    action: Action::SetUpscale(1),
+                },
+                MenuRow::Entry {
+                    label: "2x",
+                    checked: Some(self.config.upscale == 2),
+                    action: Action::SetUpscale(2),
+                },
+                MenuRow::Entry {
+                    label: "3x",
+                    checked: Some(self.config.upscale == 3),
+                    action: Action::SetUpscale(3),
+                },
+                MenuRow::Entry {
+                    label: "4x",
+                    checked: Some(self.config.upscale == 4),
+                    action: Action::SetUpscale(4),
+                },
+                MenuRow::Separator,
+                MenuRow::Header("Aspect Ratio"),
+                MenuRow::Entry {
+                    label: "Auto (16:9 Wii, 4:3 GC)",
+                    checked: Some(self.config.aspect == AspectMode::Auto),
+                    action: Action::SetAspect(AspectMode::Auto),
+                },
+                MenuRow::Entry {
+                    label: "4:3",
+                    checked: Some(self.config.aspect == AspectMode::Standard),
+                    action: Action::SetAspect(AspectMode::Standard),
+                },
+                MenuRow::Entry {
+                    label: "16:9",
+                    checked: Some(self.config.aspect == AspectMode::Widescreen),
+                    action: Action::SetAspect(AspectMode::Widescreen),
+                },
+                MenuRow::Entry {
+                    label: "Stretch",
+                    checked: Some(self.config.aspect == AspectMode::Stretch),
+                    action: Action::SetAspect(AspectMode::Stretch),
                 },
                 MenuRow::Separator,
                 MenuRow::Entry {
