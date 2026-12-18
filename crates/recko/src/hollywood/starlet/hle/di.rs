@@ -378,9 +378,15 @@ impl DiskInterface {
         ctx: &mut DiscContext<'_, SYSTEM>,
         _in_ptr: u32,
         out_ptr: u32,
-        _out_len: u32,
+        out_len: u32,
     ) -> i32 {
-        ctx.mmio.phys_write_u32(out_ptr, self.last_error);
+        if out_len < 4 {
+            return DI_RET_SECURITY_ERROR;
+        }
+        let Some(out) = ctx.mmio.phys_slice_mut_checked(out_ptr, 4) else {
+            return DI_RET_SECURITY_ERROR;
+        };
+        out.copy_from_slice(&self.last_error.to_be_bytes());
         DI_RET_OK
     }
 
@@ -554,7 +560,10 @@ fn write_if_fits<const SYSTEM: SystemId>(
     if out_len < 4 {
         return DI_RET_SECURITY_ERROR;
     }
-    ctx.mmio.phys_write_u32(out_ptr, value);
+    let Some(out) = ctx.mmio.phys_slice_mut_checked(out_ptr, 4) else {
+        return DI_RET_SECURITY_ERROR;
+    };
+    out.copy_from_slice(&value.to_be_bytes());
     DI_RET_OK
 }
 
