@@ -3418,10 +3418,13 @@ mod tests {
         data
     }
 
-    fn render_frame(
+    fn render_scene(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         raw: bool,
+        texture_addr: u32,
+        setup: impl Fn(&mut Gx),
+        emit: impl Fn(&mut Gx),
     ) -> (Vec<u8>, u64) {
         let (_renderer, mut sink) = backend_wgpu::sink::InlineSink::new(
             device.clone(),
@@ -3456,33 +3459,14 @@ mod tests {
         gx.set_cull_mode(gx::CULL_NONE);
 
         for i in 0..64u32 {
-            gx.mmio().ram_write_u8(0x1000 + i, 0xFF);
+            gx.mmio().ram_write_u8(texture_addr + i, 0xFF);
         }
         let mut tex = TexObj::default();
-        gx.init_tex_obj(&mut tex, 0x1000, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
+        gx.init_tex_obj(&mut tex, texture_addr, 4, 4, gx::TF_RGBA8, gx::CLAMP, gx::CLAMP, false);
         gx.load_tex_obj(&tex, 0);
 
-        gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
-        gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
-        gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
-        gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
-        gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
-        gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
-        gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
-        gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
-
-        gx.begin(gx::TRIANGLES, 0, 3);
-        for &(x, y, s, t, c) in &[
-            (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
-            (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
-            (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
-        ] {
-            gx.position_3f32(x, y, -1.0);
-            gx.normal_3f32(0.0, 0.0, 1.0);
-            gx.color_1u32(c);
-            gx.tex_coord_2f32(s, t);
-        }
-        gx.end();
+        setup(&mut gx);
+        emit(&mut gx);
         gx.flush(&mut sink);
 
         let raw_draws = sink.raw_draws();
@@ -3490,23 +3474,19 @@ mod tests {
         (read_texture(device, queue, &frame), raw_draws)
     }
 
-    #[test]
-    fn raw_vertex_render_matches_cpu() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("no wgpu adapter; skipping raw vertex render test");
-            return;
-        };
-        let (cpu_pixels, cpu_raw) = render_frame(&device, &queue, false);
-        let (raw_pixels, raw_raw) = render_frame(&device, &queue, true);
+    fn assert_frames_match(cpu_pixels: &[u8], cpu_raw: u64, raw_pixels: &[u8], raw_raw: u64) {
         assert_eq!(cpu_raw, 0, "CPU render must not use the raw path");
         assert!(raw_raw > 0, "raw render must decode at least one draw on the GPU");
-
         let distinct: std::collections::HashSet<&[u8]> = cpu_pixels.chunks(4).collect();
-        assert!(distinct.len() > 2, "expected a non-trivial rendered image, got {} colors", distinct.len());
+        assert!(
+            distinct.len() > 2,
+            "expected a non-trivial rendered image, got {} colors",
+            distinct.len()
+        );
         if cpu_pixels != raw_pixels {
             let idx = cpu_pixels
                 .iter()
-                .zip(&raw_pixels)
+                .zip(raw_pixels)
                 .position(|(a, b)| a != b)
                 .unwrap_or(0);
             panic!(
@@ -3516,5 +3496,109 @@ mod tests {
                 &raw_pixels[idx..(idx + 4).min(raw_pixels.len())]
             );
         }
+    }
+
+    #[test]
+    fn raw_vertex_render_matches_cpu() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
+        };
+        let setup = |gx: &mut Gx| {
+            gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_vtx_desc(gx::VA_TEX0, gx::DIRECT);
+            gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for &(x, y, s, t, c) in &[
+                (-0.8f32, -0.8f32, 0.0f32, 0.0f32, 0xFF0000FFu32),
+                (0.8, -0.8, 1.0, 0.0, 0xFF00FF00),
+                (0.0, 0.8, 0.5, 1.0, 0xFFFF0000),
+            ] {
+                gx.position_3f32(x, y, -1.0);
+                gx.normal_3f32(0.0, 0.0, 1.0);
+                gx.color_1u32(c);
+                gx.tex_coord_2f32(s, t);
+            }
+            gx.end();
+        };
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x1000, setup, emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x1000, setup, emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
+    }
+
+    #[test]
+    fn raw_vertex_render_matches_cpu_indexed() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex render test");
+            return;
+        };
+        const RAM_BASE: u32 = 0x1000;
+        const POS_ARRAY: u32 = 0x1000;
+        const NRM_ARRAY: u32 = 0x2000;
+        const TEX_ARRAY: u32 = 0x3000;
+        const RAM_LEN: usize = 0x2018;
+
+        let pos_entries: [[i16; 3]; 3] = [[-13107, -13107, -16384], [13107, -13107, -16384], [0, 13107, -16384]];
+        let nrm_entries: [[i16; 3]; 3] = [[0, 0, 16384]; 3];
+        let tex_entries: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]];
+
+        let mut ram = vec![0u8; RAM_LEN];
+        for (i, e) in pos_entries.iter().enumerate() {
+            let off = (POS_ARRAY - RAM_BASE) as usize + i * 6;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        for (i, e) in nrm_entries.iter().enumerate() {
+            let off = (NRM_ARRAY - RAM_BASE) as usize + i * 6;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 2..off + c * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        for (i, e) in tex_entries.iter().enumerate() {
+            let off = (TEX_ARRAY - RAM_BASE) as usize + i * 8;
+            for (c, v) in e.iter().enumerate() {
+                ram[off + c * 4..off + c * 4 + 4].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        let ram = std::rc::Rc::new(ram);
+
+        let setup = {
+            let ram = ram.clone();
+            move |gx: &mut Gx| {
+                for (i, b) in ram.iter().enumerate() {
+                    gx.mmio().ram_write_u8(RAM_BASE + i as u32, *b);
+                }
+                let ram_ptr = gx.mmio().ram_view().mem1.as_ptr() as u64;
+                gx.set_array(gx::VA_POS, ram_ptr + POS_ARRAY as u64, 0x100, 6, false);
+                gx.set_array(gx::VA_NRM, ram_ptr + NRM_ARRAY as u64, 0x100, 6, false);
+                gx.set_array(gx::VA_TEX0, ram_ptr + TEX_ARRAY as u64, 0x100, 8, false);
+                gx.set_vtx_desc(gx::VA_POS, gx::INDEX8);
+                gx.set_vtx_desc(gx::VA_NRM, gx::INDEX8);
+                gx.set_vtx_desc(gx::VA_TEX0, gx::INDEX16);
+                gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::S16, 14);
+                gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_XYZ, gx::S16, 14);
+                gx.set_vtx_attr_fmt(0, gx::VA_TEX0, gx::TEX_ST, gx::F32, 0);
+            }
+        };
+        let emit = |gx: &mut Gx| {
+            gx.begin(gx::TRIANGLES, 0, 3);
+            for i in 0..3u8 {
+                gx.position_1x8(i);
+                gx.normal_1x8(i);
+                gx.tex_coord_1x16(i as u16);
+            }
+            gx.end();
+        };
+        let (cpu_pixels, cpu_raw) = render_scene(&device, &queue, false, 0x4000, &setup, emit);
+        let (raw_pixels, raw_raw) = render_scene(&device, &queue, true, 0x4000, &setup, emit);
+        assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
     }
 }
