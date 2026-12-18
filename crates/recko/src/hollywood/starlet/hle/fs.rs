@@ -278,7 +278,10 @@ impl FileSystem {
             return FS_ENOENT;
         }
 
-        self::write_attr(ctx, out_ptr, &path);
+        if !self::write_attr(ctx, out_ptr, &path) {
+            tracing::warn!(out_ptr = format!("{out_ptr:#010X}"), "FS_GetAttr: output buffer unmapped");
+            return FS_EINVAL;
+        }
 
         tracing::debug!(
             %path,
@@ -586,9 +589,11 @@ fn write_dir_names(out: &mut [u8], entries: &[String]) {
     }
 }
 
-fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
+fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) -> bool {
     {
-        let out = ctx.mmio.phys_slice_mut(out_ptr, FS_CREATE_INPUT_LEN);
+        let Some(out) = ctx.mmio.phys_slice_mut_checked(out_ptr, FS_CREATE_INPUT_LEN) else {
+            return false;
+        };
         out.fill(0);
 
         let path_start = FS_ATTR_PATH_OFFSET as usize;
@@ -609,6 +614,8 @@ fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
         .phys_write_u8(out_ptr + FS_ATTR_OTHER_PERM_OFFSET, FS_DEFAULT_PERM);
     ctx.mmio
         .phys_write_u8(out_ptr + FS_ATTR_ATTRIBUTES_OFFSET, FS_DEFAULT_ATTRIBUTES);
+
+    true
 }
 
 fn path_usage(path: &Path) -> std::io::Result<(u64, u64)> {
