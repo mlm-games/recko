@@ -18,6 +18,32 @@ use std::io::{Cursor, Read};
 ))]
 use super::jit;
 
+#[derive(Default)]
+struct VertexMatrixCache {
+    index: Option<u8>,
+    normal: [f32; 9],
+    position: [f32; 12],
+}
+
+impl VertexMatrixCache {
+    fn get(&mut self, index: u8, pos_base: usize, nrm_base: usize, xf: &[u32]) -> ([f32; 9], [f32; 12]) {
+        if self.index != Some(index) {
+            self.index = Some(index);
+            self.normal = std::array::from_fn(|i| f32::from_bits(xf[nrm_base + i]));
+            self.position = std::array::from_fn(|i| f32::from_bits(xf[pos_base + i]));
+        }
+        (self.normal, self.position)
+    }
+}
+
+fn transform_3x4(m: &[f32; 12], v: [f32; 3]) -> Vec3 {
+    Vec3(
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2] + m[3],
+        m[4] * v[0] + m[5] * v[1] + m[6] * v[2] + m[7],
+        m[8] * v[0] + m[9] * v[1] + m[10] * v[2] + m[11],
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct DrawBatchEntry {
     pub cmd: u8,
@@ -656,7 +682,7 @@ impl GraphicsProcessor {
         }
     }
 
-    fn decode_vertex(&self, cur: &mut Cursor<&[u8]>, data: &[u8], ram: &RamView<'_>, vf: &VertexFormat) -> DrawVertex {
+    fn decode_vertex(&self, cur: &mut Cursor<&[u8]>, data: &[u8], ram: &RamView<'_>, vf: &VertexFormat, matrices: &mut VertexMatrixCache) -> DrawVertex {
         // Resolve an indexed vertex attribute (positions, normals, colors,
         // texcoords) to a slice in whichever bank holds it. If the address
         // falls outside both MEM1 and MEM2, fall back to a zero-filled
@@ -720,7 +746,7 @@ impl GraphicsProcessor {
         let pos_mtx_base = pos_mtx_idx as usize * XF_POS_MTX_STRIDE;
         let nrm_mtx_idx = (pos_mtx_idx as usize) & 31;
         let nrm_mtx_base = XF_NRM_MTX_BASE + nrm_mtx_idx * 3;
-        let nrm_mtx: [f32; 9] = std::array::from_fn(|i| f32::from_bits(self.xf_mem[nrm_mtx_base + i]));
+        let (nrm_mtx, pos_mtx) = matrices.get(pos_mtx_idx, pos_mtx_base, nrm_mtx_base, &self.xf_mem);
 
         // Read position
         let position = if vf.pos_attr == AttributeType::Direct {
@@ -854,7 +880,7 @@ impl GraphicsProcessor {
 
         // Transform position and normal to view space (per-vertex matrix dependent)
         let normal_view = Vec3::from(normal).transform(&nrm_mtx).normalize();
-        let pos_view = self.xf_transform_3x4(pos_mtx_base, position);
+        let pos_view = transform_3x4(&pos_mtx, position);
         let binormal_view = Vec3::from(binormal).transform(&nrm_mtx);
         let tangent_view = Vec3::from(tangent).transform(&nrm_mtx);
 
@@ -1292,8 +1318,9 @@ fn decode_vertices<const SYSTEM: SystemId>(
 ) {
     let view = mmio.ram_view();
     let mut cur = Cursor::new(data);
+    let mut matrices = VertexMatrixCache::default();
     for _ in 0..vertex_count {
-        let v = gp.decode_vertex(&mut cur, data, &view, vf);
+        let v = gp.decode_vertex(&mut cur, data, &view, vf, &mut matrices);
         dest.push(v);
     }
 }
