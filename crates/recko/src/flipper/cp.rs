@@ -283,7 +283,13 @@ pub fn pump_fifo<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         let mut burst = [0u8; GP_BURST as usize];
         match sys.mmio.ram_view().slice(read_ptr as usize, GP_BURST as usize) {
             Some(src) => burst.copy_from_slice(src),
-            None => unreachable!("pump_fifo: FIFO read pointer unmapped"),
+            None => {
+                tracing::warn!(
+                    read_ptr = format!("{read_ptr:#010X}"),
+                    "pump_fifo: FIFO read pointer unmapped"
+                );
+                break;
+            }
         }
         sys.gx.fifo.extend_from_slice(&burst);
 
