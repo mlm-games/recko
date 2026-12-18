@@ -795,6 +795,7 @@ impl WiimoteState {
         w.pod(&self.shake_phase);
         w.bool(self.rumble);
         w.bool(self.dirty);
+        w.bool(self.sideways);
     }
 
     pub(super) fn load_state(
@@ -827,7 +828,46 @@ impl WiimoteState {
         self.shake_phase = r.pod()?;
         self.rumble = r.bool()?;
         self.dirty = r.bool()?;
+        if r.remaining() != 0 {
+            self.sideways = r.bool()?;
+        }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn savestate_round_trips_and_restores_sideways() {
+        let mut source = WiimoteState::new(SensorBarPosition::Above);
+        source.set_options(true, true);
+        let mut w = crate::savestate::StateWriter::new();
+        source.save_state(&mut w);
+        let bytes = w.into_inner();
+
+        let mut target = WiimoteState::new(SensorBarPosition::Above);
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        target.load_state(&mut r).expect("state loads");
+        assert!(target.sideways);
+
+        let mut w2 = crate::savestate::StateWriter::new();
+        target.save_state(&mut w2);
+        assert_eq!(bytes, w2.into_inner());
+    }
+
+    #[test]
+    fn state_without_sideways_still_loads() {
+        let source = WiimoteState::new(SensorBarPosition::Above);
+        let mut w = crate::savestate::StateWriter::new();
+        source.save_state(&mut w);
+        let mut bytes = w.into_inner();
+        bytes.pop();
+
+        let mut target = WiimoteState::new(SensorBarPosition::Above);
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        target.load_state(&mut r).expect("legacy state loads");
     }
 }
