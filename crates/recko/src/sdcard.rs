@@ -97,7 +97,10 @@ impl Drop for SdCard {
 fn copy_folder(source: &Path, dir: &SdDirectory<'_, '_>, prefix: &str, timestamps: &Timestamps) -> io::Result<()> {
     for entry in source.read_dir()? {
         let path = entry?.path();
-        let name = path.file_name().unwrap().to_str().unwrap();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            tracing::warn!(path = %path.display(), "skipping SD file with a non-UTF8 name");
+            continue;
+        };
         if prefix.is_empty() && name == TIMESTAMPS_FILE {
             continue;
         }
@@ -152,6 +155,15 @@ fn extract_folder(
         let entry = entry?;
         let name = entry.file_name();
         if name == "." || name == ".." {
+            continue;
+        }
+        // The card image is guest-writable: only plain names may reach the
+        // host directory.
+        let mut components = Path::new(&name).components();
+        if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+            || components.next().is_some()
+        {
+            tracing::warn!(%name, "skipping SD entry with an unsafe name");
             continue;
         }
 
