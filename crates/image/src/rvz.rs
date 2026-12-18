@@ -767,12 +767,19 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
-        let partition = self.find_partition(partition_offset).expect("RVZ partition not found");
-        assert!(
-            offset as u64 + buf.len() as u64 <= self::partition_user_size(partition),
-            "read past end of RVZ partition"
-        );
-        self.read_decrypted(partition, offset as u64, buf);
+        let Some(partition) = self.find_partition(partition_offset) else {
+            buf.fill(0);
+            return;
+        };
+        let size = self::partition_user_size(partition);
+        let offset = offset as u64;
+        if offset >= size {
+            buf.fill(0);
+            return;
+        }
+        let len = (buf.len() as u64).min(size - offset) as usize;
+        self.read_decrypted(partition, offset, &mut buf[..len]);
+        buf[len..].fill(0);
     }
 
     fn header(&self) -> &Header {
@@ -787,10 +794,13 @@ impl crate::Dvd for Rvz {
         let read_size = self
             .data_partition
             .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]));
-        assert!(
-            (offset as u64) + (buf.len() as u64) <= read_size,
-            "read past end of disc image"
-        );
+        let offset = offset as u64;
+        if offset >= read_size {
+            buf.fill(0);
+            return;
+        }
+        let len = (buf.len() as u64).min(read_size - offset) as usize;
+        let (head, tail) = buf.split_at_mut(len);
 
         match self.data_partition {
             None => self::read_into(
@@ -800,11 +810,12 @@ impl crate::Dvd for Rvz {
                 self.compression,
                 &self.raw_data,
                 &self.groups,
-                offset as u64,
-                buf,
+                offset,
+                head,
             ),
-            Some(idx) => self.read_decrypted(&self.partitions[idx], offset as u64, buf),
+            Some(idx) => self.read_decrypted(&self.partitions[idx], offset, head),
         }
+        tail.fill(0);
     }
 
     fn data_partition_offset(&self) -> u64 {
@@ -815,13 +826,13 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]) {
-        assert!(
-            (offset as u64) + (buf.len() as u64) <= self.iso_size,
-            "read past end of disc image: offset={offset:#X}, length={:#X}, disc size={:#X}",
-            buf.len(),
-            self.iso_size,
-        );
-
+        let offset = offset as u64;
+        if offset >= self.iso_size {
+            buf.fill(0);
+            return;
+        }
+        let len = (buf.len() as u64).min(self.iso_size - offset) as usize;
+        let (head, tail) = buf.split_at_mut(len);
         self::read_into(
             &self.file_data,
             &self.disc_header,
@@ -829,9 +840,10 @@ impl crate::Dvd for Rvz {
             self.compression,
             &self.raw_data,
             &self.groups,
-            offset as u64,
-            buf,
+            offset,
+            head,
         );
+        tail.fill(0);
     }
 }
 
