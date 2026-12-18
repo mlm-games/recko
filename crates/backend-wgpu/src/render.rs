@@ -676,8 +676,9 @@ impl GxRenderer {
             .efb_copy_cache
             .keys()
             .filter(|key| {
-                let bytes = (texture::encoded_row_bytes(key.width, key.format)
-                    * texture::encoded_row_count(key.height, key.format)) as u64;
+                let row_bytes = texture::encoded_row_bytes(key.width, key.format) as u64;
+                let rows = texture::encoded_row_count(key.height, key.format) as u64;
+                let bytes = rows.saturating_sub(1) * key.stride as u64 + row_bytes;
                 overlaps(key.dest_addr, bytes)
             })
             .copied()
@@ -913,6 +914,7 @@ impl GxRenderer {
         height: u32,
         dst_w: u32,
         dst_h: u32,
+        stride: u32,
         half: bool,
         copy_format: CopyFormat,
         source: EfbCopySource,
@@ -983,6 +985,7 @@ impl GxRenderer {
                     dest_addr,
                     width: dst_w,
                     height: dst_h,
+                    stride,
                     format: copy_format,
                 },
                 crate::EfbCopyEntry {
@@ -1070,6 +1073,7 @@ impl GxRenderer {
                 dest_addr,
                 width: dst_w,
                 height: dst_h,
+                stride,
                 format: copy_format,
             },
             crate::EfbCopyEntry {
@@ -1455,6 +1459,7 @@ impl GxRenderer {
                 height,
                 readback_width,
                 readback_height,
+                stride,
                 mipmap,
                 copy_format_enum,
                 EfbCopySource::Depth,
@@ -1631,6 +1636,7 @@ impl GxRenderer {
             height,
             readback_width,
             readback_height,
+            stride,
             mipmap,
             copy_format_enum,
             EfbCopySource::Color {

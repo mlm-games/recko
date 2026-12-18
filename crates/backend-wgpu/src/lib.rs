@@ -299,6 +299,7 @@ pub(crate) struct EfbCopyKey {
     pub dest_addr: Address,
     pub width: u32,
     pub height: u32,
+    pub stride: u32,
     pub format: recko::flipper::gx::texture::CopyFormat,
 }
 
