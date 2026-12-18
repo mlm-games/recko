@@ -171,7 +171,10 @@ fn drain_buf<const SYSTEM: SystemId>(
                 if depth >= MAX_DISPLAY_LIST_DEPTH {
                     tracing::warn!(depth, "CallDisplayList: nesting too deep");
                 } else {
-                    let _ = self::drain_buf::<SYSTEM>(gp, mmio, renderer, &dl_buf, false, depth + 1);
+                    let end = self::drain_buf::<SYSTEM>(gp, mmio, renderer, &dl_buf, false, depth + 1);
+                    if end < dl_buf.len() {
+                        tracing::warn!(end, len = dl_buf.len(), "CallDisplayList: truncated display list");
+                    }
                 }
                 gp.dl_scratch = dl_buf;
             }
@@ -316,7 +319,12 @@ fn drain_buf<const SYSTEM: SystemId>(
                         }
                         let draw_cmd = fifo[pos + 3];
                         let byte_len = be32(pos + 4) as usize;
-                        if remaining < 8 + byte_len {
+                        let Some(total) = 8usize.checked_add(byte_len) else {
+                            tracing::warn!(byte_len, "GX draw length overflows");
+                            pos += 8;
+                            continue;
+                        };
+                        if remaining < total {
                             break;
                         }
                         let fmt = (draw_cmd & 0b111) as usize;
@@ -330,7 +338,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                             let data = &fifo[pos + 8..pos + 8 + byte_len];
                             gp.create_draw_batch(mmio, renderer, data, &entry);
                         }
-                        pos += 8 + byte_len;
+                        pos += total;
                     }
                     0x0041 => {
                         if remaining < 10 {
@@ -341,7 +349,17 @@ fn drain_buf<const SYSTEM: SystemId>(
                         let index_count = be32(pos + 6) as usize;
                         let fmt = (draw_cmd & 0b111) as usize;
                         let stride = gp.vertex_stride(fmt);
-                        let total = 10 + index_count * 2 + vtx_count * stride;
+                        let total = index_count
+                            .checked_mul(2)
+                            .and_then(|index_bytes| index_bytes.checked_add(10))
+                            .and_then(|header| {
+                                vtx_count.checked_mul(stride).and_then(|vertex_bytes| header.checked_add(vertex_bytes))
+                            });
+                        let Some(total) = total else {
+                            tracing::warn!(index_count, vtx_count, stride, "GX indexed draw length overflows");
+                            pos += 10;
+                            continue;
+                        };
                         if remaining < total {
                             break;
                         }
@@ -353,7 +371,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                                 let vi = u16::from_le_bytes([fifo[idx_base + i * 2], fifo[idx_base + i * 2 + 1]]) as usize;
                                 if vi < vtx_count {
                                     expanded.extend_from_slice(&verts[vi * stride..(vi + 1) * stride]);
-                                } else {
+                                } else if vtx_count > 0 {
                                     expanded.extend_from_slice(&verts[..stride]);
                                 }
                             }
@@ -370,7 +388,7 @@ fn drain_buf<const SYSTEM: SystemId>(
                     }
                     _ => {
                         tracing::warn!(sub, pos, "unknown Aurora command");
-                        return pos;
+                        pos += 3;
                     }
                 }
             }
@@ -450,7 +468,7 @@ fn drain_buf<const SYSTEM: SystemId>(
             }
             _ => {
                 tracing::warn!(cmd, pos, "unknown FIFO command");
-                break;
+                pos += 1;
             }
         }
 
