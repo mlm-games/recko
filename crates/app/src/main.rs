@@ -77,6 +77,7 @@ fn main() -> anyhow::Result<()> {
         let mut game_input = player::game_view::GameInput::default();
         let mut capture = player::mouse_capture::MouseCapture::default();
         let mut captured = true;
+        let mut fullscreen = false;
         move |sched: &mut Scheduler, ctx: &RenderContext| -> View {
             let playing = launcher.borrow().player.clone();
             match playing {
@@ -86,7 +87,32 @@ fn main() -> anyhow::Result<()> {
                     for hotkey in hotkeys {
                         match hotkey {
                             keybinds::Hotkey::ReleaseMouse => captured = false,
-                            other => tracing::debug!(?other, "player hotkey not wired yet"),
+                            keybinds::Hotkey::Pause => player.toggle_pause(),
+                            keybinds::Hotkey::Uncapped => {
+                                player.toggle_throttle();
+                            }
+                            keybinds::Hotkey::SaveState => player.request_save_state(),
+                            keybinds::Hotkey::LoadState => player.request_load_state(),
+                            keybinds::Hotkey::Fullscreen => {
+                                fullscreen = !fullscreen;
+                                sched.request_fullscreen(fullscreen);
+                            }
+                            keybinds::Hotkey::Screenshot => {
+                                if let Some(frame) = player.capture_frame() {
+                                    let stamp = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis())
+                                        .unwrap_or(0);
+                                    backend_wgpu::capture::save_png_async(
+                                        format!("screenshot-{stamp}.png").into(),
+                                        frame,
+                                        true,
+                                    );
+                                }
+                            }
+                            keybinds::Hotkey::Overlay => {
+                                tracing::debug!("overlay hotkey: debug overlay not ported");
+                            }
                         }
                     }
                     capture.set(sched, captured);
