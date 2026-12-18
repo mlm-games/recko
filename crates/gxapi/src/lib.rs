@@ -3539,6 +3539,7 @@ mod tests {
             vec![(&direct_setup, &direct_emit), (&texgen_setup, &texgen_emit)];
         let (cpu_pixels, cpu_raw) = render_scenes(&device, &queue, false, 0x1000, &scenes);
         let (raw_pixels, raw_raw) = render_scenes(&device, &queue, true, 0x1000, &scenes);
+        assert_eq!(raw_raw, 2, "both draws of the mixed frame must decode on the GPU");
         assert_frames_match(&cpu_pixels, cpu_raw, &raw_pixels, raw_raw);
     }
 
