@@ -50,11 +50,15 @@ fn main() {
             let data = read_file_or_exit(file);
 
             let start = offset.unwrap_or(0);
-            let min_size = match arch {
-                DisasmArch::Dsp => 2,
-                DisasmArch::Ppc => 4,
+            // The DSP offset is a word address; validate it as bytes.
+            let (min_size, byte_start) = match arch {
+                DisasmArch::Dsp => (2, start.checked_mul(2)),
+                DisasmArch::Ppc => (4, Some(start)),
             };
-            if data.len() < start + min_size {
+            let fits = byte_start
+                .and_then(|byte_start| byte_start.checked_add(min_size))
+                .is_some_and(|end| end <= data.len());
+            if !fits {
                 eprintln!("file too small for offset {:#x}", start);
                 process::exit(1);
             }

@@ -126,9 +126,16 @@ fn extract_apploader(dvd: &dyn Dvd, path: &std::path::Path) {
 fn extract_main_dol(dvd: &dyn Dvd, path: &std::path::Path) {
     let dol_offset = dvd.header().offset_main_executable.get() as usize;
 
-    let mut header_bytes = vec![0u8; 0x100];
+    let mut header_bytes = [0u8; 0x100];
     dvd.read_disc_into(dol_offset, &mut header_bytes);
-    let dol_size = image::dol::Dol::parse(header_bytes).size();
+
+    let word = |offset: usize| u32::from_be_bytes(header_bytes[offset..offset + 4].try_into().unwrap());
+    let section_end = (0..7)
+        .map(|i| u64::from(word(i * 4)) + u64::from(word(0x90 + i * 4)))
+        .chain((0..11).map(|i| u64::from(word(0x1C + i * 4)) + u64::from(word(0xAC + i * 4))))
+        .max()
+        .unwrap_or(0);
+    let dol_size = section_end.min(dvd.disc_size()) as usize;
 
     let mut full = vec![0u8; dol_size];
     dvd.read_disc_into(dol_offset, &mut full);
