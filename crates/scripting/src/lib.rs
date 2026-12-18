@@ -226,6 +226,7 @@ impl LuaHost {
         self.bus_read_post = loaded.bus_read_post;
         self.bus_write_pre = loaded.bus_write_pre;
         self.bus_write_post = loaded.bus_write_post;
+        self.lua.expire_registry_values();
         #[cfg(feature = "hooks-mut-traps")]
         self.refresh_requested.store(false, Ordering::Relaxed);
         Ok(state)
@@ -476,7 +477,8 @@ fn register_index(i: u8) -> LuaResult<u8> {
 
 fn parse_address_key(value: Value, context: &str) -> LuaResult<u32> {
     match value {
-        Value::Integer(address) if address >= 0 => Ok(address as u32),
+        Value::Integer(address) if address >= 0 => u32::try_from(address)
+            .map_err(|_| mlua::Error::runtime(format!("{context} key {address} does not fit in 32 bits"))),
         Value::Number(address) if address.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&address) => {
             Ok(address as u32)
         }
