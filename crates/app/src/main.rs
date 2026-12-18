@@ -161,6 +161,8 @@ fn main() -> anyhow::Result<()> {
                 launcher.poll_picks();
                 launcher.poll_updates();
                 launcher.poll_setup();
+                launcher.poll_pad_capture();
+                launcher.poll_toasts();
                 launcher.sync_query();
                 launcher.view(ctx, &actions)
             };

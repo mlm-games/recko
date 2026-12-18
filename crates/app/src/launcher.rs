@@ -20,6 +20,12 @@ use crate::theme::Palette;
 use crate::widgets::input_settings::{BindTarget, InputTab, InvertTarget, KeyboardTab};
 use crate::widgets::{game_row, input_settings, menubar, overlay, search_bar, statusbar};
 
+/// One transient status line.
+pub struct Toast {
+    pub text: String,
+    pub expires: std::time::Instant,
+}
+
 /// Top-level menus the menubar can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
@@ -152,6 +158,7 @@ pub struct Launcher {
     pub overlay: bool,
     pub player: Option<std::sync::Arc<PlayerState>>,
     pub last_click: Option<(usize, std::time::Instant)>,
+    pub toasts: Vec<Toast>,
 }
 
 impl Launcher {
@@ -486,6 +493,7 @@ impl Launcher {
             SetupResult::Installed(Ok(config)) => {
                 self.config = config;
                 self.setup = None;
+                self.toast("Setup complete");
                 self.start_scan();
             }
             SetupResult::Installed(Err(err)) => {
@@ -529,11 +537,18 @@ impl Launcher {
         };
         self.update_rx = None;
         self.update = match outcome {
-            crate::update::Outcome::UpToDate => UpdateState::UpToDate,
-            crate::update::Outcome::Available(url) => UpdateState::Available(url),
+            crate::update::Outcome::UpToDate => {
+                self.toast("Already up to date");
+                UpdateState::UpToDate
+            }
+            crate::update::Outcome::Available(url) => {
+                self.toast("An update is available");
+                UpdateState::Available(url)
+            }
             crate::update::Outcome::Unpublished => UpdateState::Unpublished,
             crate::update::Outcome::Failed(err) => {
                 tracing::warn!(%err, "update check failed");
+                self.toast("Update check failed");
                 UpdateState::Failed
             }
         };
@@ -573,6 +588,7 @@ impl Launcher {
                 };
                 match crate::library::load_one(&path, format) {
                     Ok(game) => {
+                        self.toast(format!("Added {}", game.title));
                         self.games.push(game);
                         self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
                     }
@@ -641,6 +657,8 @@ impl Launcher {
                     self.cache = *cache;
                     self.scanning = false;
                     self.scan_rx = None;
+                    let count = self.games.len();
+                    self.toast(format!("Library scanned: {count} games"));
                 }
                 ScanProgress::Error(err) => {
                     tracing::warn!(%err, "library scan failed");
@@ -650,6 +668,23 @@ impl Launcher {
             }
         }
         self.games.sort_by(|a, b| a.title_lc.cmp(&b.title_lc));
+    }
+
+    /// Queue a toast, keeping only the newest few.
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(3),
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    /// Drop expired toasts.
+    pub fn poll_toasts(&mut self) {
+        let now = std::time::Instant::now();
+        self.toasts.retain(|toast| toast.expires > now);
     }
 
     /// Boot the game at `index` into the embedded player.
@@ -782,8 +817,46 @@ impl Launcher {
             ]);
         }
 
-        main
+        if self.toasts.is_empty() {
+            return main;
+        }
+
+        ZStack(Modifier::new().fill_max_size()).child(vec![
+            main,
+            Box(Modifier::new()
+                .fill_max_size()
+                .align_items(AlignItems::START)
+                .justify_content(JustifyContent::END)
+                .padding(12.dp()))
+            .child(
+                Column(Modifier::new().gap(4.dp())).child(
+                    self.toasts
+                        .iter()
+                        .map(|toast| toast_view(&palette, &toast.text))
+                        .collect::<Vec<_>>(),
+                ),
+            ),
+        ])
     }
+}
+
+fn toast_view(palette: &Palette, text: &str) -> View {
+    Box(Modifier::new()
+        .padding_values(PaddingValues {
+            left: 12.dp(),
+            right: 12.dp(),
+            top: 6.dp(),
+            bottom: 6.dp(),
+        })
+        .background(palette.surface_2)
+        .border(1.dp(), palette.border_2, 6.dp()))
+    .child(
+        Text(text.to_owned())
+            .size(12.sp())
+            .color(palette.text)
+            .single_line()
+            .overflow_ellipsize(),
+    )
 }
 
 fn about_view(palette: &Palette, actions: &Actions) -> View {
