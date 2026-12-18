@@ -30,6 +30,129 @@ impl TextureKey {
     }
 }
 
+/// Component format of a scalar vertex attribute.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum ScalarFormat {
+    #[default]
+    U8,
+    S8,
+    U16,
+    S16,
+    F32,
+}
+
+impl ScalarFormat {
+    pub fn size(self) -> u32 {
+        match self {
+            ScalarFormat::U8 | ScalarFormat::S8 => 1,
+            ScalarFormat::U16 | ScalarFormat::S16 => 2,
+            ScalarFormat::F32 => 4,
+        }
+    }
+}
+
+/// Component format of a color attribute.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum ColorFormat {
+    #[default]
+    Rgba8,
+    Rgb565,
+    Rgba4,
+    Rgb8,
+    Rgba6,
+    Rgbx8,
+}
+
+impl ColorFormat {
+    pub fn size(self) -> u32 {
+        match self {
+            ColorFormat::Rgba8 | ColorFormat::Rgbx8 => 4,
+            ColorFormat::Rgb8 | ColorFormat::Rgba6 => 3,
+            ColorFormat::Rgb565 | ColorFormat::Rgba4 => 2,
+        }
+    }
+}
+
+/// Where an attribute's data comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum AttributeSource {
+    #[default]
+    Direct,
+    Index8,
+    Index16,
+}
+
+impl AttributeSource {
+    pub fn index_size(self) -> u32 {
+        match self {
+            AttributeSource::Direct => 0,
+            AttributeSource::Index8 => 1,
+            AttributeSource::Index16 => 2,
+        }
+    }
+
+    pub fn is_indexed(self) -> bool {
+        self != AttributeSource::Direct
+    }
+}
+
+/// One scalar attribute (position, normal, texcoord or matrix index) inside a
+/// vertex.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Attribute {
+    pub offset: u32,
+    pub count: u8,
+    pub format: ScalarFormat,
+    pub shift: u8,
+    pub source: AttributeSource,
+    pub array_base: u32,
+    pub array_stride: u32,
+    pub little_endian: bool,
+}
+
+/// A color attribute inside a vertex.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ColorAttribute {
+    pub offset: u32,
+    pub format: ColorFormat,
+    pub source: AttributeSource,
+    pub array_base: u32,
+    pub array_stride: u32,
+    pub little_endian: bool,
+}
+
+/// Description of one GX vertex format, sufficient to decode it on the GPU.
+/// The CPU interpreter is the fallback for keys the GPU path cannot express.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct VertexDecodeKey {
+    pub stride: u32,
+    pub pos: Attribute,
+    pub nrm: Attribute,
+    pub clr0: Option<ColorAttribute>,
+    pub clr1: Option<ColorAttribute>,
+    pub tex: [Attribute; 8],
+    pub pnmtxidx: Attribute,
+    pub tex_mtxidx: [Attribute; 8],
+    pub nrm_index3: bool,
+    pub ram_base: u32,
+    pub num_texgens: u8,
+}
+
+impl VertexDecodeKey {
+    pub fn supported(&self) -> bool {
+        self.stride != 0
+            && self.pos.count == 3
+            && self.tex.iter().all(|t| t.count == 0 || t.count == 2)
+            && (self.nrm.count == 0 || self.nrm.count == 3 || self.nrm.count == 9)
+            && (self.pnmtxidx.count == 0 || (self.pnmtxidx.count == 1 && self.pnmtxidx.format == ScalarFormat::U8))
+            && self
+                .tex_mtxidx
+                .iter()
+                .all(|t| t.count == 0 || (t.count == 1 && t.format == ScalarFormat::U8))
+            && !self.nrm_index3
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CopyFilter {
     pub rows: [u32; 3],
@@ -422,6 +545,33 @@ pub trait RenderSink: Send {
     }
 
     fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex>;
+
+    /// Whether the sink can decode raw GX vertex streams on the GPU.
+    fn wants_raw_vertices(&self) -> bool {
+        false
+    }
+
+    /// Whether `key` can be decoded by this sink. Only queried when
+    /// [`Self::wants_raw_vertices`] is true, and must agree with
+    /// [`Self::exec_raw_draw_batch`].
+    fn accepts_raw_vertices(&self, _key: &VertexDecodeKey) -> bool {
+        false
+    }
+
+    /// Decode `raw` into vertices and submit the draw, skipping the CPU
+    /// interpreter. `ram` is guest memory for indexed attributes. Returns
+    /// false when the draw was not submitted and the CPU path must run.
+    fn exec_raw_draw_batch(
+        &mut self,
+        _key: &VertexDecodeKey,
+        _raw: &[u8],
+        _ram: &crate::mmio::RamView<'_>,
+        _xf: &[u32],
+        _segments: &[DrawSegment],
+        _state: Option<DrawState>,
+    ) -> bool {
+        false
+    }
 
     fn inspect_draws(&mut self, _gx: &crate::flipper::gx::GraphicsProcessor, _segments: &[DrawSegment]) {}
 

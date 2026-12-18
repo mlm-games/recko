@@ -2,7 +2,10 @@ use super::constants::*;
 use super::math::{Vec3, unpack_rgba};
 use super::regs::{self, *};
 use super::{GraphicsProcessor, draw};
-use crate::host::{DrawSegment, DrawState, DrawVertex, RenderSink};
+use crate::host::{
+    Attribute, AttributeSource, ColorAttribute, ColorFormat, DrawSegment, DrawState, DrawVertex, RenderSink,
+    ScalarFormat, VertexDecodeKey,
+};
 use crate::mmio::{Mmio, RamView};
 #[cfg(all(
     feature = "jit",
@@ -239,6 +242,52 @@ impl GraphicsProcessor {
             return;
         }
 
+        let zfreeze = GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).z_freeze();
+
+        let triangles_only = entries.iter().all(|e| {
+            matches!(
+                draw::Primitive::from_cmd(e.cmd),
+                Some(draw::Primitive::Triangles | draw::Primitive::TriangleStrip | draw::Primitive::TriangleFan)
+            )
+        });
+        if !zfreeze && triangles_only && renderer.wants_raw_vertices() {
+            let vf = self.build_vertex_format(cmd);
+            let key = self.gpu_decode_key(&vf);
+            if key.supported() && renderer.accepts_raw_vertices(&key) {
+                self.draw_segments_scratch.clear();
+                let mut segment_base = 0u32;
+                for entry in entries {
+                    if let Some(primitive) = draw::Primitive::from_cmd(entry.cmd) {
+                        self.draw_segments_scratch.push(DrawSegment {
+                            primitive,
+                            base_vertex: segment_base,
+                            vertex_count: entry.vertex_count as u32,
+                            uncullable: entry.expanded,
+                        });
+                    }
+                    segment_base += entry.vertex_count as u32;
+                }
+                let state = self.take_draw_state(zfreeze);
+                let accepted = {
+                    let ram = mmio.ram_view();
+                    renderer.exec_raw_draw_batch(
+                        &key,
+                        data,
+                        &ram,
+                        &self.xf_mem,
+                        &self.draw_segments_scratch,
+                        state.clone(),
+                    )
+                };
+                if accepted {
+                    return;
+                }
+                if state.is_some() {
+                    self.frame_state_dirty = true;
+                }
+            }
+        }
+
         // Decode directly into the renderer's vertex scratch. No
         // intermediate `draw_vertices_scratch`, no append memcpy. The
         // interpreter pushes into `verts`, and the vertex JIT writes
@@ -248,7 +297,6 @@ impl GraphicsProcessor {
         verts.reserve(decoded_count);
         self::dispatch_decode(self, mmio, cmd, data, decoded_count, verts);
 
-        let zfreeze = GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).z_freeze();
         if !zfreeze {
             self.update_depth_plane(entries, &verts[base_vertex as usize..]);
         }
@@ -406,7 +454,43 @@ impl GraphicsProcessor {
             entries
         };
 
+        let state = self.take_draw_state(zfreeze);
+        self.draw_segments_scratch.clear();
+        let mut segment_base = base_vertex;
+
+        for entry in entries {
+            let Some(primitive) = draw::Primitive::from_cmd(entry.cmd) else {
+                tracing::error!(cmd = entry.cmd, "goofy draw command");
+                segment_base = segment_base.wrapping_add(entry.vertex_count as u32);
+
+                continue;
+            };
+
+            self.draw_segments_scratch.push(DrawSegment {
+                primitive,
+                base_vertex: segment_base,
+                vertex_count: entry.vertex_count as u32,
+                uncullable: entry.expanded,
+            });
+            segment_base = segment_base.wrapping_add(entry.vertex_count as u32);
+        }
+
+        self.skip_filter_data = skip_data;
+        self.skip_filter_entries = skip_entries;
+
+        renderer.inspect_draws(self, &self.draw_segments_scratch);
+
+        renderer.exec_draw_batch(&self.draw_segments_scratch, state);
+
+        #[cfg(feature = "gx-stats")]
+        {
+            self.stats.create_draw_call_ns += _gx_stats_t0.elapsed().as_nanos() as u64;
+        }
+    }
+
+    fn take_draw_state(&mut self, zfreeze: bool) -> Option<DrawState> {
         let state = self.frame_state_dirty.then(|| {
+
             let tev_color_regs = self.resolve_tev_color_regs();
             let tev_orders = self.resolve_tev_orders();
 
@@ -492,37 +576,7 @@ impl GraphicsProcessor {
             }
         });
         self.frame_state_dirty = false;
-        self.draw_segments_scratch.clear();
-        let mut segment_base = base_vertex;
-
-        for entry in entries {
-            let Some(primitive) = draw::Primitive::from_cmd(entry.cmd) else {
-                tracing::error!(cmd = entry.cmd, "goofy draw command");
-                segment_base = segment_base.wrapping_add(entry.vertex_count as u32);
-
-                continue;
-            };
-
-            self.draw_segments_scratch.push(DrawSegment {
-                primitive,
-                base_vertex: segment_base,
-                vertex_count: entry.vertex_count as u32,
-                uncullable: entry.expanded,
-            });
-            segment_base = segment_base.wrapping_add(entry.vertex_count as u32);
-        }
-
-        self.skip_filter_data = skip_data;
-        self.skip_filter_entries = skip_entries;
-
-        renderer.inspect_draws(self, &self.draw_segments_scratch);
-
-        renderer.exec_draw_batch(&self.draw_segments_scratch, state);
-
-        #[cfg(feature = "gx-stats")]
-        {
-            self.stats.create_draw_call_ns += _gx_stats_t0.elapsed().as_nanos() as u64;
-        }
+        state
     }
 
     fn build_vertex_format(&self, cmd: u8) -> VertexFormat {
@@ -1353,4 +1407,174 @@ fn run_validator<const SYSTEM: SystemId>(
     gp.jit_vtx_validator.record(&ctx, &mismatches);
 
     gp.jit_vtx_validator.interp_scratch = interp_buf;
+}
+
+fn attribute_source(attr: AttributeType) -> AttributeSource {
+    match attr {
+        AttributeType::Direct => AttributeSource::Direct,
+        AttributeType::Index8 => AttributeSource::Index8,
+        AttributeType::Index16 => AttributeSource::Index16,
+        AttributeType::None => AttributeSource::Direct,
+    }
+}
+
+fn scalar_format(fmt: ComponentFormat) -> ScalarFormat {
+    match fmt {
+        ComponentFormat::U8 => ScalarFormat::U8,
+        ComponentFormat::S8 => ScalarFormat::S8,
+        ComponentFormat::U16 => ScalarFormat::U16,
+        ComponentFormat::S16 => ScalarFormat::S16,
+        ComponentFormat::F32 => ScalarFormat::F32,
+    }
+}
+
+fn color_format(fmt: regs::ColorFormat) -> ColorFormat {
+    match fmt {
+        regs::ColorFormat::Rgb565 => ColorFormat::Rgb565,
+        regs::ColorFormat::Rgba4 => ColorFormat::Rgba4,
+        regs::ColorFormat::Rgb8 => ColorFormat::Rgb8,
+        regs::ColorFormat::Rgba6 => ColorFormat::Rgba6,
+        regs::ColorFormat::Rgbx8 => ColorFormat::Rgbx8,
+        regs::ColorFormat::Rgba8 => ColorFormat::Rgba8,
+    }
+}
+
+fn normal_shift(fmt: ComponentFormat) -> u8 {
+    match fmt {
+        ComponentFormat::U8 | ComponentFormat::S8 => 6,
+        ComponentFormat::U16 | ComponentFormat::S16 => 14,
+        ComponentFormat::F32 => 0,
+    }
+}
+
+impl GraphicsProcessor {
+    fn gpu_decode_key(&self, vf: &VertexFormat) -> VertexDecodeKey {
+        let mut offset = 0u32;
+        let mut pnmtxidx = Attribute::default();
+        if vf.has_pnmtxidx {
+            pnmtxidx = Attribute {
+                offset,
+                count: 1,
+                format: ScalarFormat::U8,
+                ..Default::default()
+            };
+            offset += 1;
+        }
+        let mut tex_mtxidx = [Attribute::default(); 8];
+        for (slot, attr) in tex_mtxidx.iter_mut().enumerate() {
+            if vf.has_tex_mtx_idx[slot] {
+                *attr = Attribute {
+                    offset,
+                    count: 1,
+                    format: ScalarFormat::U8,
+                    ..Default::default()
+                };
+                offset += 1;
+            }
+        }
+
+        let stream = |attr: AttributeType, direct: usize| -> u32 {
+            match attr {
+                AttributeType::Direct => direct as u32,
+                AttributeType::Index8 => 1,
+                AttributeType::Index16 => 2,
+                AttributeType::None => 0,
+            }
+        };
+        let scalar_attr = |offset: u32, count: u8, fmt: ComponentFormat, shift: u8, source: AttributeType, base: usize, stride: usize, little_endian: bool| {
+            Attribute {
+                offset,
+                count,
+                format: scalar_format(fmt),
+                shift,
+                source: attribute_source(source),
+                array_base: base as u32,
+                array_stride: stride as u32,
+                little_endian,
+            }
+        };
+
+        let pos_offset = offset;
+        offset += stream(vf.pos_attr, vf.pos_data_size);
+        let nrm_offset = offset;
+        offset += vf.vat_a.nrm_stream_size(vf.nrm_attr) as u32;
+        let clr0_offset = offset;
+        offset += stream(vf.clr0_attr, vf.clr0_data_size);
+        let clr1_offset = offset;
+        offset += stream(vf.clr1_attr, vf.clr1_data_size);
+        let tex_offsets: [u32; 8] = std::array::from_fn(|i| {
+            let here = offset;
+            offset += stream(vf.tex_attrs[i], vf.tex_data_sizes[i]);
+            here
+        });
+
+        VertexDecodeKey {
+            stride: vf.vertex_stride as u32,
+            pos: scalar_attr(
+                pos_offset,
+                if vf.pos_attr == AttributeType::None {
+                    0
+                } else {
+                    vf.vat_a.pos_cnt().components() as u8
+                },
+                vf.vat_a.pos_fmt(),
+                vf.vat_a.pos_shift(),
+                vf.pos_attr,
+                vf.pos_base,
+                vf.pos_stride,
+                vf.pos_le,
+            ),
+            nrm: scalar_attr(
+                nrm_offset,
+                if vf.nrm_attr == AttributeType::None {
+                    0
+                } else {
+                    vf.vat_a.nrm_cnt().components() as u8
+                },
+                vf.vat_a.nrm_fmt(),
+                normal_shift(vf.vat_a.nrm_fmt()),
+                vf.nrm_attr,
+                vf.nrm_base_addr,
+                vf.nrm_stride,
+                vf.nrm_le,
+            ),
+            clr0: (vf.clr0_attr != AttributeType::None).then_some(ColorAttribute {
+                offset: clr0_offset,
+                format: color_format(vf.vat_a.clr0_fmt()),
+                source: attribute_source(vf.clr0_attr),
+                array_base: vf.clr0_base as u32,
+                array_stride: vf.clr0_stride as u32,
+                little_endian: vf.clr0_le,
+            }),
+            clr1: (vf.clr1_attr != AttributeType::None).then_some(ColorAttribute {
+                offset: clr1_offset,
+                format: color_format(vf.vat_a.clr1_fmt()),
+                source: attribute_source(vf.clr1_attr),
+                array_base: vf.clr1_base as u32,
+                array_stride: vf.clr1_stride as u32,
+                little_endian: vf.clr1_le,
+            }),
+            tex: std::array::from_fn(|i| {
+                scalar_attr(
+                    tex_offsets[i],
+                    if vf.tex_attrs[i] == AttributeType::None {
+                        0
+                    } else {
+                        vf.tex_cnts[i].components() as u8
+                    },
+                    vf.tex_fmts[i],
+                    vf.tex_shifts[i],
+                    vf.tex_attrs[i],
+                    vf.tex_bases[i],
+                    vf.tex_strides[i],
+                    vf.tex_le[i],
+                )
+            }),
+            pnmtxidx,
+            tex_mtxidx,
+            nrm_index3: vf.vat_a.nrm_index3() && vf.vat_a.nrm_cnt() == regs::NrmCount::Nbt,
+            ram_base: 0,
+            num_texgens: (self.xf_mem[XF_NUM_TEXGENS] as u8).min(8),
+        }
+    }
 }

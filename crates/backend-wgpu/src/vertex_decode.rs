@@ -8,144 +8,33 @@
 //! implementation avoids per-vertex CPU cost. The CPU path stays as the
 //! fallback for formats the key cannot express.
 
-/// Component format of a scalar vertex attribute.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum ScalarFormat {
-    #[default]
-    U8,
-    S8,
-    U16,
-    S16,
-    F32,
-}
+pub use recko::host::{Attribute, AttributeSource, ColorAttribute, ColorFormat, ScalarFormat, VertexDecodeKey};
 
-impl ScalarFormat {
-    pub fn size(self) -> u32 {
-        match self {
-            ScalarFormat::U8 | ScalarFormat::S8 => 1,
-            ScalarFormat::U16 | ScalarFormat::S16 => 2,
-            ScalarFormat::F32 => 4,
+/// Guest RAM window `[start, end)` a sink must provide to decode `key`.
+pub fn ram_window(key: &VertexDecodeKey) -> (u32, u32) {
+    let mut start = u32::MAX;
+    let mut end = 0u32;
+    let mut consider = |attr: &Attribute, tail: u32| {
+        if attr.source.is_indexed() {
+            start = start.min(attr.array_base);
+            end = end.max(attr.array_base + 256 * attr.array_stride + tail);
+        }
+    };
+    consider(&key.pos, 16);
+    consider(&key.nrm, 16);
+    for tex in &key.tex {
+        consider(tex, 8);
+    }
+    for color in key.clr0.iter().chain(key.clr1.iter()) {
+        if color.source.is_indexed() {
+            start = start.min(color.array_base);
+            end = end.max(color.array_base + 256 * color.array_stride + 4);
         }
     }
-}
-
-/// Component format of a color attribute.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum ColorFormat {
-    #[default]
-    Rgba8,
-    Rgb565,
-    Rgba4,
-    Rgb8,
-    Rgba6,
-    Rgbx8,
-}
-
-impl ColorFormat {
-    pub fn size(self) -> u32 {
-        match self {
-            ColorFormat::Rgba8 | ColorFormat::Rgbx8 => 4,
-            ColorFormat::Rgb8 | ColorFormat::Rgba6 => 3,
-            ColorFormat::Rgb565 | ColorFormat::Rgba4 => 2,
-        }
-    }
-}
-
-/// Where an attribute's data comes from.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum AttributeSource {
-    /// Inline in the vertex stream.
-    #[default]
-    Direct,
-    /// Indexed through a vertex array, 8-bit indices.
-    Index8,
-    /// Indexed through a vertex array, 16-bit indices.
-    Index16,
-}
-
-impl AttributeSource {
-    fn index_size(self) -> u32 {
-        match self {
-            AttributeSource::Direct => 0,
-            AttributeSource::Index8 => 1,
-            AttributeSource::Index16 => 2,
-        }
-    }
-
-    fn is_indexed(self) -> bool {
-        self != AttributeSource::Direct
-    }
-}
-
-/// One scalar attribute (position, normal, texcoord or matrix index) inside a
-/// vertex.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Attribute {
-    /// Byte offset from the start of the vertex.
-    pub offset: u32,
-    /// Number of components; 0 means the attribute is absent.
-    pub count: u8,
-    pub format: ScalarFormat,
-    /// Fixed-point fraction bits.
-    pub shift: u8,
-    pub source: AttributeSource,
-    /// Guest RAM address of the vertex array (indexed attributes).
-    pub array_base: u32,
-    /// Distance between consecutive array entries in bytes.
-    pub array_stride: u32,
-    /// The vertex array is little-endian.
-    pub little_endian: bool,
-}
-
-/// A color attribute inside a vertex.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct ColorAttribute {
-    pub offset: u32,
-    pub format: ColorFormat,
-    pub source: AttributeSource,
-    pub array_base: u32,
-    pub array_stride: u32,
-    pub little_endian: bool,
-}
-
-/// Everything the GPU decoder needs to know about one GX vertex format.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct VertexDecodeKey {
-    /// Size of one vertex in bytes.
-    pub stride: u32,
-    pub pos: Attribute,
-    /// Normal; `count == 0` means GX_VA_NRM is not present.
-    pub nrm: Attribute,
-    pub clr0: Option<ColorAttribute>,
-    pub clr1: Option<ColorAttribute>,
-    /// Texcoords 0-7; `count == 0` means the texcoord is not present.
-    pub tex: [Attribute; 8],
-    /// Per-vertex position/normal matrix index; `count == 0` when absent.
-    pub pnmtxidx: Attribute,
-    /// Per-vertex texcoord matrix indices; `count == 0` when absent.
-    pub tex_mtxidx: [Attribute; 8],
-    /// Normal attribute uses separate binormal/tangent indices (GX_NRM_NBT3).
-    pub nrm_index3: bool,
-    /// Guest RAM address that `ram` starts at when decoding.
-    pub ram_base: u32,
-    /// Number of active texgens; the GPU path only handles raw texcoords.
-    pub num_texgens: u8,
-}
-
-impl VertexDecodeKey {
-    /// Whether the GPU decoder can produce this format. Everything else has
-    /// to fall back to the CPU interpreter.
-    pub fn supported(&self) -> bool {
-        self.stride != 0
-            && self.pos.count == 3
-            && self.tex.iter().all(|t| t.count == 0 || t.count == 2)
-            && (self.nrm.count == 0 || self.nrm.count == 3 || self.nrm.count == 9)
-            && (self.pnmtxidx.count == 0 || (self.pnmtxidx.count == 1 && self.pnmtxidx.format == ScalarFormat::U8))
-            && self
-                .tex_mtxidx
-                .iter()
-                .all(|t| t.count == 0 || (t.count == 1 && t.format == ScalarFormat::U8))
-            && !self.nrm_index3
+    if start == u32::MAX {
+        (0, 4)
+    } else {
+        (start & !3, (end + 3) & !3)
     }
 }
 

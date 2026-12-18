@@ -3061,12 +3061,7 @@ mod tests {
         run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
 
-    #[test]
-    fn gpu_vertex_decode_matches_cpu_indexed() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
-            return;
-        };
+    fn indexed_case() -> (impl Fn(&mut Gx), impl Fn(&mut Gx), VertexDecodeKey, Vec<u8>) {
         const RAM_BASE: u32 = 0x1000;
         const POS_ARRAY: u32 = 0x1000;
         const NRM_ARRAY: u32 = 0x2000;
@@ -3163,6 +3158,16 @@ mod tests {
             ram_base: RAM_BASE,
             ..Default::default()
         };
+        (setup, emit, key, ram)
+    }
+
+    #[test]
+    fn gpu_vertex_decode_matches_cpu_indexed() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping gpu vertex decode test");
+            return;
+        };
+        let (setup, emit, key, ram) = indexed_case();
         run_gpu_decode_case(&device, &queue, setup, emit, key, &ram);
     }
 
@@ -3289,5 +3294,90 @@ mod tests {
             num_texgens: 3,
         };
         run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
+    }
+
+    struct GpuDecodeSink {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        raw_draws: usize,
+        decoded: Vec<DrawVertex>,
+        scratch: Vec<DrawVertex>,
+    }
+
+    impl RenderSink for GpuDecodeSink {
+        fn exec(&mut self, _action: recko::host::GxAction) {}
+
+        fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex> {
+            &mut self.scratch
+        }
+
+        fn wants_raw_vertices(&self) -> bool {
+            true
+        }
+
+        fn accepts_raw_vertices(&self, key: &VertexDecodeKey) -> bool {
+            key.supported()
+        }
+
+        fn exec_raw_draw_batch(
+            &mut self,
+            key: &VertexDecodeKey,
+            raw: &[u8],
+            ram: &recko::mmio::RamView<'_>,
+            xf: &[u32],
+            _segments: &[recko::host::DrawSegment],
+            _state: Option<recko::host::DrawState>,
+        ) -> bool {
+            let (start, end) = backend_wgpu::vertex_decode::ram_window(key);
+            let window = ram.slice(start as usize, (end - start) as usize).unwrap_or(&[]);
+            let mut key = *key;
+            key.ram_base = start;
+            let count = (raw.len() / key.stride as usize) as u32;
+            let Some(vertices) = pollster::block_on(backend_wgpu::vertex_decode::decode_vertices_gpu(
+                &self.device,
+                &self.queue,
+                &key,
+                raw,
+                window,
+                xf,
+                count,
+            )) else {
+                return false;
+            };
+            self.raw_draws += 1;
+            self.decoded.extend(vertices);
+            true
+        }
+    }
+
+    #[test]
+    fn raw_vertex_seam_feeds_gpu_decode() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("no wgpu adapter; skipping raw vertex seam test");
+            return;
+        };
+        let (setup, emit, _, _) = indexed_case();
+
+        let mut cpu_gx = Gx::new();
+        setup(&mut cpu_gx);
+        let mut cpu_sink = CountingSink::default();
+        emit(&mut cpu_gx);
+        cpu_gx.flush(&mut cpu_sink);
+
+        let mut gpu_gx = Gx::new();
+        setup(&mut gpu_gx);
+        let mut gpu_sink = GpuDecodeSink {
+            device,
+            queue,
+            raw_draws: 0,
+            decoded: Vec::new(),
+            scratch: Vec::new(),
+        };
+        emit(&mut gpu_gx);
+        gpu_gx.flush(&mut gpu_sink);
+
+        assert_eq!(gpu_sink.raw_draws, 1, "the interpreter should emit one raw draw");
+        assert!(gpu_sink.scratch.is_empty(), "the CPU decode must be skipped");
+        assert_vertices_match(&gpu_sink.decoded, &cpu_sink.scratch);
     }
 }
