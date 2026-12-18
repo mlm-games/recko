@@ -705,6 +705,10 @@ impl GxRenderer {
                         mvp,
                         tex_dims,
                         tex_lod_bias: self.current_lod_bias,
+                        raw_src_offset: 0,
+                        raw_ram_offset: 0,
+                        raw_xf_offset: 0,
+                        _raw_pad: 0,
                     };
                     let draw_uniform_bytes = bytemuck::bytes_of(&draw_uniform);
                     let bg_key = trim_bg_key(self.current_bind_group_key(), active);

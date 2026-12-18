@@ -250,6 +250,10 @@ pub(crate) struct DrawUniforms {
     /// because scaled EFB copies bind a larger GPU texture.
     pub tex_dims: [glam::UVec4; 4],
     pub tex_lod_bias: [f32; 8],
+    pub raw_src_offset: u32,
+    pub raw_ram_offset: u32,
+    pub raw_xf_offset: u32,
+    pub _raw_pad: u32,
 }
 
 pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64) {

@@ -1,3 +1,4 @@
+import package::raw_decode::raw_decode;
 import super::common::{FrameUniforms, DrawUniforms, VsIn, VsOut, frame, draw, tex0, tex1, tex2, tex3, tex4, tex5, tex6, tex7, samp0, samp1, samp2, samp3, samp4, samp5, samp6, samp7};
 import super::tev_helpers::{extract_bits, select_texcoord, texmap_size, texmap_uv, sample_texmap, swizzle_tev_color, tev_color_in, tev_alpha_in};
 import super::tev_indirect::{IndirectSamples, IndirectResult, sample_indirect_textures, apply_indirect};
@@ -122,8 +123,7 @@ fn color_texgen(slot: u32, regular: vec3<f32>, color0: vec4<f32>, color1: vec4<f
     }
 }
 
-@vertex
-fn vs_main(in: VsIn) -> VsOut {
+fn shade_vs(in: VsIn) -> VsOut {
     var out: VsOut;
     out.clip_pos = draw.mvp * vec4<f32>(in.pos_view, 1.0);
     out.clip_pos.z = -out.clip_pos.z;
@@ -150,6 +150,18 @@ fn vs_main(in: VsIn) -> VsOut {
     @if(TEXCOORD_7_ENABLED) { out.uv7 = color_texgen(7u, in.tex7, out.color, out.color1); } @else { out.uv7 = vec3<f32>(0.0, 0.0, 1.0); }
     
     return out;
+}
+
+@if(!RAW_VERTEX)
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    return shade_vs(in);
+}
+
+@if(RAW_VERTEX)
+@vertex
+fn vs_main(@builtin(vertex_index) vidx: u32) -> VsOut {
+    return shade_vs(raw_decode(vidx));
 }
 
 struct TevState {

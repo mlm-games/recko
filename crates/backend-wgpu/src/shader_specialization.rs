@@ -13,10 +13,10 @@ const ALPHA_TEST_WESL: &str = include_str!("shaders/alpha_test.wesl");
 const LIGHTING_WESL: &str = include_str!("shaders/lighting.wesl");
 const MAIN_WESL: &str = include_str!("shaders/main.wesl");
 
-pub(crate) const KEY_BYTES: usize = 6;
+pub(crate) const KEY_BYTES: usize = 14;
 pub(crate) const SPECIALIZATION_KEY_BYTES: usize = 82 * size_of::<u32>();
 const CACHE_MAGIC: [u8; 4] = *b"GSKC";
-const CACHE_VERSION: u32 = 11;
+const CACHE_VERSION: u32 = 12;
 
 pub(crate) fn shader_cache_path() -> std::path::PathBuf {
     recko::paths::cache("shader_keys.bin")
@@ -30,6 +30,9 @@ pub(crate) struct ShaderKey {
     pub has_lighting_c1: bool,
     pub alpha_test_enabled: bool,
     pub active_texcoords: u8,
+    /// Set when this variant decodes a raw GX vertex stream in the vertex
+    /// shader instead of consuming pre-decoded `DrawVertex` attributes.
+    pub raw_vertex: Option<recko::host::VertexDecodeKey>,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug, Default)]
@@ -328,11 +331,12 @@ impl ShaderKey {
             has_lighting_c1,
             alpha_test_enabled: !always_pass,
             active_texcoords: draw.active_texcoords.min(8),
+            raw_vertex: None,
         }
     }
 }
 
-fn make_resolver() -> VirtualResolver<'static> {
+fn make_resolver(raw: Option<&recko::host::VertexDecodeKey>) -> VirtualResolver<'static> {
     let mut r = VirtualResolver::new();
     r.add_module("package::common".parse().unwrap(), COMMON_WESL.into());
     r.add_module("package::tev_helpers".parse().unwrap(), TEV_HELPERS_WESL.into());
@@ -341,19 +345,41 @@ fn make_resolver() -> VirtualResolver<'static> {
     r.add_module("package::alpha_test".parse().unwrap(), ALPHA_TEST_WESL.into());
     r.add_module("package::lighting".parse().unwrap(), LIGHTING_WESL.into());
     r.add_module("package::main".parse().unwrap(), MAIN_WESL.into());
+    let raw_module = match raw {
+        Some(key) => {
+            let decode = crate::vertex_decode::decode_vs(key);
+            format!(
+                "import package::common::{{draw, VsIn}};\n{}\nfn raw_decode(vidx: u32) -> VsIn {{\n    var v: VsIn;\n{}\n    return v;\n}}\n",
+                decode.helpers, decode.body
+            )
+        }
+        None => {
+            "import package::common::VsIn;\nfn raw_decode(vidx: u32) -> VsIn {{\n    var v: VsIn;\n    return v;\n}}\n"
+                .to_string()
+        }
+    };
+    r.add_module("package::raw_decode".parse().unwrap(), raw_module.into());
     r
 }
 
 impl ShaderKey {
     pub(crate) fn to_bytes(&self) -> [u8; KEY_BYTES] {
-        [
+        let mut out = [0u8; KEY_BYTES];
+        out[..6].copy_from_slice(&[
             self.num_tev_stages,
             self.num_indirect_stages,
             self.has_lighting_c0 as u8,
             self.has_lighting_c1 as u8,
             self.alpha_test_enabled as u8,
             self.active_texcoords,
-        ]
+        ]);
+        if let Some(raw) = self.raw_vertex {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            raw.hash(&mut hasher);
+            out[6..].copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        out
     }
 
     pub(crate) fn from_bytes(b: &[u8; KEY_BYTES]) -> Self {
@@ -364,6 +390,7 @@ impl ShaderKey {
             has_lighting_c1: b[3] != 0,
             alpha_test_enabled: b[4] != 0,
             active_texcoords: b[5].min(8),
+            raw_vertex: None,
         }
     }
 }
@@ -413,7 +440,7 @@ pub(crate) fn save_keys(path: &Path, keys: &[ShaderKey]) -> std::io::Result<()> 
 }
 
 pub(crate) fn compile_variant(key: ShaderKey) -> String {
-    let resolver = make_resolver();
+    let resolver = make_resolver(key.raw_vertex.as_ref());
     let mut compiler = Wesl::new("").set_custom_resolver(resolver);
 
     for i in 1..=16u8 {
@@ -431,6 +458,7 @@ pub(crate) fn compile_variant(key: ShaderKey) -> String {
     for i in 0..8u8 {
         compiler.set_feature(&format!("TEXCOORD_{i}_ENABLED"), i < key.active_texcoords);
     }
+    compiler.set_feature("RAW_VERTEX", key.raw_vertex.is_some());
 
     let entry = "package::main".parse().expect("valid module path");
     let out = compiler
@@ -445,4 +473,83 @@ pub(crate) fn compile_variant(key: ShaderKey) -> String {
         let _ = std::fs::write(dir.join(format!("variant_{name}.wgsl")), &out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_raw_key() -> recko::host::VertexDecodeKey {
+        recko::host::VertexDecodeKey {
+            stride: 44,
+            pos: recko::host::Attribute {
+                offset: 0,
+                count: 3,
+                format: recko::host::ScalarFormat::F32,
+                shift: 0,
+                ..Default::default()
+            },
+            nrm: recko::host::Attribute {
+                offset: 12,
+                count: 3,
+                format: recko::host::ScalarFormat::U16,
+                shift: 14,
+                ..Default::default()
+            },
+            clr0: Some(recko::host::ColorAttribute {
+                offset: 24,
+                format: recko::host::ColorFormat::Rgba8,
+                ..Default::default()
+            }),
+            tex: std::array::from_fn(|i| recko::host::Attribute {
+                offset: 28 + i as u32 * 8,
+                count: 2,
+                format: recko::host::ScalarFormat::S16,
+                shift: 4,
+                ..Default::default()
+            }),
+            num_texgens: 2,
+            ..Default::default()
+        }
+    }
+
+    fn validate_wgsl(source: &str) {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("wgsl parse error: {}", err.emit_to_string(source)));
+        let mut validator =
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        validator
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("wgsl validation error: {err:?}"));
+    }
+
+    #[test]
+    fn raw_vertex_variant_is_valid() {
+        let key = ShaderKey {
+            num_tev_stages: 1,
+            num_indirect_stages: 0,
+            has_lighting_c0: false,
+            has_lighting_c1: false,
+            alpha_test_enabled: false,
+            active_texcoords: 2,
+            raw_vertex: Some(sample_raw_key()),
+        };
+        let source = compile_variant(key);
+        assert!(source.contains("@vertex"));
+        validate_wgsl(&source);
+    }
+
+    #[test]
+    fn normal_variant_is_valid() {
+        let key = ShaderKey {
+            num_tev_stages: 1,
+            num_indirect_stages: 0,
+            has_lighting_c0: false,
+            has_lighting_c1: false,
+            alpha_test_enabled: false,
+            active_texcoords: 2,
+            raw_vertex: None,
+        };
+        validate_wgsl(&compile_variant(key));
+    }
 }

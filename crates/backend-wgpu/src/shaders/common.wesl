@@ -62,6 +62,12 @@ struct DrawUniforms {
     // guest texel math.
     tex_dims: array<vec4<u32>, 4>,
     tex_lod_bias: array<vec4<f32>, 2>,
+    // Word offsets of this draw's raw vertex stream, RAM window and XF
+    // memory in the storage buffers bound for GPU vertex decoding.
+    raw_src_offset: u32,
+    raw_ram_offset: u32,
+    raw_xf_offset: u32,
+    _raw_pad: u32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

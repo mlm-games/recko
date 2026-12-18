@@ -44,6 +44,25 @@ pub const VERTEX_FLOATS: u32 = 41;
 
 const TEXCOORD_BASE: u32 = 17;
 
+const COLOR_UNPACK_WGSL: &str = r#"
+fn unpack_rgba8(v: u32) -> vec4<f32> {
+    return vec4<f32>(f32((v >> 24u) & 0xFFu), f32((v >> 16u) & 0xFFu), f32((v >> 8u) & 0xFFu), f32(v & 0xFFu)) / 255.0;
+}
+fn unpack_rgb8(v: u32) -> vec4<f32> {
+    return vec4<f32>(f32((v >> 24u) & 0xFFu) / 255.0, f32((v >> 16u) & 0xFFu) / 255.0, f32((v >> 8u) & 0xFFu) / 255.0, 1.0);
+}
+fn unpack_rgbx8(v: u32) -> vec4<f32> { return unpack_rgb8(v); }
+fn unpack_rgb565(v: u32) -> vec4<f32> {
+    return vec4<f32>(f32((v >> 11u) & 0x1Fu) / 31.0, f32((v >> 5u) & 0x3Fu) / 63.0, f32(v & 0x1Fu) / 31.0, 1.0);
+}
+fn unpack_rgba4(v: u32) -> vec4<f32> {
+    return vec4<f32>(f32((v >> 12u) & 0xFu) / 15.0, f32((v >> 8u) & 0xFu) / 15.0, f32((v >> 4u) & 0xFu) / 15.0, f32(v & 0xFu) / 15.0);
+}
+fn unpack_rgba6(v: u32) -> vec4<f32> {
+    return vec4<f32>(f32((v >> 18u) & 0x3Fu) / 63.0, f32((v >> 12u) & 0x3Fu) / 63.0, f32((v >> 6u) & 0x3Fu) / 63.0, f32(v & 0x3Fu) / 63.0);
+}
+"#;
+
 fn wgsl_f32(value: f32) -> String {
     format!("{value:.10}")
 }
@@ -191,12 +210,13 @@ fn color_fn(name: &str, attr: &ColorAttribute, stride: u32, ram_base: u32) -> St
     )
 }
 
-fn buffer_helpers(name: &str) -> String {
+fn buffer_helpers(name: &str, base: &str) -> String {
     format!(
         r#"
 fn load_word_{name}(idx: u32) -> u32 {{
-    if (idx < arrayLength(&{name})) {{
-        return {name}[idx];
+    let i = idx{base};
+    if (i < arrayLength(&{name})) {{
+        return {name}[i];
     }}
     return 0u;
 }}
@@ -247,11 +267,12 @@ fn f32_at_{name}(off: u32, le: bool) -> f32 {{
     )
 }
 
-fn xf_helpers() -> String {
+fn xf_helpers(base: &str) -> String {
     r#"
 fn load_word_xf(idx: u32) -> u32 {
-    if (idx < arrayLength(&xf)) {
-        return xf[idx];
+    let i = idx{base};
+    if (i < arrayLength(&xf)) {
+        return xf[i];
     }
     return 0u;
 }
@@ -269,7 +290,7 @@ fn texgen_source(row: u32, position: vec3<f32>, normal: vec3<f32>, tangent: vec3
     }
 }
 "#
-    .to_string()
+    .replace("{base}", base)
 }
 
 fn texgen_block(tg: usize, key: &VertexDecodeKey) -> String {
@@ -346,7 +367,13 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
     let stored_texcoords = if packed { key.num_texgens as usize } else { 8 };
     let stride = key.stride;
     let ram_base = key.ram_base;
-    let helpers = format!("{}{}{}", buffer_helpers("src"), buffer_helpers("ram"), xf_helpers());
+    let helpers = format!(
+        "{}{}{}",
+        buffer_helpers("src", ""),
+        buffer_helpers("ram", ""),
+        xf_helpers("")
+    );
+    let unpack = COLOR_UNPACK_WGSL;
 
     let mut attrs = String::new();
     let pos_recip = 1.0f32 / ((1u32 << key.pos.shift) as f32);
@@ -439,22 +466,7 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
 
 {helpers}
 
-fn unpack_rgba8(v: u32) -> vec4<f32> {{
-    return vec4<f32>(f32((v >> 24u) & 0xFFu), f32((v >> 16u) & 0xFFu), f32((v >> 8u) & 0xFFu), f32(v & 0xFFu)) / 255.0;
-}}
-fn unpack_rgb8(v: u32) -> vec4<f32> {{
-    return vec4<f32>(f32((v >> 24u) & 0xFFu) / 255.0, f32((v >> 16u) & 0xFFu) / 255.0, f32((v >> 8u) & 0xFFu) / 255.0, 1.0);
-}}
-fn unpack_rgbx8(v: u32) -> vec4<f32> {{ return unpack_rgb8(v); }}
-fn unpack_rgb565(v: u32) -> vec4<f32> {{
-    return vec4<f32>(f32((v >> 11u) & 0x1Fu) / 31.0, f32((v >> 5u) & 0x3Fu) / 63.0, f32(v & 0x1Fu) / 31.0, 1.0);
-}}
-fn unpack_rgba4(v: u32) -> vec4<f32> {{
-    return vec4<f32>(f32((v >> 12u) & 0xFu) / 15.0, f32((v >> 8u) & 0xFu) / 15.0, f32((v >> 4u) & 0xFu) / 15.0, f32(v & 0xFu) / 15.0);
-}}
-fn unpack_rgba6(v: u32) -> vec4<f32> {{
-    return vec4<f32>(f32((v >> 18u) & 0x3Fu) / 63.0, f32((v >> 12u) & 0x3Fu) / 63.0, f32((v >> 6u) & 0x3Fu) / 63.0, f32(v & 0x3Fu) / 63.0);
-}}
+{unpack}
 
 {attrs}
 @compute @workgroup_size(64)
@@ -838,4 +850,134 @@ mod shader_validation {
             }
         }
     }
+}
+
+/// WGSL for the raw-vertex variant of the backend vertex shader: helper
+/// declarations to inject at module scope and the body of `raw_decode`.
+pub struct VsDecode {
+    pub helpers: String,
+    pub body: String,
+}
+
+/// Generates the vertex-shader decode for `key`. The helpers expect XF
+/// memory, the raw vertex stream and a guest RAM window bound at group 0
+/// bindings 18-20, with their word offsets in `draw.raw_*_offset`.
+pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
+    let stride = key.stride;
+    let ram_base = key.ram_base;
+
+    let mut attrs = String::new();
+    let pos_recip = 1.0f32 / ((1u32 << key.pos.shift) as f32);
+    let nrm_recip = 1.0f32 / ((1u32 << key.nrm.shift) as f32);
+    attrs.push_str(&attr_fn("pos", &key.pos, stride, ram_base, "vec3<f32>(0.0)", pos_recip));
+    let mut nrm = key.nrm;
+    if nrm.count == 9 {
+        nrm.count = 3;
+    }
+    attrs.push_str(&attr_fn(
+        "nrm",
+        &nrm,
+        stride,
+        ram_base,
+        "vec3<f32>(0.0, 0.0, 1.0)",
+        nrm_recip,
+    ));
+    let nbt = key.nrm.count == 9;
+    if nbt {
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2));
+    }
+    let (binormal_in, tangent_in) = if nbt {
+        ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")
+    } else {
+        ("vec3<f32>(0.0, 1.0, 0.0)", "vec3<f32>(1.0, 0.0, 0.0)")
+    };
+    for (slot, tex) in key.tex.iter().enumerate() {
+        attrs.push_str(&texcoord_fn(slot, tex, stride, ram_base));
+    }
+    let color0_let = match key.clr0 {
+        Some(color) => {
+            attrs.push_str(&color_fn("fetch_color0", &color, stride, ram_base));
+            "    let color0 = fetch_color0(vidx);\n"
+        }
+        None => "    let color0 = vec4<f32>(1.0);\n",
+    };
+    let color1_let = match key.clr1 {
+        Some(color) => {
+            attrs.push_str(&color_fn("fetch_color1", &color, stride, ram_base));
+            "    let color1 = fetch_color1(vidx);\n"
+        }
+        None => "    let color1 = vec4<f32>(1.0);\n",
+    };
+    let pnmtxidx = if key.pnmtxidx.count > 0 {
+        format!(
+            "let pnmtxidx = {} & 0x3Fu;",
+            byte_attr_expr(&key.pnmtxidx, stride, ram_base)
+        )
+    } else {
+        "let pnmtxidx = load_word_xf(0x1018u) & 0x3Fu;".to_string()
+    };
+    let raw_lets: String = (0..8)
+        .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
+        .collect();
+    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key)).collect();
+    let tex_assigns: String = (0..key.num_texgens.min(8) as usize)
+        .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
+        .collect();
+
+    let helpers = format!(
+        "@group(0) @binding(18) var<storage, read> src: array<u32>;\n\
+         @group(0) @binding(19) var<storage, read> xf: array<u32>;\n\
+         @group(0) @binding(20) var<storage, read> ram: array<u32>;\n{}{}{}{}\n{attrs}\n",
+        buffer_helpers("src", " + draw.raw_src_offset"),
+        buffer_helpers("ram", " + draw.raw_ram_offset"),
+        xf_helpers(" + draw.raw_xf_offset"),
+        COLOR_UNPACK_WGSL,
+    );
+
+    let body = format!(
+        r#"    {pnmtxidx}
+    let position = fetch_pos(vidx);
+    let normal_in = fetch_nrm(vidx);
+{color0_let}{color1_let}
+    let pos_base = pnmtxidx * 4u;
+    let p4 = vec4<f32>(position, 1.0);
+    let pos_view = vec3<f32>(
+        xf_f32(pos_base) * p4.x + xf_f32(pos_base + 1u) * p4.y + xf_f32(pos_base + 2u) * p4.z + xf_f32(pos_base + 3u),
+        xf_f32(pos_base + 4u) * p4.x + xf_f32(pos_base + 5u) * p4.y + xf_f32(pos_base + 6u) * p4.z + xf_f32(pos_base + 7u),
+        xf_f32(pos_base + 8u) * p4.x + xf_f32(pos_base + 9u) * p4.y + xf_f32(pos_base + 10u) * p4.z + xf_f32(pos_base + 11u));
+
+    let nrm_base = 0x400u + (pnmtxidx & 31u) * 3u;
+    let n3 = vec3<f32>(
+        xf_f32(nrm_base) * normal_in.x + xf_f32(nrm_base + 1u) * normal_in.y + xf_f32(nrm_base + 2u) * normal_in.z,
+        xf_f32(nrm_base + 3u) * normal_in.x + xf_f32(nrm_base + 4u) * normal_in.y + xf_f32(nrm_base + 5u) * normal_in.z,
+        xf_f32(nrm_base + 6u) * normal_in.x + xf_f32(nrm_base + 7u) * normal_in.y + xf_f32(nrm_base + 8u) * normal_in.z);
+    let n_len = length(n3);
+    let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
+
+    let binormal_in = {binormal_in};
+    let tangent_in = {tangent_in};
+    let b3 = vec3<f32>(
+        xf_f32(nrm_base) * binormal_in.x + xf_f32(nrm_base + 1u) * binormal_in.y + xf_f32(nrm_base + 2u) * binormal_in.z,
+        xf_f32(nrm_base + 3u) * binormal_in.x + xf_f32(nrm_base + 4u) * binormal_in.y + xf_f32(nrm_base + 5u) * binormal_in.z,
+        xf_f32(nrm_base + 6u) * binormal_in.x + xf_f32(nrm_base + 7u) * binormal_in.y + xf_f32(nrm_base + 8u) * binormal_in.z);
+    let t3 = vec3<f32>(
+        xf_f32(nrm_base) * tangent_in.x + xf_f32(nrm_base + 1u) * tangent_in.y + xf_f32(nrm_base + 2u) * tangent_in.z,
+        xf_f32(nrm_base + 3u) * tangent_in.x + xf_f32(nrm_base + 4u) * tangent_in.y + xf_f32(nrm_base + 5u) * tangent_in.z,
+        xf_f32(nrm_base + 6u) * tangent_in.x + xf_f32(nrm_base + 7u) * tangent_in.y + xf_f32(nrm_base + 8u) * tangent_in.z);
+
+    var raw_tc: array<vec2<f32>, 8>;
+{raw_lets}
+    let num_texgens = min(load_word_xf(0x103Fu), 8u);
+    var texcoords: array<vec3<f32>, 8>;
+{texgen_blocks}
+    v.position = position;
+    v.color = color0;
+    v.color1 = color1;
+    v.normal = normal;
+    v.pos_view = pos_view;
+{tex_assigns}"#
+    );
+
+    VsDecode { helpers, body }
 }
