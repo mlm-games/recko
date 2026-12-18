@@ -176,7 +176,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
     match cmd {
         Command::DriveInfo => {
             let dst = sys.di.dma_address.address();
-            let buffer = sys.mmio.phys_slice_mut(dst, DRIVE_INFO.len());
+            let Some(buffer) = sys.mmio.phys_slice_mut_checked(dst, DRIVE_INFO.len()) else {
+                sys.di.pending_device_error = true;
+                return;
+            };
             buffer.copy_from_slice(&DRIVE_INFO);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, DRIVE_INFO.len() as u32);
@@ -185,9 +188,20 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             let src = sys.di.cmdbuf1 << 2;
             let dst = sys.di.dma_address.address();
             let len = sys.di.cmdbuf2 as usize;
-            assert!(len == sys.di.dma_length.length() as usize, "DMA length mismatch");
+            if len != sys.di.dma_length.length() as usize {
+                tracing::error!(
+                    len,
+                    dma_length = sys.di.dma_length.length(),
+                    "ReadSectorData DMA length mismatch"
+                );
+                sys.di.pending_device_error = true;
+                return;
+            }
 
-            let buffer = sys.mmio.phys_slice_mut(dst, len);
+            let Some(buffer) = sys.mmio.phys_slice_mut_checked(dst, len) else {
+                sys.di.pending_device_error = true;
+                return;
+            };
             dvd.unwrap().read_disc_into(src as usize, buffer);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
@@ -204,7 +218,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             let dst = sys.di.dma_address.address();
             let len = sys.di.dma_length.length() as usize;
 
-            let buffer = sys.mmio.phys_slice_mut(dst, len);
+            let Some(buffer) = sys.mmio.phys_slice_mut_checked(dst, len) else {
+                sys.di.pending_device_error = true;
+                return;
+            };
             dvd.unwrap().read_disc_into(0, buffer);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
