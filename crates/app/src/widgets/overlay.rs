@@ -1,55 +1,34 @@
-use iced::widget::{container, mouse_area, stack, text};
-use iced::{Background, Border, Color, Element, Length};
+use repose_core::{AlignItems, Color, JustifyContent, Modifier, UnitExt, View};
+use repose_ui::{Box, ViewExt, ZStack};
 
-use crate::app::Message;
 use crate::theme::Palette;
 
-pub fn modal(
-    palette: &Palette,
-    width: f32,
-    padding: f32,
-    on_close: Message,
-    content: Element<'static, Message>,
-) -> Element<'static, Message> {
-    let bg = palette.bg;
-    let border_2 = palette.border_2;
-    let backdrop_color = Color {
-        a: 0.45,
-        ..(if palette.is_dark { Color::BLACK } else { palette.text })
+pub fn modal(palette: &Palette, width: f32, padding: f32, on_close: impl Fn() + 'static, content: View) -> View {
+    let backdrop_color = if palette.is_dark {
+        Color(0, 0, 0, 115)
+    } else {
+        Color(palette.text.0, palette.text.1, palette.text.2, 115)
     };
 
-    let backdrop: Element<'static, Message> = mouse_area(
-        container(text(""))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(backdrop_color)),
-                ..container::Style::default()
-            }),
-    )
-    .on_press(on_close)
-    .into();
+    let backdrop = Box(Modifier::new()
+        .fill_max_size()
+        .background(backdrop_color)
+        .on_pointer_up(move |_| on_close()));
 
-    let card = container(content)
-        .width(Length::Fixed(width))
-        .max_height(640.0)
-        .padding(padding)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: border_2,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        });
+    let card = Box(Modifier::new()
+        .width(width.dp())
+        .max_height(640.dp())
+        .padding(padding.dp())
+        .background(palette.bg)
+        .border(1.dp(), palette.border_2, 12.dp()))
+    .child(content);
 
-    let centered = container(card)
-        .padding(24)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+    let centered = Box(Modifier::new()
+        .fill_max_size()
+        .padding(24.dp())
+        .align_items(AlignItems::CENTER)
+        .justify_content(JustifyContent::CENTER))
+    .child(card);
 
-    stack![backdrop, centered].into()
+    ZStack(Modifier::new().fill_max_size()).child(vec![backdrop, centered])
 }
