@@ -1,5 +1,6 @@
 use crate::flipper::dsp;
 
+#[repr(u8)]
 pub enum BranchControl {
     GreaterThanOrEqual = 0b0000,
     LessThan = 0b0001,
