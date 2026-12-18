@@ -14,21 +14,23 @@ pub use recko::host::{Attribute, AttributeSource, ColorAttribute, ColorFormat, S
 pub fn ram_window(key: &VertexDecodeKey) -> (u32, u32) {
     let mut start = u32::MAX;
     let mut end = 0u32;
-    let mut consider = |attr: &Attribute, tail: u32| {
+    let mut consider = |attr: &Attribute, read: u32| {
         if attr.source.is_indexed() {
             start = start.min(attr.array_base);
-            end = end.max(attr.array_base + 256 * attr.array_stride + tail);
+            end = end.max(attr.array_base + 256 * attr.array_stride + read);
         }
     };
-    consider(&key.pos, 16);
-    consider(&key.nrm, 16);
+    let read = |attr: &Attribute| attr.count as u32 * attr.format.size() + 4;
+    consider(&key.pos, read(&key.pos));
+    consider(&key.nrm, read(&key.nrm));
     for tex in &key.tex {
-        consider(tex, 8);
+        consider(tex, read(tex));
     }
     for color in key.clr0.iter().chain(key.clr1.iter()) {
         if color.source.is_indexed() {
+            let read = color.format.size() + 4;
             start = start.min(color.array_base);
-            end = end.max(color.array_base + 256 * color.array_stride + 4);
+            end = end.max(color.array_base + 256 * color.array_stride + read);
         }
     }
     if start == u32::MAX {
@@ -184,7 +186,15 @@ fn attr_fn(
     )
 }
 
-fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice: u32, uniform_arrays: bool) -> String {
+fn nbt_slice_fn(
+    name: &str,
+    attr: &Attribute,
+    stride: u32,
+    ram_base: u32,
+    slice: u32,
+    uniform_arrays: bool,
+    recip: f32,
+) -> String {
     let (base, buf) = address_expr("vidx", stride, attr, ram_base, 1, uniform_arrays);
     let size = attr.format.size();
     let components: Vec<String> = (0..3)
@@ -194,7 +204,7 @@ fn nbt_slice_fn(name: &str, attr: &Attribute, stride: u32, ram_base: u32, slice:
                 &format!("base + {}u", (slice * 3 + i) * size),
                 attr.little_endian,
                 attr.format,
-                1.0,
+                recip,
             )
         })
         .collect();
@@ -441,8 +451,8 @@ pub fn decode_shader(key: &VertexDecodeKey, packed: bool) -> String {
     }
     let nbt = key.nrm.count == 9;
     if nbt {
-        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, false));
-        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, false));
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, false, nrm_recip));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, false, nrm_recip));
     }
     let (binormal_in, tangent_in) = if nbt {
         ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")
@@ -750,6 +760,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ram_window_covers_nbt_slices() {
+        let key = VertexDecodeKey {
+            stride: 34,
+            nrm: Attribute {
+                offset: 12,
+                count: 9,
+                format: ScalarFormat::F32,
+                shift: 0,
+                source: AttributeSource::Index8,
+                array_base: 0x1000,
+                array_stride: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (start, end) = ram_window(&key);
+        assert_eq!(start, 0x1000);
+        assert!(end - start >= 256 * 4 + 9 * 4 + 4);
+    }
+
+    #[test]
     fn shader_key_ignores_per_draw_addresses() {
         let mut key = VertexDecodeKey {
             stride: 12,
@@ -958,8 +989,8 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
     ));
     let nbt = key.nrm.count == 9;
     if nbt {
-        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, true));
-        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, true));
+        attrs.push_str(&nbt_slice_fn("nrm_b", &key.nrm, stride, ram_base, 1, true, nrm_recip));
+        attrs.push_str(&nbt_slice_fn("nrm_t", &key.nrm, stride, ram_base, 2, true, nrm_recip));
     }
     let (binormal_in, tangent_in) = if nbt {
         ("fetch_nrm_b(vidx)", "fetch_nrm_t(vidx)")

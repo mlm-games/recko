@@ -3185,27 +3185,30 @@ mod tests {
             gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_num_tex_gens(2);
+            gx.set_tex_coord_gen2(0, gx::TG_MTX2X4, gx::TG_BINRM, 0, false, 125);
+            gx.set_tex_coord_gen2(1, gx::TG_MTX2X4, gx::TG_TANGENT, 1, false, 125);
             gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
-            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_NBT, gx::F32, 0);
+            gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_NBT, gx::S16, 14);
             gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
         };
         let emit = |gx: &mut Gx| {
             gx.begin(gx::TRIANGLES, 0, 3);
             for &(x, y, z) in &[(1.0f32, 2.0f32, 3.0f32), (-1.0, 0.5, 2.0), (0.0, -4.0, 1.5)] {
                 gx.position_3f32(x, y, z);
-                gx.normal_3f32(0.6, 0.8, 0.0);
-                gx.normal_3f32(0.0, 1.0, 0.0);
-                gx.normal_3f32(1.0, 0.0, 0.0);
+                gx.normal_3s16(16384, 8192, 4096);
+                gx.normal_3s16(-8192, 16384, 0);
+                gx.normal_3s16(4096, 0, 16384);
                 gx.color_1u32(0xFF804020);
             }
             gx.end();
         };
         let key = VertexDecodeKey {
-            stride: 52,
+            stride: 34,
             pos: attr(0, 3, ScalarFormat::F32, 0),
-            nrm: attr(12, 9, ScalarFormat::F32, 0),
+            nrm: attr(12, 9, ScalarFormat::S16, 14),
             clr0: Some(ColorAttribute {
-                offset: 48,
+                offset: 30,
                 format: ColorFormat::Rgba8,
                 ..Default::default()
             }),
@@ -3215,7 +3218,7 @@ mod tests {
             tex_mtxidx: [Attribute::default(); 8],
             nrm_index3: false,
             ram_base: 0,
-            num_texgens: 0,
+            num_texgens: 2,
         };
         run_gpu_decode_case(&device, &queue, setup, emit, key, &[]);
     }
