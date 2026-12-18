@@ -145,7 +145,13 @@ impl Seeprom {
 
                 State::Done { command }
             }
-            State::Done { command } => panic!("unsupported SEEPROM clocks after command {:#05X}", command.raw()),
+            State::Done { command } => {
+                tracing::error!(
+                    command = format!("{:#05X}", command.raw()),
+                    "extra SEEPROM clocks after command"
+                );
+                State::Done { command }
+            }
         }
     }
 
@@ -155,34 +161,51 @@ impl Seeprom {
                 match command.address() {
                     WRITE_ENABLE => self.write_enabled = true,
                     WRITE_DISABLE => self.write_enabled = false,
-                    _ => panic!("unsupported SEEPROM command {:#05X}", command.raw()),
+                    _ => tracing::error!(
+                        command = format!("{:#05X}", command.raw()),
+                        "unsupported SEEPROM command"
+                    ),
                 }
 
                 State::Done { command }
             }
-            Operation::Read => State::Read {
-                command,
-                word: self.words[word_index(command)],
-                remaining: u16::BITS,
+            Operation::Read => match word_index(command) {
+                Some(index) => State::Read {
+                    command,
+                    word: self.words[index],
+                    remaining: u16::BITS,
+                },
+                None => State::Done { command },
             },
-            Operation::Write => State::Write {
-                command,
-                index: word_index(command),
-                word: 0,
-                remaining: u16::BITS,
+            Operation::Write => match word_index(command) {
+                Some(index) => State::Write {
+                    command,
+                    index,
+                    word: 0,
+                    remaining: u16::BITS,
+                },
+                None => State::Done { command },
             },
-            Operation::Erase => panic!("unsupported SEEPROM command {:#05X}", command.raw()),
+            Operation::Erase => {
+                tracing::error!(
+                    command = format!("{:#05X}", command.raw()),
+                    "unsupported SEEPROM erase"
+                );
+                State::Done { command }
+            }
         }
     }
 }
 
-fn word_index(command: Command) -> usize {
+fn word_index(command: Command) -> Option<usize> {
     let index = usize::from(command.address());
-    assert!(
-        index < WORDS,
-        "SEEPROM word address {:#04X} is out of range",
-        command.address()
-    );
-
-    index
+    if index < WORDS {
+        Some(index)
+    } else {
+        tracing::error!(
+            address = format!("{:#04X}", command.address()),
+            "SEEPROM word address out of range"
+        );
+        None
+    }
 }
