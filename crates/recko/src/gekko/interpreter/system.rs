@@ -85,7 +85,10 @@ pub fn mftb<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction
     let val = match tbr {
         268 => ctx.scheduler.timebase_lower(),
         269 => ctx.scheduler.timebase_upper(),
-        _ => panic!("unknown TBR {tbr}"),
+        _ => {
+            tracing::warn!(tbr, "unknown TBR read");
+            0
+        }
     };
     ctx.gekko.write_gpr(instr.rd(), val);
 }
