@@ -1006,6 +1006,7 @@ impl Dsp {
         w.pod(&self.aram_dma_mmio_addr);
         w.pod(&self.aram_dma_aram_addr);
         w.pod(&self.aram_dma_control);
+        w.pod(&self.aram_dma_request_mask);
         w.pod(&self.audio_dma_start_addr);
         w.pod(&self.audio_dma_control);
 
@@ -1076,5 +1077,26 @@ impl Dsp {
         self.pending_exceptions = 0;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn savestate_round_trips() {
+        let mut source = Dsp::new();
+        let mut w = crate::savestate::StateWriter::new();
+        source.save_state(&mut w);
+        let bytes = w.into_inner();
+
+        let mut target = Dsp::new();
+        let mut r = crate::savestate::StateReader::new(&bytes);
+        target.load_state(&mut r).expect("state loads");
+
+        let mut w2 = crate::savestate::StateWriter::new();
+        target.save_state(&mut w2);
+        assert_eq!(bytes, w2.into_inner(), "save and load must cover the same fields in the same order");
     }
 }
