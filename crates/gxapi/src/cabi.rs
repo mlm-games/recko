@@ -93,6 +93,19 @@ pub fn recko_gx_display_texture() -> Option<wgpu::Texture> {
 }
 
 #[unsafe(no_mangle)]
+static RAW_VERTICES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opt into decoding raw GX vertex streams on the GPU. Applies to the
+/// current backend and to any backend created later.
+#[unsafe(no_mangle)]
+pub extern "C" fn recko_gx_set_raw_vertices(enabled: bool) {
+    RAW_VERTICES.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    if let Some(backend) = BACKEND.lock().unwrap().as_mut() {
+        backend.sink.set_raw_vertex_decode(enabled);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn recko_gx_present(width: u32, height: u32) {
     if width == 0 || height == 0 {
         return;
@@ -128,6 +141,13 @@ pub extern "C" fn recko_gx_present(width: u32, height: u32) {
         }
         let frame = backend.sink.present_frame(width, height, recko_gx_display_texture());
         *DISPLAY.lock().unwrap() = Some(frame);
+        if backend.sink.wants_raw_vertices() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static PRESENTS: AtomicU64 = AtomicU64::new(0);
+            if PRESENTS.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
+                log::info!("recko-gx: raw draws {}", backend.sink.raw_draws());
+            }
+        }
     });
     let scale = EFB_SCALE.load(Ordering::Relaxed);
     let mut backend = BACKEND.lock().unwrap();
@@ -289,7 +309,9 @@ fn ensure_backend(efb_scale: u32) -> bool {
     }));
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (renderer, mut sink) = InlineSink::new_with_scale(device.clone(), queue.clone(), format, efb_scale);
-    if std::env::var_os("DUSK_RAW_VERTICES").is_some_and(|value| value != "0") {
+    let raw_vertices = RAW_VERTICES.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("DUSK_RAW_VERTICES").is_some_and(|value| value != "0");
+    if raw_vertices {
         sink.set_raw_vertex_decode(true);
     }
     renderer.lock().unwrap().set_efb_writeback_enabled(false);
