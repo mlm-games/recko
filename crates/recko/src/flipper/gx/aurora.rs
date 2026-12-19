@@ -180,6 +180,7 @@ impl GraphicsProcessor {
     pub fn new_hosted() -> Self {
         let mut gp = Self::new();
         gp.aurora = Some(Box::default());
+        gp.execution_mode = crate::system::ExecutionMode::Interpreter;
         gp
     }
 
