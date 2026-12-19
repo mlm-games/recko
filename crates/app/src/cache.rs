@@ -7,28 +7,28 @@ use serde::{Deserialize, Serialize};
 use crate::config;
 use crate::game::Game;
 
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 const CACHE_DIR: &str = "cache";
 const CACHE_FILE: &str = "library.bin";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFingerprint {
     pub size: u64,
-    pub mtime_secs: u64,
+    pub mtime_nanos: u64,
 }
 
 impl FileFingerprint {
     pub fn from_path(path: &Path) -> Option<Self> {
         let meta = std::fs::metadata(path).ok()?;
-        let mtime_secs = meta
+        let mtime_nanos = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_secs() * 1_000_000_000 + u64::from(d.subsec_nanos()))
             .unwrap_or(0);
         Some(Self {
             size: meta.len(),
-            mtime_secs,
+            mtime_nanos,
         })
     }
 }
