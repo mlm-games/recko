@@ -294,13 +294,19 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn open_cover(&mut self) {
         tracing::debug!("DVD drive cover opened");
-        self.di.cover = self.di.cover.with_cover_interrupt(true).with_cover_status(true);
+        if !self.di.cover.cover_status() {
+            self.di.cover = self.di.cover.with_cover_interrupt(true);
+        }
+        self.di.cover = self.di.cover.with_cover_status(true);
         self::refresh_interrupts(self);
     }
 
     pub fn close_cover(&mut self) {
         tracing::debug!("DVD drive cover closed");
-        self.di.cover = self.di.cover.with_cover_status(false).with_cover_interrupt(false);
+        if self.di.cover.cover_status() {
+            self.di.cover = self.di.cover.with_cover_interrupt(true);
+        }
+        self.di.cover = self.di.cover.with_cover_status(false);
         self::refresh_interrupts(self);
     }
 }
