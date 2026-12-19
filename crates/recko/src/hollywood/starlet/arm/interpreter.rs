@@ -904,11 +904,13 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
     }
 
     fn on_invalid(&mut self, inst: thumb::Instruction) {
-        panic!(
-            "undefined Thumb instruction {:#06X} at {:#010X}\n{}",
-            inst.0,
-            self.cpu.pc().wrapping_sub(4),
-            self.cpu
+        tracing::debug!(
+            instruction = format!("{:#06X}", inst.0),
+            pc = format!("{:#010X}", self.cpu.pc().wrapping_sub(4)),
+            "undefined Thumb instruction"
         );
+        let return_address = self.cpu.pc().wrapping_sub(2);
+        self.cpu
+            .enter_exception(Mode::Undefined, UNDEFINED_VECTOR, return_address);
     }
 }
