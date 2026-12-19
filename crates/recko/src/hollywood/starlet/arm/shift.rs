@@ -19,6 +19,8 @@ impl Shift {
 
     pub(super) fn decode_immediate(kind: u8, amount: u32) -> Self {
         match Self::decode(kind, amount) {
+            Self::Lsr(0) => Self::Lsr(32),
+            Self::Asr(0) => Self::Asr(32),
             Self::Ror(0) => Self::Rrx,
             shift => shift,
         }
