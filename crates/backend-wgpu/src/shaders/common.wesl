@@ -82,8 +82,6 @@ struct DrawUniforms {
     raw_array_base: array<vec4<u32>, 3>,
     raw_array_stride: array<vec4<u32>, 3>,
     texgen: array<TexGenUniforms, 8>,
-    pos_mtx: array<vec4<f32>, 3>,
-    nrm_mtx: array<vec4<f32>, 3>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

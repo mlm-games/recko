@@ -1247,29 +1247,12 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     );
 
     let tc_slots = active_texcoords.min(8).max(1) as usize;
-    let matrices = if key.pnmtxidx.count == 0 {
-        r#"    let p4 = vec4<f32>(position, 1.0);
-    let pm0 = draw.pos_mtx[0];
-    let pm1 = draw.pos_mtx[1];
-    let pm2 = draw.pos_mtx[2];
-    let pos_view = vec3<f32>(
-        pm0.x * p4.x + pm0.y * p4.y + pm0.z * p4.z + pm0.w,
-        pm1.x * p4.x + pm1.y * p4.y + pm1.z * p4.z + pm1.w,
-        pm2.x * p4.x + pm2.y * p4.y + pm2.z * p4.z + pm2.w);
-
-    let nrm_base = 0x400u + (pnmtxidx & 31u) * 3u;
-    let nm0 = draw.nrm_mtx[0];
-    let nm1 = draw.nrm_mtx[1];
-    let nm2 = draw.nrm_mtx[2];
-    let n3 = vec3<f32>(
-        nm0.x * normal_in.x + nm0.y * normal_in.y + nm0.z * normal_in.z,
-        nm1.x * normal_in.x + nm1.y * normal_in.y + nm1.z * normal_in.z,
-        nm2.x * normal_in.x + nm2.y * normal_in.y + nm2.z * normal_in.z);
-    let n_len = length(n3);
-    let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
-"#
-    } else {
-        r#"    let pos_base = pnmtxidx * 4u;
+    let body = format!(
+        r#"    {pnmtxidx}
+    let position = fetch_pos(vidx);
+    let normal_in = fetch_nrm(vidx);
+{color0_let}{color1_let}
+    let pos_base = pnmtxidx * 4u;
     let p4 = vec4<f32>(position, 1.0);
     let pos_view = vec3<f32>(
         xf_f32(pos_base) * p4.x + xf_f32(pos_base + 1u) * p4.y + xf_f32(pos_base + 2u) * p4.z + xf_f32(pos_base + 3u),
@@ -1283,14 +1266,7 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
         xf_f32(nrm_base + 6u) * normal_in.x + xf_f32(nrm_base + 7u) * normal_in.y + xf_f32(nrm_base + 8u) * normal_in.z);
     let n_len = length(n3);
     let normal = select(vec3<f32>(0.0), n3 / n_len, n_len >= 1e-10);
-"#
-    };
-    let body = format!(
-        r#"    {pnmtxidx}
-    let position = fetch_pos(vidx);
-    let normal_in = fetch_nrm(vidx);
-{color0_let}{color1_let}
-{matrices}
+
     var binormal_in = {binormal_in};
     var tangent_in = {tangent_in};
 

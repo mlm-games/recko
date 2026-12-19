@@ -50,31 +50,6 @@ fn resolve_texgen(raw: Option<&recko::host::RawVertexDraw>) -> [crate::TexGenUni
     })
 }
 
-fn resolve_matrices(
-    raw: Option<&recko::host::RawVertexDraw>,
-) -> ([glam::Vec4; 3], [glam::Vec4; 3]) {
-    let Some(raw) = raw else {
-        return ([glam::Vec4::ZERO; 3], [glam::Vec4::ZERO; 3]);
-    };
-    let xf = &raw.xf;
-    let get = |index: usize| xf.get(index).copied().unwrap_or(0);
-    let rows = |base: usize| {
-        std::array::from_fn(|row| {
-            let at = base + row * 4;
-            glam::Vec4::new(
-                f32::from_bits(get(at)),
-                f32::from_bits(get(at + 1)),
-                f32::from_bits(get(at + 2)),
-                f32::from_bits(get(at + 3)),
-            )
-        })
-    };
-    let pos_idx = get(0x1018) & 0x3F;
-    let pos = rows(pos_idx as usize * 4);
-    let nrm = rows(0x400 + (pos_idx as usize & 31) * 3);
-    (pos, nrm)
-}
-
 fn draw_active_slot_mask(draw: &DrawState) -> u8 {
     let mut mask: u8 = 0;
 
@@ -640,7 +615,6 @@ impl GxRenderer {
                 }
                 let raw_key = draw.raw.as_deref().map(|raw| raw.key);
                 let texgen_state = resolve_texgen(draw.raw.as_deref());
-                let matrix_state = resolve_matrices(draw.raw.as_deref());
                 let raw_offsets = draw
                     .raw
                     .as_deref()
@@ -808,8 +782,6 @@ impl GxRenderer {
                         raw_ram_offset: raw_offsets[1],
                         raw_xf_offset: raw_offsets[2],
                         texgen: texgen_state,
-                        pos_mtx: matrix_state.0,
-                        nrm_mtx: matrix_state.1,
                         raw_ram_base: raw_key.map_or(0, |key| key.ram_base),
                         raw_array_base: std::array::from_fn(|i| {
                             let slot = |n: usize| raw_key.map_or(0, |key| key.slot_base(n));
