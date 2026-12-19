@@ -15,7 +15,7 @@ use jit_gir::{
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
 
 use self::arm::ArmCondition;
-use super::{Bus, Cpu, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder};
+use super::{Bus, Cpu, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder};
 use crate::mmio::fastmem::{AddressSpace, RESERVATION_BYTES};
 
 const REGISTER_NAMES: [&str; 16] = [
@@ -439,6 +439,9 @@ impl Frontend for StarletFrontend {
             builder.set_state(self.dispatched, zero);
         }
 
+        let pc = builder.iconst(Type::I32, at.address.into());
+        builder.set_state(self.registers[PC], pc);
+
         let one = builder.iconst(Type::I32, 1);
         let remaining = builder.get_state(self.remaining);
         let remaining = builder.isub(remaining, one);
@@ -521,46 +524,69 @@ impl<B: Bus> GuestMem for Memory<B> {
     }
 }
 
-type BusRead = unsafe fn(*mut Cpu, *mut u8, u64, u32) -> u64;
-type BusWrite = unsafe fn(*mut Cpu, *mut u8, u64, u32, u64);
+type BusRead = unsafe fn(*mut Cpu, *mut u8, u64, u32) -> Option<u64>;
+type BusWrite = unsafe fn(*mut Cpu, *mut u8, u64, u32, u64) -> bool;
 
 struct BusContext {
     cpu: *mut Cpu,
     bus: *mut u8,
     read: Option<BusRead>,
     write: Option<BusWrite>,
+    faulted: std::cell::Cell<bool>,
 }
 
 unsafe extern "C" fn read(context: *mut u8, address: u64, size: u32) -> jit_rt::MemoryAccessResult {
     let context = unsafe { &*context.cast::<BusContext>() };
     let read = context.read.expect("the Starlet JIT has no bus attached");
-    jit_rt::MemoryAccessResult { value: unsafe { read(context.cpu, context.bus, address, size) }, fault: 0 }
+    match unsafe { read(context.cpu, context.bus, address, size) } {
+        Some(value) => jit_rt::MemoryAccessResult { value, fault: 0 },
+        None => {
+            context.faulted.set(true);
+            jit_rt::MemoryAccessResult { value: 0, fault: 1 }
+        }
+    }
 }
 
 unsafe extern "C" fn write(context: *mut u8, address: u64, size: u32, value: u64) -> u32 {
     let context = unsafe { &*context.cast::<BusContext>() };
     let write = context.write.expect("the Starlet JIT has no bus attached");
-    unsafe { write(context.cpu, context.bus, address, size, value) };
-    0
+    if unsafe { write(context.cpu, context.bus, address, size, value) } {
+        0
+    } else {
+        context.faulted.set(true);
+        1
+    }
 }
 
-unsafe fn read_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32) -> u64 {
+unsafe fn read_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32) -> Option<u64> {
     let (cpu, bus) = unsafe { (&mut *cpu, &mut *bus.cast::<B>()) };
-    let address = cpu.translate(bus, address as u32);
+    let address = match cpu.try_translate(bus, address as u32) {
+        Ok(address) => address,
+        Err(status) => {
+            cpu.cp15.data_fault(status, address as u32);
+            return None;
+        }
+    };
     let aligned = address & !(size - 1);
     let rotation = (address & (size - 1)) * u8::BITS;
 
-    match size {
+    Some(match size {
         1 => bus.read8(address).into(),
         2 => u32::from(bus.read16(aligned)).rotate_right(rotation).into(),
         4 => bus.read32(aligned).rotate_right(rotation).into(),
         _ => unreachable!("Starlet JIT cannot read {size} bytes at {address:08X}"),
-    }
+    })
 }
 
-unsafe fn write_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32, value: u64) {
+unsafe fn write_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32, value: u64) -> bool {
     let (cpu, bus) = unsafe { (&mut *cpu, &mut *bus.cast::<B>()) };
-    let address = cpu.translate(bus, address as u32);
+    let address = match cpu.try_translate(bus, address as u32) {
+        Ok(address) => address,
+        Err(status) => {
+            cpu.cp15.data_fault(status, address as u32);
+            return false;
+        }
+    };
 
     match size {
         1 => bus.write8(address, value as u8),
@@ -568,6 +594,7 @@ unsafe fn write_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32
         4 => bus.write32(address, value as u32),
         _ => unreachable!("Starlet JIT cannot write {size} bytes at {address:08X}"),
     }
+    true
 }
 
 fn coprocessor(cpu: &mut Cpu, instruction: decoder::arm::Instruction) {
@@ -619,6 +646,7 @@ impl StarletJit {
             bus: ptr::null_mut(),
             read: None,
             write: None,
+            faulted: std::cell::Cell::new(false),
         });
         let callbacks = MemoryAccessCallbacks {
             user_context: ptr::from_mut(bus.as_mut()).cast(),
@@ -734,6 +762,7 @@ impl StarletJit {
         self.bus.read = Some(read_bus::<B>);
         self.bus.write = Some(write_bus::<B>);
 
+        self.bus.faulted.set(false);
         let active = crate::mmio::fastmem::fault::enter(&self.jit);
         self.jit
             .run(&memory, at, &mut self.context)
@@ -747,6 +776,11 @@ impl StarletJit {
         cpu.banks = self.context.banks;
         cpu.user_bank = self.context.user_bank;
         cpu.set_pc(self.context.registers[PC]);
+
+        if self.bus.faulted.replace(false) {
+            let return_address = self.context.registers[PC].wrapping_add(8);
+            cpu.enter_exception(Mode::Abort, DATA_ABORT_VECTOR, return_address);
+        }
 
         match Exit::decode(self.context.exit) {
             Exit::Budget => {}
