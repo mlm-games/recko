@@ -291,7 +291,7 @@ impl DiscInterface {
                 Some(Command::ReadSectorData) => (self.commands[1] as usize) << 2,
                 _ => 0,
             };
-            if position as u64 + u64::from(self.dma_length) > disc.disc_size() {
+            if !di::disc_range_valid(disc.as_ref(), position as u64, self.dma_length) {
                 tracing::debug!(position, length = self.dma_length, "DIP read past end of disc");
                 self.device.last_error = di::DI_ERROR_LBA_OUT_OF_RANGE;
                 self.status.set_device_error(true);

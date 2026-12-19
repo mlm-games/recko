@@ -456,6 +456,12 @@ impl DiskInterface {
             return DI_RET_ERROR;
         };
 
+        if !self::disc_range_valid(dvd.as_ref(), pos_bytes, size) {
+            tracing::debug!(pos_bytes, size, "DVDLowRead past the end of the disc");
+            self.last_error = DI_ERROR_LBA_OUT_OF_RANGE;
+            return DI_RET_ERROR;
+        }
+
         let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, size as usize) else {
             return DI_RET_SECURITY_ERROR;
         };
@@ -556,6 +562,14 @@ impl DiskInterface {
 
         DI_RET_OK
     }
+}
+
+/// Whether `position..position + length` lies inside the disc image.
+#[inline(always)]
+pub(crate) fn disc_range_valid(disc: &dyn image::Dvd, position: u64, length: u32) -> bool {
+    position
+        .checked_add(u64::from(length))
+        .is_some_and(|end| end <= disc.disc_size())
 }
 
 #[inline(always)]
