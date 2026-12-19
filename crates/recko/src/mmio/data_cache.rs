@@ -299,6 +299,36 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         bank.data[offset..offset + take].copy_from_slice(&data[..take]);
     }
 
+    /// Write every valid cache line back to RAM so a savestate captures the
+    /// guest's committed memory rather than the stale backing store.
+    pub(crate) fn write_back_data_cache(&mut self) {
+        let Some(cache) = self.data_cache.as_ref() else {
+            return;
+        };
+
+        let mut addresses = Vec::new();
+        for bank in [&cache.mem1, &cache.mem2] {
+            for (index, valid) in bank.valid.iter().enumerate() {
+                if *valid {
+                    addresses.push(bank.base + (index * LINE_BYTES) as u32);
+                }
+            }
+        }
+
+        for address in addresses {
+            self.maintain_data_line(address, true, false);
+        }
+    }
+
+    /// Drop every cache line, discarding dirty data, after RAM was replaced
+    /// by a savestate load.
+    pub(crate) fn invalidate_data_cache(&mut self) {
+        if let Some(cache) = self.data_cache.as_mut() {
+            cache.invalidate_all();
+            cache.refresh_ready();
+        }
+    }
+
     pub(crate) fn maintain_data_cache(&mut self, phys: u32, writeback: bool, invalidate: bool) {
         if is_cached_ram(phys) && self.data_cache.is_some() {
             self.maintain_data_line(phys & CODE_LINE_MASK, writeback, invalidate);

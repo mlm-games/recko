@@ -256,6 +256,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn save_state(&mut self) -> Result<Vec<u8>, StateError> {
         self.flush_deferred_efb_writebacks();
+        self.mmio.write_back_data_cache();
 
         let mut w = StateWriter::new();
 
@@ -317,6 +318,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko = r.pod()?;
         self.mmio.load_state(&mut r)?;
+        self.mmio.invalidate_data_cache();
         self.refresh_lcache_fastmem();
 
         self.vi = r.pod()?;
