@@ -768,12 +768,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             return;
         };
 
-        let (Some(first), Some(last)) = (
-            Self::memory_dirty_page_index(phys),
-            Self::memory_dirty_page_index(last_phys),
-        ) else {
+        let Some(first) = Self::memory_dirty_page_index(phys) else {
             return;
         };
+        // A range may run past its bank; the pages inside it are still dirty.
+        let last = Self::memory_dirty_page_index(last_phys).unwrap_or(match phys {
+            RAM_BASE..=RAM_END => MEM1_DIRTY_PAGES - 1,
+            _ => self.memory_page_generations.len() - 1,
+        });
 
         self.memory_write_generation = self.memory_write_generation.wrapping_add(1).max(1);
         self.memory_page_generations[first..=last].fill(self.memory_write_generation);
