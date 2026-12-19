@@ -1050,7 +1050,7 @@ fn texgen_loop_uniform(key: &VertexDecodeKey, active_texcoords: u8) -> String {
             }}
         }}
     }}
-    for (var tg = num_texgens; tg < 8u; tg = tg + 1u) {{
+    for (var tg = num_texgens; tg < {active}u; tg = tg + 1u) {{
         texcoords[tg] = vec3<f32>(raw_tc[tg], 1.0);
     }}
 "#
@@ -1120,8 +1120,8 @@ fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
             switch row {{
                 case 0u: {{ src = vec3<f32>(position.x, position.y, position.z); }}
                 case 1u: {{ src = vec3<f32>(normal_in.x, normal_in.y, normal_in.z); }}
-                case 3u: {{ src = {b3}; }}
-                case 4u: {{ src = {t3}; }}
+                case 3u: {{ src = vec3<f32>(binormal_in.x, binormal_in.y, binormal_in.z); }}
+                case 4u: {{ src = vec3<f32>(tangent_in.x, tangent_in.y, tangent_in.z); }}
                 case 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u: {{
                     let t = raw_tc[row - 5u];
                     src = vec3<f32>(t.x, t.y, 1.0);
@@ -1156,7 +1156,7 @@ fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
             }}
         }}
     }}
-    for (var tg = num_texgens; tg < 8u; tg = tg + 1u) {{
+    for (var tg = num_texgens; tg < {active}u; tg = tg + 1u) {{
         texcoords[tg] = vec3<f32>(raw_tc[tg], 1.0);
     }}
 "#
