@@ -303,17 +303,27 @@ pub fn capture_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgp
 
     let slice = staging.slice(..staging_size);
     slice.map_async(wgpu::MapMode::Read, |_| {});
-    if let Err(err) = device.poll(wgpu::PollType::Wait {
+    match device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: Some(Duration::from_secs(5)),
     }) {
-        tracing::warn!(?err, "capture_texture: device poll failed");
-        return None;
+        Ok(status) if status.wait_finished() => {}
+        Ok(status) => {
+            tracing::warn!(?status, "capture_texture: device poll did not finish");
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(?err, "capture_texture: device poll failed");
+            return None;
+        }
     }
 
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     {
-        let mapped = slice.get_mapped_range().expect("staging buffer was mapped");
+        let Ok(mapped) = slice.get_mapped_range() else {
+            tracing::warn!("capture_texture: staging range unavailable");
+            return None;
+        };
         let row_bytes = (width * 4) as usize;
         let src_row_bytes = bytes_per_row as usize;
         for y in 0..height as usize {

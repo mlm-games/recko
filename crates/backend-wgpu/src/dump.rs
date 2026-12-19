@@ -71,17 +71,28 @@ impl GxRenderer {
 
             let slice = staging.slice(..staging_size);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            if let Err(err) = device.poll(wgpu::PollType::Wait {
+            match device.poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(Duration::from_secs(5)),
             }) {
-                tracing::warn!(cache_id = ?cache_id, ?err, "dump_textures: device poll failed");
-                continue;
+                Ok(status) if status.wait_finished() => {}
+                Ok(status) => {
+                    tracing::warn!(cache_id = ?cache_id, ?status, "dump_textures: device poll did not finish");
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(cache_id = ?cache_id, ?err, "dump_textures: device poll failed");
+                    continue;
+                }
             }
 
             let mut rgba = vec![0u8; (width * height * 4) as usize];
             {
-                let mapped = slice.get_mapped_range().expect("staging buffer was mapped");
+                let Ok(mapped) = slice.get_mapped_range() else {
+                    tracing::warn!(cache_id = ?cache_id, "dump_textures: staging range unavailable");
+                    staging.unmap();
+                    continue;
+                };
                 let row_bytes = (width * 4) as usize;
                 let src_row_bytes = bytes_per_row as usize;
                 for y in 0..height as usize {
