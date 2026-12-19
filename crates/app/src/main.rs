@@ -341,6 +341,10 @@ fn main() -> anyhow::Result<()> {
                     launcher::Action::ToggleInputSettings => {
                         let mut launcher = launcher.borrow_mut();
                         launcher.show_input = !launcher.show_input;
+                        if !launcher.show_input {
+                            launcher.capture = None;
+                            launcher.pad_capture = None;
+                        }
                     }
                     launcher::Action::ToggleInvert(target) => {
                         let mut launcher = launcher.borrow_mut();

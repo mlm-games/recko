@@ -696,6 +696,8 @@ impl Launcher {
         let Some(game) = self.games.get(index) else {
             return;
         };
+        self.capture = None;
+        self.pad_capture = None;
         self.player = Some(PlayerState::new(game, &self.config, None));
     }
 
