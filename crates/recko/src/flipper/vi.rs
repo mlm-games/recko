@@ -5,6 +5,14 @@ use crate::system::{System, SystemId};
 
 const CLOCK_FREQUENCIES: [u64; 2] = [27_000_000, 54_000_000];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FieldBoundary {
+    BeginOdd,
+    BeginEven,
+    EndOdd,
+    EndEven,
+}
+
 #[derive(Clone, Copy)]
 pub struct VideoInterface {
     pub vtr: regs::VerticalTiming,
@@ -174,6 +182,19 @@ impl VideoInterface {
         (start, start + 2 * acv)
     }
 
+    /// Classifies the current half-line as a field boundary.
+    pub fn field_boundary(&self) -> Option<FieldBoundary> {
+        let (odd_start, odd_end) = self.odd_field_active_half_lines();
+        let (even_start, even_end) = self.even_field_active_half_lines();
+        match self.half_line_count {
+            hl if hl == odd_start => Some(FieldBoundary::BeginOdd),
+            hl if hl == even_start => Some(FieldBoundary::BeginEven),
+            hl if hl == odd_end => Some(FieldBoundary::EndOdd),
+            hl if hl == even_end => Some(FieldBoundary::EndEven),
+            _ => None,
+        }
+    }
+
     /// Returns true if any DI register has both IR_INT and IR_MASK set.
     #[inline(always)]
     pub fn vi_interrupt_active(&self) -> bool {
@@ -205,9 +226,6 @@ impl VideoInterface {
         }
 
         self.half_line_count += 1;
-        if self.half_line_count >= total_hl {
-            self.half_line_count = 0;
-        }
 
         if (self.half_line_count & 1) == 0 {
             self.ticks_last_line_start = cycles;
@@ -356,20 +374,26 @@ pub fn half_line_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
     let curr_hl = sys.vi.half_line_count;
     if curr_hl != prev_hl {
-        let (odd_av_start, odd_av_end) = sys.vi.odd_field_active_half_lines();
-        let (even_av_start, even_av_end) = sys.vi.even_field_active_half_lines();
-
-        if curr_hl == odd_av_start || curr_hl == even_av_start {
-            sys.vi.latched_xfb_base = sys.vi.xfb_addr();
-            sys.vi.latched_even_field = sys.vi.in_even_field();
+        match sys.vi.field_boundary() {
+            Some(FieldBoundary::BeginOdd | FieldBoundary::BeginEven) => {
+                sys.vi.latched_xfb_base = sys.vi.xfb_addr();
+                sys.vi.latched_even_field = sys.vi.in_even_field();
+            }
+            // Present at the end of active video so copies made while
+            // the field is scanning out are included (Another Code: R
+            // copies its split XFB halves mid-frame).
+            Some(FieldBoundary::EndOdd | FieldBoundary::EndEven) => {
+                crate::flipper::gx::present_xfb(sys);
+            }
+            None => {}
         }
+    }
 
-        // Present at the end of active video so copies made while
-        // the field is scanning out are included (Another Code: R
-        // copies its split XFB halves mid-frame).
-        if curr_hl == odd_av_end || curr_hl == even_av_end {
-            crate::flipper::gx::present_xfb(sys);
-        }
+    // Wrap only after the boundary checks so the last half-line of a field
+    // is still classified.
+    let total_hl = sys.vi.total_half_lines();
+    if total_hl != 0 && sys.vi.half_line_count >= total_hl {
+        sys.vi.half_line_count = 0;
     }
 
     self::ensure_half_line_scheduled(sys);
@@ -431,6 +455,32 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_field_end_is_a_boundary_at_the_wrap_point() {
+        let mut vi = VideoInterface::new();
+        vi.vtr = vi.vtr.with_equalization_pulse(1).with_active_video(2);
+        vi.vto = vi
+            .vto
+            .with_pre_blanking_in_half_lines(1)
+            .with_post_blanking_in_half_lines(1);
+        vi.vte = vi
+            .vte
+            .with_pre_blanking_in_half_lines(0)
+            .with_post_blanking_in_half_lines(0);
+
+        // odd field 9 half-lines, even field 7: the even field ends exactly at 16.
+        for _ in 0..16 {
+            vi.on_half_line(0);
+        }
+        assert_eq!(vi.half_line_count, 16);
+        assert_eq!(vi.field_boundary(), Some(FieldBoundary::EndEven));
+
+        vi.half_line_count = 12;
+        assert_eq!(vi.field_boundary(), Some(FieldBoundary::BeginEven));
+        vi.half_line_count = 0;
+        assert_eq!(vi.field_boundary(), None);
+    }
 
     #[test]
     fn frame_width_comes_from_the_framebuffer_width_register() {
