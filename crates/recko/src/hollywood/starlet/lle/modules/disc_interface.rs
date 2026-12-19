@@ -180,7 +180,13 @@ impl DiscInterface {
         context: &mut DiscContext<'_, SYSTEM>,
         request: u32,
     ) -> (u32, Option<i32>) {
-        let request = context.mmio.phys_read_struct::<IoctlRequest>(request);
+        let Some(request) = context.mmio.phys_read_struct_checked::<IoctlRequest>(request) else {
+            tracing::warn!(
+                request = format!("{request:#010X}"),
+                "LLE disc ioctl request unmapped"
+            );
+            return (0, Some(di::DI_RET_SECURITY_ERROR));
+        };
         let command = request.command.get();
         if command == di::IOCTL_DVD_LOW_CLOSE_PARTITION {
             self.device.select_partition(None);
@@ -207,7 +213,13 @@ impl DiscInterface {
         context: &mut DiscContext<'_, SYSTEM>,
         request: u32,
     ) -> (u32, Option<i32>) {
-        let request = context.mmio.phys_read_struct::<IoctlvRequest>(request);
+        let Some(request) = context.mmio.phys_read_struct_checked::<IoctlvRequest>(request) else {
+            tracing::warn!(
+                request = format!("{request:#010X}"),
+                "LLE disc ioctlv request unmapped"
+            );
+            return (0, Some(di::DI_RET_SECURITY_ERROR));
+        };
         let command = request.command.get();
         if command == di::IOCTL_DVD_LOW_OPEN_PARTITION {
             let input = vec_data(context.mmio, request.vectors.get(), 0);

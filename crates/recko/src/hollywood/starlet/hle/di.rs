@@ -22,7 +22,7 @@ pub const IOCTL_DVD_LOW_STOP_MOTOR: u32 = 0xE3;
 
 pub(crate) const DI_RET_OK: i32 = 1;
 const DI_RET_ERROR: i32 = 2;
-const DI_RET_SECURITY_ERROR: i32 = 0x20;
+pub(crate) const DI_RET_SECURITY_ERROR: i32 = 0x20;
 const DI_RET_BAD_ALIGNMENT: i32 = 0x80;
 
 const DI_ERROR_OK: u32 = 0x00000000;
