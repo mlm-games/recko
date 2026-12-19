@@ -88,7 +88,6 @@ pub const XF_TEXGEN_BASE: usize = 0x1040; // 0x1040-0x1047
 pub const XF_DUALTEX_BASE: usize = 0x1050; // 0x1050-0x1057
 pub const XF_NUM_TEXGENS: usize = 0x103F;
 pub const XF_DUAL_TEX_ENABLE: usize = 0x1012; // TODO: only bit 0 used?
-pub const XF_TEX_MTX_BASE: usize = 0x0078; // texture transform matrices (each 2x4 or 3x4)
 pub const XF_POST_MTX_BASE: usize = 0x0500; // post-transform matrices (3x4, stride 4x3)
 
 // BP texture register base addresses (maps 0-3: base, maps 4-7: base + 0x20)
