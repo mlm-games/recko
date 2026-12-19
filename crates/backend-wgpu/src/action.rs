@@ -998,7 +998,7 @@ impl GxRenderer {
         self.upload_buffers(device, queue, &fub);
         self.frame_uniform_bytes = fub;
 
-        self.execute_action_render_pass(device);
+        self.execute_action_render_pass(device, queue);
 
         self.scratch_indices.clear();
         self.scratch_draws.clear();
@@ -1016,7 +1016,7 @@ impl GxRenderer {
         true
     }
 
-    fn execute_action_render_pass(&mut self, device: &wgpu::Device) {
+    fn execute_action_render_pass(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         #[cfg(feature = "gx-stats")]
         let encode_started = std::time::Instant::now();
         #[cfg(feature = "gx-stats")]
@@ -1485,6 +1485,24 @@ impl GxRenderer {
         encoder.pop_debug_group();
 
         self.current_encoder = Some(encoder);
+        if let Some(dir) = std::env::var_os("DUSK_FRAME_DUMP") {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static DUMPED: AtomicU64 = AtomicU64::new(0);
+            let n = DUMPED.fetch_add(1, Ordering::Relaxed);
+            if n % 120 == 0 {
+                self.submit_pending(queue);
+                let texture = match &self.current_offscreen {
+                    Some(offscreen) => &offscreen.color,
+                    None => &self.efb_texture,
+                };
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(captured) = crate::capture::capture_texture(device, queue, texture) {
+                    let path = dir.join(format!("pass-{n:06}.png"));
+                    let _ = crate::capture::write_png(&path, captured, true);
+                }
+            }
+        }
 
         #[cfg(feature = "gx-stats")]
         {
