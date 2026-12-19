@@ -189,11 +189,26 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for DiCommandBuf2 {
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub struct DiDmaAddressRegister {
-    #[bits(0..=25)]
+    #[bits(0..=31)]
     pub address: u32,
 }
 crate::mmio_reg!(DiDmaAddressRegister: u32 @ 0xCC006014);
-crate::mmio_default_access!(DiDmaAddressRegister => System.di.dma_address);
+
+impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for DiDmaAddressRegister {
+    fn read(sys: &mut System<SYSTEM>) -> Self {
+        sys.di.dma_address
+    }
+
+    fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
+        // GameCube mode masks the top bits away; Wii mode keeps them for MEM2.
+        let mask = if SYSTEM == crate::system::WII {
+            !0x1F_u32
+        } else {
+            !0xFC00_001F_u32
+        };
+        sys.di.dma_address = Self::from_raw(self.raw() & mask);
+    }
+}
 
 // 0xCC006018  4  R/W  DILENGTH - DI DMA Transfer Length Register
 
