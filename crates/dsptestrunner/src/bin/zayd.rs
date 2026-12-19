@@ -63,6 +63,8 @@ const DSP_TESTS: &[&str] = &[
     "lrrn_sr",
     "lrs_sr",
     "srr_lr",
+    "srr_lrr",
+    "srr_sr",
     "srrd_lr",
     "srri_lr",
     "srrn_lr",
