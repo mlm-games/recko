@@ -708,7 +708,7 @@ impl Launcher {
     }
 
     /// The whole launcher as one Repose view tree.
-    pub fn view(&self, ctx: &RenderContext, actions: &Actions) -> View {
+    pub fn view(&mut self, ctx: &RenderContext, actions: &Actions) -> View {
         let palette = self.palette();
 
         if let Some(setup) = &self.setup {

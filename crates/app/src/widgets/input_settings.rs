@@ -117,23 +117,6 @@ pub fn invert_field(config: &mut InputConfig, target: InvertTarget) -> &mut Opti
     }
 }
 
-fn invert_value(config: &InputConfig, target: InvertTarget) -> bool {
-    let field = match target {
-        InvertTarget::GcStickX => &config.gc.invert_stick_x,
-        InvertTarget::GcStickY => &config.gc.invert_stick_y,
-        InvertTarget::GcCstickX => &config.gc.invert_cstick_x,
-        InvertTarget::GcCstickY => &config.gc.invert_cstick_y,
-        InvertTarget::NunchukX => &config.wii.invert_nunchuk_x,
-        InvertTarget::NunchukY => &config.wii.invert_nunchuk_y,
-        InvertTarget::StickDpadX => &config.wii.invert_stick_dpad_x,
-        InvertTarget::StickDpadY => &config.wii.invert_stick_dpad_y,
-        InvertTarget::PointerX => &config.wii.invert_pointer_x,
-        InvertTarget::PointerY => &config.wii.invert_pointer_y,
-    };
-
-    field.unwrap_or(false)
-}
-
 fn display_name(button: Button) -> &'static str {
     match button {
         Button::South => "South",
@@ -445,8 +428,8 @@ fn keyboard_section(palette: &Palette, launcher: &Launcher, actions: &Actions) -
 
 /// The input settings panel: controller tabs and the bindings the config
 /// resolves for the selected tab, plus the invert toggles.
-pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> View {
-    let config = &launcher.config.input;
+pub fn settings(palette: &Palette, launcher: &mut Launcher, actions: &Actions) -> View {
+    let config = launcher.config.input.clone();
     let gc = config.gc_profile();
     let wii = config.wii_profile();
     let tab = launcher.input_tab;
@@ -507,7 +490,10 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
     let invert_rows = Column(Modifier::new().gap(4.dp())).child(
         inverts
             .into_iter()
-            .map(|(target, label)| invert_row(palette, label, target, invert_value(config, target), actions))
+            .map(|(target, label)| {
+                let value = (*invert_field(&mut launcher.config.input, target)).unwrap_or(false);
+                invert_row(palette, label, target, value, actions)
+            })
             .collect::<Vec<_>>(),
     );
 
@@ -525,8 +511,8 @@ pub fn settings(palette: &Palette, launcher: &Launcher, actions: &Actions) -> Vi
         if tab == InputTab::Wii {
             Column(Modifier::new().gap(8.dp())).child(vec![
                 preset_section(palette, launcher, actions),
-                toggles_section(palette, config, actions),
-                pointer_section(palette, config, actions),
+                toggles_section(palette, &config, actions),
+                pointer_section(palette, &config, actions),
             ])
         } else {
             Box(Modifier::new())
