@@ -986,6 +986,95 @@ pub struct VsDecode {
     pub body: String,
 }
 
+fn texgen_loop(key: &VertexDecodeKey) -> String {
+    let mut mtx_idx = String::new();
+    if key.tex_mtxidx.iter().any(|attr| attr.count > 0) {
+        let offsets: Vec<String> = key
+            .tex_mtxidx
+            .iter()
+            .map(|attr| format!("{}u", attr.offset))
+            .collect();
+        let present: Vec<String> = key
+            .tex_mtxidx
+            .iter()
+            .map(|attr| (if attr.count > 0 { "true" } else { "false" }).to_string())
+            .collect();
+        mtx_idx.push_str(&format!(
+            "            let tex_off = array<u32, 8>({});\n            let tex_has = array<bool, 8>({});\n",
+            offsets.join(", "),
+            present.join(", ")
+        ));
+        mtx_idx.push_str(
+            "            let tex_idx = select(select((load_word_xf(0x1019u) >> ((tg & 3u) * 6u)) & 0x3Fu, (load_word_xf(0x1018u) >> (6u + (tg & 3u) * 6u)) & 0x3Fu, tg < 4u), u8_at_src(vidx * STRIDE + tex_off[tg], false), tex_has[tg]);\n"
+                .replace("STRIDE", &format!("{}u", key.stride))
+                .as_str(),
+        );
+    } else {
+        mtx_idx.push_str(
+            "            let tex_idx = select((load_word_xf(0x1019u) >> ((tg & 3u) * 6u)) & 0x3Fu, (load_word_xf(0x1018u) >> (6u + (tg & 3u) * 6u)) & 0x3Fu, tg < 4u);\n",
+        );
+    }
+
+    format!(
+        r#"    for (var tg = 0u; tg < num_texgens; tg = tg + 1u) {{
+        let reg = load_word_xf(0x1040u + tg);
+        if (((reg >> 4u) & 7u) == 1u) {{
+            let light_base = 0x600u + ((reg >> 15u) & 7u) * 16u;
+            let light_pos = vec3<f32>(xf_f32(light_base + 10u), xf_f32(light_base + 11u), xf_f32(light_base + 12u));
+            let ldir_v = light_pos - pos_view;
+            let ldir_len = length(ldir_v);
+            let ldir = select(vec3<f32>(0.0), ldir_v / ldir_len, ldir_len > 1e-10);
+            let src_tc = raw_tc[(reg >> 12u) & 7u];
+            texcoords[tg] = vec3<f32>(src_tc.x + dot(ldir, t3), src_tc.y + dot(ldir, b3), 1.0);
+        }} else {{
+            let row = (reg >> 7u) & 31u;
+            var src: vec3<f32>;
+            switch row {{
+                case 0u: {{ src = vec3<f32>(position.x, position.y, position.z); }}
+                case 1u: {{ src = vec3<f32>(normal_in.x, normal_in.y, normal_in.z); }}
+                case 3u: {{ src = vec3<f32>(binormal_in.x, binormal_in.y, binormal_in.z); }}
+                case 4u: {{ src = vec3<f32>(tangent_in.x, tangent_in.y, tangent_in.z); }}
+                case 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u: {{
+                    let t = raw_tc[row - 5u];
+                    src = vec3<f32>(t.x, t.y, 1.0);
+                }}
+                default: {{ src = vec3<f32>(0.0, 0.0, 1.0); }}
+            }}
+{mtx_idx}            let input = select(vec4<f32>(src.x, src.y, 1.0, 1.0), vec4<f32>(src.x, src.y, src.z, 1.0), ((reg >> 2u) & 1u) == 1u);
+            let mtx = tex_idx * 4u;
+            let s = xf_f32(mtx) * input.x + xf_f32(mtx + 1u) * input.y + xf_f32(mtx + 2u) * input.z + xf_f32(mtx + 3u) * input.w;
+            let t = xf_f32(mtx + 4u) * input.x + xf_f32(mtx + 5u) * input.y + xf_f32(mtx + 6u) * input.z + xf_f32(mtx + 7u) * input.w;
+            var stq = vec3<f32>(s, t, 1.0);
+            if (((reg >> 1u) & 1u) == 1u) {{
+                let q = xf_f32(mtx + 8u) * input.x + xf_f32(mtx + 9u) * input.y + xf_f32(mtx + 10u) * input.z + xf_f32(mtx + 11u) * input.w;
+                stq = vec3<f32>(s, t, q);
+            }}
+            if (load_word_xf(0x1012u) != 0u) {{
+                let dt = load_word_xf(0x1050u + tg);
+                if (((dt >> 8u) & 1u) == 1u) {{
+                    let inv_q = select(1.0, 1.0 / stq.z, abs(stq.z) > 1.1920929e-7);
+                    stq = vec3<f32>(stq.x * inv_q, stq.y * inv_q, inv_q);
+                }}
+                let post = 0x500u + (dt & 0x3Fu) * 4u;
+                stq = vec3<f32>(
+                    xf_f32(post) * stq.x + xf_f32(post + 1u) * stq.y + xf_f32(post + 2u) * stq.z + xf_f32(post + 3u),
+                    xf_f32(post + 4u) * stq.x + xf_f32(post + 5u) * stq.y + xf_f32(post + 6u) * stq.z + xf_f32(post + 7u),
+                    xf_f32(post + 8u) * stq.x + xf_f32(post + 9u) * stq.y + xf_f32(post + 10u) * stq.z + xf_f32(post + 11u));
+            }}
+            if (abs(stq.z) < 1.1920929e-7) {{
+                texcoords[tg] = vec3<f32>(clamp(stq.x / 2.0, -1.0, 1.0), clamp(stq.y / 2.0, -1.0, 1.0), 0.0);
+            }} else {{
+                texcoords[tg] = stq;
+            }}
+        }}
+    }}
+    for (var tg = num_texgens; tg < 8u; tg = tg + 1u) {{
+        texcoords[tg] = vec3<f32>(raw_tc[tg], 1.0);
+    }}
+"#
+    )
+}
+
 /// Generates the vertex-shader decode for `key`. The helpers expect XF
 /// memory, the raw vertex stream and a guest RAM window bound at group 0
 /// bindings 18-20, with their word offsets in `draw.raw_*_offset`.
@@ -1049,7 +1138,7 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     let raw_lets: String = (0..8)
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
-    let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key, true)).collect();
+    let texgen_blocks: String = texgen_loop(key);
     let tex_assigns: String = (0..key.num_texgens.min(active_texcoords).min(8) as usize)
         .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
         .collect();
