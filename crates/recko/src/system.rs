@@ -1250,6 +1250,7 @@ mod cpu_tests {
         run_one(&mut sys);
         assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_DSI);
         assert_eq!(sys.gekko.spr.dar, 0x0200_0000);
+        assert_eq!(sys.gekko.read_gpr(3), 0x1234_5678);
     }
 
     #[test]
