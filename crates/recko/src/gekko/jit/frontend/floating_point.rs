@@ -147,7 +147,7 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         if op == ArithOp::Div {
             let a_zero = builder.fcmp(FloatCondition::Eq, a, zero_f);
             let b_zero = builder.fcmp(FloatCondition::Eq, b, zero_f);
-            let a_nonzero = builder.icmp(Condition::Eq, a_zero, zero);
+            let a_nonzero = builder.not(a_zero);
             let divide_by_zero = builder.band(a_nonzero, b_zero);
             let zx_bit = builder.iconst(Type::I32, FPSCR_ZX as u64);
             let zx = builder.select(divide_by_zero, zx_bit, zero);
