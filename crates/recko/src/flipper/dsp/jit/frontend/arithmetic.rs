@@ -287,10 +287,11 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 self.write_status(builder, &[(CARRY, clear), (OVERFLOW, clear)]);
             }
             opcode::TSTPROD => {
-                let (carry, overflow) = self.product_flags(builder);
                 let product = self.product(builder);
-                self.update_result_flags(builder, product, carry, overflow);
-                self.set_sticky_overflow(builder, overflow);
+                let flags = self.result_flags(builder, product);
+                self.write_status(builder, &flags);
+                let clear = builder.bconst(false);
+                self.write_status(builder, &[(CARRY, clear), (OVERFLOW, clear)]);
             }
             opcode::TSTAXH => {
                 let high = builder.get_state(self.registers.ax[d][1]);
