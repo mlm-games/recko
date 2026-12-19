@@ -278,7 +278,6 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
                 .with_state(state)
                 .with_error(sys.di.drive_error)
                 .raw();
-            sys.di.drive_error = ERROR_NONE;
             tracing::debug!(response = format!("{:08X}", sys.di.immbuf), "RequestError command");
         }
     }
