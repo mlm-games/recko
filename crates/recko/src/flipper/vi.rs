@@ -414,6 +414,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let mut pixels = vec![0u32; width * height];
         let xfb_addr = self.vi.xfb_addr();
 
+        if !self.mmio.is_mapped(xfb_addr, (width * height * 2) as u32) {
+            return pixels;
+        }
+
         for i in 0..(width * height / 2) {
             let [p0, p1] = self::yuyv_to_rgb(self.mmio.phys_read_u32(xfb_addr + (i as u32) * 4));
             pixels[i * 2]     = p0;
