@@ -347,6 +347,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     pub fn alias_mem1(&mut self, base: *mut u8, len: usize) {
+        #[cfg(feature = "jit")]
+        assert!(
+            self.fastmem.is_none(),
+            "cannot alias MEM1 after the fastmem address space has been mapped"
+        );
         self.ram = RamStorage::Borrowed { ptr: base, len };
         self.ram_ptr = base as usize;
         let pages = (len / FASTMEM_PAGE_BYTES).min(RAM_SIZE / FASTMEM_PAGE_BYTES);
