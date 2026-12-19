@@ -194,6 +194,88 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.gekko.nia = base | IRQ_ALIGNMENT;
     }
 
+    /// Takes the Data Storage Interrupt (0x00300) for an invalid data access.
+    #[inline(always)]
+    pub fn cause_dsi_exception(&mut self, address: u32, dsisr: u32) {
+        let base: u32 = if self.gekko.msr.exception_prefix() {
+            EXCEPTION_PREFIX_BASE
+        } else {
+            0
+        };
+
+        self.gekko.spr.srr0 = Srr0::from(self.gekko.cia);
+        self.gekko.spr.srr1 = chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw();
+        self.gekko.spr.dar = address;
+        self.gekko.spr.dsisr = dsisr;
+
+        self.gekko.msr = self
+            .gekko
+            .msr
+            .with_pow(false)
+            .with_fp(false)
+            .with_be(false)
+            .with_dr(false)
+            .with_fe1(false)
+            .with_pm(false)
+            .with_ee(false)
+            .with_fe0(false)
+            .with_ri(false)
+            .with_pr(false)
+            .with_se(false)
+            .with_ir(false)
+            .with_le(self.gekko.msr.ile());
+
+        self.gekko.nia = base | IRQ_DSI;
+    }
+
+    /// Takes the Instruction Storage Interrupt (0x00400) for an unfetchable
+    /// instruction at `address`.
+    #[inline(always)]
+    pub fn cause_isi_exception(&mut self, address: u32) {
+        let base: u32 = if self.gekko.msr.exception_prefix() {
+            EXCEPTION_PREFIX_BASE
+        } else {
+            0
+        };
+
+        self.gekko.spr.srr0 = Srr0::from(address);
+        self.gekko.spr.srr1 = chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw();
+
+        self.gekko.msr = self
+            .gekko
+            .msr
+            .with_pow(false)
+            .with_fp(false)
+            .with_be(false)
+            .with_dr(false)
+            .with_fe1(false)
+            .with_pm(false)
+            .with_ee(false)
+            .with_fe0(false)
+            .with_ri(false)
+            .with_pr(false)
+            .with_se(false)
+            .with_ir(false)
+            .with_le(self.gekko.msr.ile());
+
+        self.gekko.nia = base | IRQ_ISI;
+    }
+
+    /// Checks alignment and validity of a data access, taking the matching
+    /// exception and answering false when it cannot proceed.
+    #[inline(always)]
+    pub fn check_data_access(&mut self, address: u32, mask: u32) -> bool {
+        if address & mask != 0 {
+            self.cause_alignment_exception(address);
+            return false;
+        }
+        if self.mmio.is_mapped(address, mask + 1) {
+            return true;
+        }
+        self.cause_dsi_exception(address, 0);
+        false
+    }
+
     /// Checks a data access's alignment, taking the Alignment exception and
     /// answering false when it is misaligned.
     #[inline(always)]

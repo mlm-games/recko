@@ -195,6 +195,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
         }
 
+        if !self.mmio.is_mapped(self.gekko.pc, 4) {
+            self.cause_isi_exception(self.gekko.pc);
+            self.gekko.pc = self.gekko.nia;
+            return;
+        }
+
         // CPU pre-hook
         #[cfg(feature = "hooks")]
         if self.hook_flags.contains(HookFlags::CPU_PRE) {
@@ -1204,6 +1210,30 @@ mod cpu_tests {
             assert_eq!(sys.gekko.spr.dar, 1, "mode {mode:?}");
             assert_eq!(sys.gekko.read_gpr(3), 0, "mode {mode:?}");
         }
+    }
+
+    #[test]
+    fn interpreter_takes_data_storage_interrupt() {
+        // lwz r3, 0(r4) with r4 = 0x40000000 reads an unmapped address.
+        let mut sys = boot(&[0x80640000, 0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Interpreter);
+        sys.gekko.write_gpr(4, 0x0200_0000);
+        sys.step_cpu();
+        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_DSI);
+        assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000);
+        assert_eq!(sys.gekko.spr.dar, 0x0200_0000);
+        assert_eq!(sys.gekko.read_gpr(3), 0);
+    }
+
+    #[test]
+    fn interpreter_takes_instruction_storage_interrupt() {
+        let mut sys = boot(&[0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Interpreter);
+        sys.gekko.pc = 0x0200_0000;
+        sys.gekko.nia = 0x0200_0004;
+        sys.step_cpu();
+        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_ISI);
+        assert_eq!(sys.gekko.spr.srr0.raw(), 0x0200_0000);
     }
 
     #[test]

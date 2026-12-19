@@ -830,6 +830,23 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     /// Read-only view spanning MEM1 and (on Wii) MEM2. Used by the GP path
     /// so texture / vertex / TLUT reads can resolve addresses in either bank.
     #[inline(always)]
+    /// Whether `[addr, addr + len)` resolves to a mapped physical region.
+    pub fn is_mapped(&self, addr: u32, len: u32) -> bool {
+        let phys = crate::mmio::virt_to_phys(addr);
+        let Some(end) = phys.checked_add(len) else {
+            return false;
+        };
+        match phys {
+            RAM_BASE..=RAM_END => end <= RAM_END + 1,
+            EFB_BASE..=EFB_END => end <= EFB_END + 1,
+            HW_REG_BASE..=HW_REG_END => end <= HW_REG_END + 1,
+            IPL_BASE..=IPL_END => (end as usize) <= self.ipl.len(),
+            LCACHE_BASE..=LCACHE_END => end <= LCACHE_END + 1,
+            MEM2_BASE..=MEM2_END if SYSTEM == crate::system::WII => end <= MEM2_END + 1,
+            _ => false,
+        }
+    }
+
     pub fn ram_view(&self) -> RamView<'_> {
         RamView {
             mem1: &self.ram,

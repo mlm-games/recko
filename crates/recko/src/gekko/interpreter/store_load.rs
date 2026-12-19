@@ -8,7 +8,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
     match OP {
         opcode::STW | opcode::STWU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
             if OP == opcode::STWU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -30,7 +30,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
         }
         opcode::LWZ | opcode::LWZU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_u32(addr);
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LWZU {
@@ -47,7 +47,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
         }
         opcode::LHZ | opcode::LHZU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             let val = ctx.read_u16(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LHZU {
@@ -56,7 +56,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
         }
         opcode::LHA | opcode::LHAU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             let val = ctx.read_u16(addr) as i16 as i32 as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LHAU {
@@ -66,7 +66,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
         opcode::LMW => {
             let mut addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             for r in instr.rd()..32 {
-                if !ctx.check_data_alignment(addr, 3) { return; }
+                if !ctx.check_data_access(addr, 3) { return; }
                 let val = ctx.read_u32(addr);
                 ctx.gekko.write_gpr(r, val);
                 addr = addr.wrapping_add(4);
@@ -76,7 +76,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
             let mut addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             for r in instr.rs()..32 {
                 let val = ctx.gekko.read_gpr(r);
-                if !ctx.check_data_alignment(addr, 3) { return; }
+                if !ctx.check_data_access(addr, 3) { return; }
                 ctx.write_u32(addr, val);
                 addr = addr.wrapping_add(4);
             }
@@ -86,7 +86,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_u32(addr);
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LWZUX {
@@ -109,7 +109,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             let val = ctx.read_u16(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LHZUX {
@@ -121,7 +121,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             let val = ctx.read_u16(addr) as i16 as i32 as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
             if OP == opcode::LHAUX {
@@ -133,7 +133,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
             if OP == opcode::STWUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -164,7 +164,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_u32(addr).swap_bytes();
             ctx.gekko.write_gpr(instr.rd(), val);
         }
@@ -173,7 +173,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             let val = ctx.read_u16(addr).swap_bytes() as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
         }
@@ -182,7 +182,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()).swap_bytes());
         }
         opcode::STHBRX => {
@@ -190,7 +190,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 1) { return; }
+            if !ctx.check_data_access(addr, 1) { return; }
             ctx.write_u16(addr, (ctx.gekko.read_gpr(instr.rs()) as u16).swap_bytes());
         }
         _ => todo!("Store/Load instruction with OP = {OP:#x}"),
@@ -204,7 +204,7 @@ pub fn lwarx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
         .gekko
         .read_gpr_or_zero(instr.ra())
         .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-    if !ctx.check_data_alignment(addr, 3) { return; }
+    if !ctx.check_data_access(addr, 3) { return; }
     let val = ctx.read_u32(addr);
     ctx.gekko.write_gpr(instr.rd(), val);
     ctx.gekko.reserve_addr = addr;
@@ -220,7 +220,7 @@ pub fn stwcx_dot<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instru
     let so = ctx.gekko.spr.xer.summary_overflow();
     let store_performed = ctx.gekko.reserve_addr == addr;
     if store_performed {
-        if !ctx.check_data_alignment(addr, 3) { return; }
+        if !ctx.check_data_access(addr, 3) { return; }
         ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
         ctx.gekko.reserve_addr = crate::gekko::Gekko::NO_RESERVATION;
         ctx.gekko.cr.set_cr0(ConditionField::zeroed().with_eq(true).with_so(so));
@@ -239,7 +239,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
     match OP {
         opcode::LFD | opcode::LFDU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_f64(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             if OP == opcode::LFDU {
@@ -248,7 +248,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
         }
         opcode::STFD | opcode::STFDU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_f64(addr, ctx.gekko.read_fpr(instr.rs()));
             if OP == opcode::STFDU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -256,7 +256,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
         }
         opcode::LFS | opcode::LFSU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_f32(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             ctx.gekko.write_ps1(instr.rd(), val);
@@ -266,7 +266,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
         }
         opcode::STFS | opcode::STFSU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_f32(addr, ctx.gekko.read_fpr(instr.rs()));
             if OP == opcode::STFSU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -277,7 +277,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_f32(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             ctx.gekko.write_ps1(instr.rd(), val);
@@ -290,7 +290,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             let val = ctx.read_f64(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             if OP == opcode::LFDUX {
@@ -302,7 +302,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_f32(addr, ctx.gekko.read_fpr(instr.rs()));
             if OP == opcode::STFSUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -313,7 +313,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_f64(addr, ctx.gekko.read_fpr(instr.rs()));
             if OP == opcode::STFDUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
@@ -324,7 +324,7 @@ pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<S
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            if !ctx.check_data_alignment(addr, 3) { return; }
+            if !ctx.check_data_access(addr, 3) { return; }
             ctx.write_u32(addr, ctx.gekko.read_fpr(instr.rs()).to_bits() as u32);
         }
         _ => todo!("FP Store/Load instruction with OP = {OP:#x}"),
@@ -447,7 +447,7 @@ pub fn eciwx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
         .gekko
         .read_gpr_or_zero(instr.ra())
         .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-    if !ctx.check_data_alignment(ea, 3) {
+    if !ctx.check_data_access(ea, 3) {
         return;
     }
     let val = ctx.read_u32(ea);
@@ -461,7 +461,7 @@ pub fn ecowx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
         .gekko
         .read_gpr_or_zero(instr.ra())
         .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-    if !ctx.check_data_alignment(ea, 3) {
+    if !ctx.check_data_access(ea, 3) {
         return;
     }
     let val = ctx.gekko.read_gpr(instr.rs());
