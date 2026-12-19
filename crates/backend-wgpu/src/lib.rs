@@ -257,6 +257,8 @@ pub(crate) struct DrawUniforms {
     pub raw_array_base: [glam::UVec4; 3],
     pub raw_array_stride: [glam::UVec4; 3],
     pub texgen: [TexGenUniforms; 8],
+    pub pos_mtx: [glam::Vec4; 3],
+    pub nrm_mtx: [glam::Vec4; 3],
 }
 
 #[repr(C)]
