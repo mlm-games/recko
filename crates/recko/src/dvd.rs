@@ -8,6 +8,7 @@ pub(crate) const DRIVE_INFO: [u8; 0x20] = [0x69; 0x20]; // TODO: Drive Info?
 const ERROR_NONE: u32 = 0;
 const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
 const ERROR_INVALID_COMMAND: u32 = 0x052000;
+const ERROR_BLOCK_OOB: u32 = 0x052100;
 const DRIVE_READY: u32 = 0;
 const DRIVE_COVER_OPEN: u32 = 1;
 const DRIVE_NO_MEDIUM: u32 = 3;
@@ -199,7 +200,7 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             sys.mmio.queue_icbi_for_range(dst, DRIVE_INFO.len() as u32);
         }
         Command::ReadSectorData => {
-            let src = sys.di.cmdbuf1 << 2;
+            let src = u64::from(sys.di.cmdbuf1) << 2;
             let dst = sys.di.dma_address.address();
             let len = sys.di.cmdbuf2 as usize;
             if len != sys.di.dma_length.length() as usize {
@@ -212,11 +213,24 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
                 return;
             }
 
+            let disc = dvd.unwrap();
+            if src + len as u64 > disc.disc_size() {
+                tracing::error!(
+                    src = format!("{src:08X}"),
+                    len,
+                    disc_size = disc.disc_size(),
+                    "ReadSectorData past the end of the disc"
+                );
+                sys.di.drive_error = ERROR_BLOCK_OOB;
+                sys.di.pending_device_error = true;
+                return;
+            }
+
             let Some(buffer) = sys.mmio.phys_slice_mut_checked(dst, len) else {
                 sys.di.pending_device_error = true;
                 return;
             };
-            dvd.unwrap().read_disc_into(src as usize, buffer);
+            disc.read_disc_into(src as usize, buffer);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 
