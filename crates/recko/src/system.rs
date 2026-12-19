@@ -923,14 +923,14 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.apply_host_input(&input);
 
-        let rumble = if SYSTEM == WII {
-            self.starlet.wiimote_rumble()
-        } else {
-            self.si.rumble(0)
-        };
-
         if let Some(sink) = self.input_sink.as_mut() {
-            sink.set_rumble(0, rumble);
+            if SYSTEM == WII {
+                sink.set_rumble(0, self.starlet.wiimote_rumble());
+            } else {
+                for channel in 0..crate::flipper::si::NUM_CHANNELS {
+                    sink.set_rumble(channel, self.si.rumble(channel));
+                }
+            }
         }
     }
 

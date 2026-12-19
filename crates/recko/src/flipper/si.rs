@@ -5,7 +5,7 @@ use crate::mmio::constants::SI_BASE;
 use crate::system::{System, SystemId};
 use pad::{GC_CONTROLLER_ID, PadStatus};
 
-const NUM_CHANNELS: usize = 4;
+pub const NUM_CHANNELS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SerialChannel {
@@ -122,6 +122,12 @@ impl SerialInterface {
         }
     }
 
+    fn refresh_rdst_interrupt(&mut self) {
+        let any_rdst =
+            self.status.rdst0() || self.status.rdst1() || self.status.rdst2() || self.status.rdst3();
+        self.comcsr = self.comcsr.with_rdst_interrupt(any_rdst);
+    }
+
     pub fn update_polling(&mut self) {
         let enable = self.poll.enable();
         for ch in 0..NUM_CHANNELS {
@@ -139,9 +145,7 @@ impl SerialInterface {
             }
         }
 
-        // Update RDST interrupt in COMCSR
-        let any_rdst = self.status.rdst0() || self.status.rdst1() || self.status.rdst2() || self.status.rdst3();
-        self.comcsr = self.comcsr.with_rdst_interrupt(any_rdst);
+        self.refresh_rdst_interrupt();
     }
 
     pub fn run_si_buffer(&mut self) {
@@ -253,7 +257,14 @@ pub fn si_read<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, size
     if (0x00..=0x2F).contains(&offset) || (0x3C..=0x3F).contains(&offset) {
         let aligned = offset & !3;
         let word = match aligned {
-            0x00..=0x2C => sys.si.read_channel_reg(aligned),
+            0x00..=0x2C => {
+                let word = sys.si.read_channel_reg(aligned);
+                if matches!(aligned % 0x0C, 0x04 | 0x08) {
+                    sys.si.refresh_rdst_interrupt();
+                    self::refresh_interrupts(sys);
+                }
+                word
+            }
             0x3C => sys.si.exi_clock_count,
             _ => return None,
         };
