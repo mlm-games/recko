@@ -986,6 +986,77 @@ pub struct VsDecode {
     pub body: String,
 }
 
+fn texgen_loop_uniform(key: &VertexDecodeKey, active_texcoords: u8) -> String {
+    let active = active_texcoords.min(8);
+    let b3 = nbt_transform("binormal_in");
+    let t3 = nbt_transform("tangent_in");
+    format!(
+        r#"    let texgen_limit = min(num_texgens, {active}u);
+    for (var tg = 0u; tg < texgen_limit; tg = tg + 1u) {{
+        let reg = draw.texgen[tg].reg;
+        if (((reg >> 4u) & 7u) == 1u) {{
+            let b3 = {b3};
+            let t3 = {t3};
+            let light_base = 0x600u + ((reg >> 15u) & 7u) * 16u;
+            let light_pos = vec3<f32>(xf_f32(light_base + 10u), xf_f32(light_base + 11u), xf_f32(light_base + 12u));
+            let ldir_v = light_pos - pos_view;
+            let ldir_len = length(ldir_v);
+            let ldir = select(vec3<f32>(0.0), ldir_v / ldir_len, ldir_len > 1e-10);
+            let src_tc = raw_tc[(reg >> 12u) & 7u];
+            texcoords[tg] = vec3<f32>(src_tc.x + dot(ldir, t3), src_tc.y + dot(ldir, b3), 1.0);
+        }} else {{
+            let row = (reg >> 7u) & 31u;
+            var src: vec3<f32>;
+            switch row {{
+                case 0u: {{ src = vec3<f32>(position.x, position.y, position.z); }}
+                case 1u: {{ src = vec3<f32>(normal_in.x, normal_in.y, normal_in.z); }}
+                case 3u: {{ src = vec3<f32>(binormal_in.x, binormal_in.y, binormal_in.z); }}
+                case 4u: {{ src = vec3<f32>(tangent_in.x, tangent_in.y, tangent_in.z); }}
+                case 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u: {{
+                    let t = raw_tc[row - 5u];
+                    src = vec3<f32>(t.x, t.y, 1.0);
+                }}
+                default: {{ src = vec3<f32>(0.0, 0.0, 1.0); }}
+            }}
+            let input = select(vec4<f32>(src.x, src.y, 1.0, 1.0), vec4<f32>(src.x, src.y, src.z, 1.0), ((reg >> 2u) & 1u) == 1u);
+            let m0 = draw.texgen[tg].mtx[0];
+            let m1 = draw.texgen[tg].mtx[1];
+            let m2 = draw.texgen[tg].mtx[2];
+            let s = m0.x * input.x + m0.y * input.y + m0.z * input.z + m0.w * input.w;
+            let t = m1.x * input.x + m1.y * input.y + m1.z * input.z + m1.w * input.w;
+            var stq = vec3<f32>(s, t, 1.0);
+            if (((reg >> 1u) & 1u) == 1u) {{
+                let q = m2.x * input.x + m2.y * input.y + m2.z * input.z + m2.w * input.w;
+                stq = vec3<f32>(s, t, q);
+            }}
+            let dt = draw.texgen[tg].dual;
+            if ((dt & 0x80000000u) != 0u) {{
+                if (((dt >> 8u) & 1u) == 1u) {{
+                    let inv_q = select(1.0, 1.0 / stq.z, abs(stq.z) > 1.1920929e-7);
+                    stq = vec3<f32>(stq.x * inv_q, stq.y * inv_q, inv_q);
+                }}
+                let p0 = draw.texgen[tg].post[0];
+                let p1 = draw.texgen[tg].post[1];
+                let p2 = draw.texgen[tg].post[2];
+                stq = vec3<f32>(
+                    p0.x * stq.x + p0.y * stq.y + p0.z * stq.z + p0.w,
+                    p1.x * stq.x + p1.y * stq.y + p1.z * stq.z + p1.w,
+                    p2.x * stq.x + p2.y * stq.y + p2.z * stq.z + p2.w);
+            }}
+            if (abs(stq.z) < 1.1920929e-7) {{
+                texcoords[tg] = vec3<f32>(clamp(stq.x / 2.0, -1.0, 1.0), clamp(stq.y / 2.0, -1.0, 1.0), 0.0);
+            }} else {{
+                texcoords[tg] = stq;
+            }}
+        }}
+    }}
+    for (var tg = num_texgens; tg < 8u; tg = tg + 1u) {{
+        texcoords[tg] = vec3<f32>(raw_tc[tg], 1.0);
+    }}
+"#
+    )
+}
+
 fn nbt_transform(name: &str) -> String {
     let row = |r: u32| {
         format!(
@@ -1156,7 +1227,11 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     let raw_lets: String = (0..active)
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
-    let texgen_blocks: String = texgen_loop(key, active_texcoords);
+    let texgen_blocks: String = if key.tex_mtxidx.iter().any(|attr| attr.count > 0) {
+        texgen_loop(key, active_texcoords)
+    } else {
+        texgen_loop_uniform(key, active_texcoords)
+    };
     let tex_assigns: String = (0..key.num_texgens.min(active_texcoords).min(8) as usize)
         .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
         .collect();

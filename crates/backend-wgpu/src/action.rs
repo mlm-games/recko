@@ -11,6 +11,45 @@ use glam::{Mat4, UVec4, Vec4};
 #[cfg(feature = "gx-stats")]
 use std::sync::atomic::Ordering;
 
+fn resolve_texgen(raw: Option<&recko::host::RawVertexDraw>) -> [crate::TexGenUniforms; 8] {
+    let Some(raw) = raw else {
+        return [crate::TexGenUniforms::default(); 8];
+    };
+    let xf = &raw.xf;
+    let get = |index: usize| xf.get(index).copied().unwrap_or(0);
+    let dual_enabled = get(0x1012) != 0;
+    std::array::from_fn(|tg| {
+        let reg = get(0x1040 + tg);
+        let tex_idx = if tg < 4 {
+            (get(0x1018) >> (6 + tg * 6)) & 0x3F
+        } else {
+            (get(0x1019) >> ((tg - 4) * 6)) & 0x3F
+        } as usize;
+        let rows = |base: usize| {
+            std::array::from_fn(|row| {
+                let at = base + row * 4;
+                glam::Vec4::new(
+                    f32::from_bits(get(at)),
+                    f32::from_bits(get(at + 1)),
+                    f32::from_bits(get(at + 2)),
+                    f32::from_bits(get(at + 3)),
+                )
+            })
+        };
+        let mtx = rows(tex_idx * 4);
+        let dt = get(0x1050 + tg);
+        let post = rows(0x500 + (dt & 0x3F) as usize * 4);
+        let dual = if dual_enabled { dt | 0x8000_0000 } else { 0 };
+        crate::TexGenUniforms {
+            reg,
+            dual,
+            mtx,
+            post,
+            _pad: [0; 2],
+        }
+    })
+}
+
 fn draw_active_slot_mask(draw: &DrawState) -> u8 {
     let mut mask: u8 = 0;
 
@@ -575,6 +614,7 @@ impl GxRenderer {
                     self.draw_fast_path_compatible = false;
                 }
                 let raw_key = draw.raw.as_deref().map(|raw| raw.key);
+                let texgen_state = resolve_texgen(draw.raw.as_deref());
                 let raw_offsets = draw
                     .raw
                     .as_deref()
@@ -741,6 +781,7 @@ impl GxRenderer {
                         raw_src_offset: raw_offsets[0],
                         raw_ram_offset: raw_offsets[1],
                         raw_xf_offset: raw_offsets[2],
+                        texgen: texgen_state,
                         raw_ram_base: raw_key.map_or(0, |key| key.ram_base),
                         raw_array_base: std::array::from_fn(|i| {
                             let slot = |n: usize| raw_key.map_or(0, |key| key.slot_base(n));

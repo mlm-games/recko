@@ -54,6 +54,15 @@ struct FrameUniforms {
     fog_range_k: array<vec4<f32>, 3>,
 };
 
+struct TexGenUniforms {
+    reg: u32,
+    // Bit 31 set when dual texture transform is active; bit 8 is its
+    // normalize flag.
+    dual: u32,
+    mtx: array<vec4<f32>, 3>,
+    post: array<vec4<f32>, 3>,
+};
+
 struct DrawUniforms {
     mvp: mat4x4<f32>,
     // Guest-native texmap dimensions, two slots per vector (slot i at
@@ -72,6 +81,7 @@ struct DrawUniforms {
     // 0 position, 1 normal, 2 color0, 3 color1, 4-11 texcoords.
     raw_array_base: array<vec4<u32>, 3>,
     raw_array_stride: array<vec4<u32>, 3>,
+    texgen: array<TexGenUniforms, 8>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
