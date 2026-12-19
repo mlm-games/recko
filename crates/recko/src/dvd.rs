@@ -9,6 +9,40 @@ const ERROR_NONE: u32 = 0;
 const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
 const ERROR_INVALID_COMMAND: u32 = 0x052000;
 const ERROR_BLOCK_OOB: u32 = 0x052100;
+
+/// Drive state reported by RequestError, matching Dolphin's numbering.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriveState {
+    Ready = 0,
+    ReadyNoReadsMade = 1,
+    CoverOpened = 2,
+    DiscChangeDetected = 3,
+    NoMediumPresent = 4,
+    MotorStopped = 5,
+    DiscIdNotRead = 6,
+}
+
+impl DriveState {
+    pub(crate) fn from_raw(raw: u8) -> Self {
+        match raw {
+            1 => Self::ReadyNoReadsMade,
+            2 => Self::CoverOpened,
+            3 => Self::DiscChangeDetected,
+            4 => Self::NoMediumPresent,
+            5 => Self::MotorStopped,
+            6 => Self::DiscIdNotRead,
+            _ => Self::Ready,
+        }
+    }
+
+    /// RequestError reports Ready as 0 and every other state one lower.
+    pub(crate) fn reported(self) -> u32 {
+        match self {
+            Self::Ready => 0,
+            other => other as u32 - 1,
+        }
+    }
+}
 const DRIVE_READY: u32 = 0;
 const DRIVE_COVER_OPEN: u32 = 1;
 const DRIVE_NO_MEDIUM: u32 = 3;
@@ -44,6 +78,7 @@ pub struct DvdInterface {
     pub dvd: Option<Box<dyn image::Dvd>>,
     pub(crate) drive_error: u32,
     pub(crate) pending_device_error: bool,
+    pub(crate) drive_state: DriveState,
 }
 
 impl DvdInterface {
@@ -63,6 +98,7 @@ impl DvdInterface {
             dvd: None,
             drive_error: ERROR_NONE,
             pending_device_error: false,
+            drive_state: DriveState::Ready,
         }
     }
 
@@ -215,6 +251,9 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             }
 
             let disc = dvd.unwrap();
+            if sys.di.drive_state == DriveState::ReadyNoReadsMade {
+                sys.di.drive_state = DriveState::Ready;
+            }
             if src + len as u64 > disc.disc_size() {
                 tracing::error!(
                     src = format!("{src:08X}"),
@@ -252,6 +291,11 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
                 return;
             };
             dvd.unwrap().read_disc_into(0, buffer);
+            sys.di.drive_state = match sys.di.drive_state {
+                DriveState::DiscIdNotRead => DriveState::ReadyNoReadsMade,
+                DriveState::ReadyNoReadsMade => DriveState::Ready,
+                state => state,
+            };
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 
@@ -267,13 +311,7 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             sys.di.immbuf = 0;
         }
         Command::RequestError => {
-            let state = if sys.di.cover.cover_status() {
-                DRIVE_COVER_OPEN
-            } else if dvd.is_none() {
-                DRIVE_NO_MEDIUM
-            } else {
-                DRIVE_READY
-            };
+            let state = sys.di.drive_state.reported();
             sys.di.immbuf = DriveErrorResponse::from_raw(0)
                 .with_state(state)
                 .with_error(sys.di.drive_error)
@@ -289,6 +327,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let name = name.trim_end_matches('\0');
         tracing::info!("DVD inserted: {}", name);
         self.di.dvd = Some(dvd);
+        self.di.drive_state = DriveState::DiscIdNotRead;
+        self.di.drive_error = ERROR_NONE;
         self.close_cover();
     }
 
@@ -298,6 +338,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self.di.cover = self.di.cover.with_cover_interrupt(true);
         }
         self.di.cover = self.di.cover.with_cover_status(true);
+        self.di.drive_state = DriveState::CoverOpened;
+        self.di.drive_error = ERROR_NONE;
         self::refresh_interrupts(self);
     }
 
@@ -307,6 +349,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self.di.cover = self.di.cover.with_cover_interrupt(true);
         }
         self.di.cover = self.di.cover.with_cover_status(false);
+        if self.di.dvd.is_some() {
+            self.di.drive_state = DriveState::DiscIdNotRead;
+        } else {
+            self.di.drive_state = DriveState::CoverOpened;
+        }
         self::refresh_interrupts(self);
     }
 }

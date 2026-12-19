@@ -2,7 +2,7 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
-pub const STATE_VERSION: u32 = 7;
+pub const STATE_VERSION: u32 = 8;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -300,6 +300,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let parked = self.scheduler.parked_deadline();
         w.bool(parked.is_some());
         w.u64(parked.unwrap_or(0));
+        // Version 8 keeps the reported drive state.
+        w.u8(self.di.drive_state as u8);
 
         self::pack(SYSTEM, &w.into_inner())
     }
@@ -352,6 +354,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             let parked = r.bool()?;
             let deadline = r.u64()?;
             self.scheduler.restore_parked(parked.then_some(deadline));
+        }
+        if version >= 8 {
+            self.di.drive_state = crate::dvd::DriveState::from_raw(r.u8()?);
         }
 
         if r.remaining() != 0 {
