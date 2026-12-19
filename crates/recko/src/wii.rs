@@ -201,7 +201,7 @@ impl Wii {
 
         let apploader = *dvd.apploader();
         let apploader_entry = apploader.entrypoint.get();
-        let apploader_size = (apploader.size.get() + apploader.trailer_size.get()) as usize;
+        let apploader_size = apploader.size.get().saturating_add(apploader.trailer_size.get()) as usize;
         let apploader_code_start = DVD_APPLOADER_OFFSET + 0x20;
         tracing::info!(
             addr = format!("{apploader_entry:08X}"),
@@ -209,9 +209,14 @@ impl Wii {
             "loading apploader from disc"
         );
 
+        match emu
+            .mmio
+            .ram
+            .get_mut(APPLOADER_BASE as usize..)
+            .and_then(|rest| rest.get_mut(..apploader_size))
         {
-            let buffer = emu.mmio.virt_slice_mut(APPLOADER_BASE, apploader_size);
-            dvd.read_disc_into(apploader_code_start, buffer);
+            Some(buffer) => dvd.read_disc_into(apploader_code_start, buffer),
+            None => tracing::warn!(apploader_size, "apploader does not fit in RAM"),
         }
 
         emu.mmio.virt_write_u32(OSREPORT_STUB, PPC_BLR);
