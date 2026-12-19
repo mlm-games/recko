@@ -109,9 +109,6 @@ fn drain_buf<const SYSTEM: SystemId>(
                 gp.load_bp(renderer, &mut view, &data);
 
                 if stop_on_token && gp.raise_token_interrupt {
-                    if let Some(rec) = gp.recorder.as_deref_mut() {
-                        rec.record_command(&fifo[cmd_start..pos]);
-                    }
                     break;
                 }
             }
