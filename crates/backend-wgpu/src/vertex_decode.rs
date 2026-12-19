@@ -986,7 +986,8 @@ pub struct VsDecode {
     pub body: String,
 }
 
-fn texgen_loop(key: &VertexDecodeKey) -> String {
+fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
+    let active = active_texcoords.min(8);
     let mut mtx_idx = String::new();
     if key.tex_mtxidx.iter().any(|attr| attr.count > 0) {
         let offsets: Vec<String> = key
@@ -1016,7 +1017,8 @@ fn texgen_loop(key: &VertexDecodeKey) -> String {
     }
 
     format!(
-        r#"    for (var tg = 0u; tg < num_texgens; tg = tg + 1u) {{
+        r#"    let texgen_limit = min(num_texgens, {active}u);
+    for (var tg = 0u; tg < texgen_limit; tg = tg + 1u) {{
         let reg = load_word_xf(0x1040u + tg);
         if (((reg >> 4u) & 7u) == 1u) {{
             let light_base = 0x600u + ((reg >> 15u) & 7u) * 16u;
@@ -1135,10 +1137,11 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     } else {
         "let pnmtxidx = load_word_xf(0x1018u) & 0x3Fu;".to_string()
     };
-    let raw_lets: String = (0..8)
+    let active = active_texcoords.min(8) as usize;
+    let raw_lets: String = (0..active)
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
-    let texgen_blocks: String = texgen_loop(key);
+    let texgen_blocks: String = texgen_loop(key, active_texcoords);
     let tex_assigns: String = (0..key.num_texgens.min(active_texcoords).min(8) as usize)
         .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
         .collect();
