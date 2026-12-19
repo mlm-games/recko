@@ -518,6 +518,9 @@ pub extern "C" fn GXTexModeSync() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetProjection(mtx: *const f32, proj_type: u32) {
+    if mtx.is_null() {
+        return;
+    }
     let m = unsafe { std::slice::from_raw_parts(mtx, 16) };
     let arr = [
         [m[0], m[1], m[2], m[3]],
@@ -530,6 +533,9 @@ pub extern "C" fn GXSetProjection(mtx: *const f32, proj_type: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetProjectionv(ptr: *const f32) {
+    if ptr.is_null() {
+        return;
+    }
     let p = unsafe { std::slice::from_raw_parts(ptr, 7) };
     let arr: &[f32; 7] = p.try_into().unwrap();
     gx().set_projectionv(arr);
@@ -537,6 +543,9 @@ pub extern "C" fn GXSetProjectionv(ptr: *const f32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetProjectionv(p: *mut f32) {
+    if p.is_null() {
+        return;
+    }
     let out = unsafe { std::slice::from_raw_parts_mut(p, 7) };
     let arr: &mut [f32; 7] = out.try_into().unwrap();
     gx().get_projectionv(arr);
@@ -544,6 +553,9 @@ pub extern "C" fn GXGetProjectionv(p: *mut f32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXLoadPosMtxImm(mtx: *const f32, id: u32) {
+    if mtx.is_null() {
+        return;
+    }
     let m = unsafe { std::slice::from_raw_parts(mtx, 12) };
     let arr: &[f32; 12] = m.try_into().unwrap();
     gx().load_pos_mtx_imm(arr, id);
@@ -559,6 +571,9 @@ pub extern "C" fn GXLoadPosMtxIndx(index: u16, id: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXLoadNrmMtxImm(mtx: *const f32, id: u32) {
+    if mtx.is_null() {
+        return;
+    }
     let m = unsafe { std::slice::from_raw_parts(mtx, 12) };
     let arr: &[f32; 12] = m.try_into().unwrap();
     gx().load_nrm_mtx_imm(arr, id);
@@ -576,6 +591,9 @@ pub extern "C" fn GXLoadTexMtxIndx(index: u16, id: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXLoadTexMtxImm(mtx: *const f32, id: u32, ty: u32) {
+    if mtx.is_null() {
+        return;
+    }
     let len = if id < 64 && ty == super::gx::MTX2X4 { 8 } else { 12 };
     let mut values = [0.; 12];
     values[..len].copy_from_slice(unsafe { std::slice::from_raw_parts(mtx, len) });
@@ -599,6 +617,9 @@ pub extern "C" fn GXSetViewportJitter(left: f32, top: f32, wd: f32, ht: f32, nea
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetViewportv(vp: *mut f32) {
+    if vp.is_null() {
+        return;
+    }
     let out = unsafe { std::slice::from_raw_parts_mut(vp, 6) };
     let arr: &mut [f32; 6] = out.try_into().unwrap();
     gx().get_viewportv(arr);
@@ -616,6 +637,9 @@ pub extern "C" fn GXProject(
     sy: *mut f32,
     sz: *mut f32,
 ) {
+    if mtx.is_null() || pm.is_null() || vp.is_null() || sx.is_null() || sy.is_null() || sz.is_null() {
+        return;
+    }
     let m = unsafe { std::slice::from_raw_parts(mtx, 12) };
     let marr: &[f32; 12] = m.try_into().unwrap();
     let p = unsafe { std::slice::from_raw_parts(pm, 7) };
@@ -728,51 +752,81 @@ pub extern "C" fn GXSetChanMatColor(chan: u32, color: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightAttn(light: *mut LightObj, a0: f32, a1: f32, a2: f32, k0: f32, k1: f32, k2: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_attn(unsafe { &mut *light }, a0, a1, a2, k0, k1, k2);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightAttnA(light: *mut LightObj, a0: f32, a1: f32, a2: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_attn_a(unsafe { &mut *light }, a0, a1, a2);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightAttnK(light: *mut LightObj, k0: f32, k1: f32, k2: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_attn_k(unsafe { &mut *light }, k0, k1, k2);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightSpot(light: *mut LightObj, cutoff: f32, spot_fn: u32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_spot(unsafe { &mut *light }, cutoff, spot_fn);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightDistAttn(light: *mut LightObj, ref_distance: f32, ref_brightness: f32, dist_fn: u32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_dist_attn(unsafe { &mut *light }, ref_distance, ref_brightness, dist_fn);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightPos(light: *mut LightObj, x: f32, y: f32, z: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_pos(unsafe { &mut *light }, x, y, z);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightDir(light: *mut LightObj, nx: f32, ny: f32, nz: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_dir(unsafe { &mut *light }, nx, ny, nz);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitLightColor(light: *mut LightObj, color: u32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_light_color(unsafe { &mut *light }, color4(color));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitSpecularDir(light: *mut LightObj, nx: f32, ny: f32, nz: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_specular_dir(unsafe { &mut *light }, nx, ny, nz);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitSpecularDirHA(light: *mut LightObj, nx: f32, ny: f32, nz: f32, hx: f32, hy: f32, hz: f32) {
+    if light.is_null() {
+        return;
+    }
     gx().init_specular_dir_ha(unsafe { &mut *light }, nx, ny, nz, hx, hy, hz);
 }
 
@@ -1007,6 +1061,9 @@ pub extern "C" fn GXInitTexObj(
     wrap_t: u32,
     mipmap: u8,
 ) {
+    if obj.is_null() {
+        return;
+    }
     let texture = gx().texobj_common(data as usize, width, height, format, wrap_s, wrap_t, mipmap != 0, None);
     unsafe { obj.write(texture) };
 }
@@ -1023,6 +1080,9 @@ pub extern "C" fn GXInitTexObjCI(
     mipmap: u8,
     tlut: u32,
 ) {
+    if obj.is_null() {
+        return;
+    }
     let texture = gx().texobj_common(data as usize, width, height, format, wrap_s, wrap_t, mipmap != 0, Some(tlut));
     unsafe { obj.write(texture) };
 }
@@ -1039,6 +1099,9 @@ pub extern "C" fn GXInitTexObjLOD(
     edge_lod: u8,
     max_aniso: u32,
 ) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_lod(
         unsafe { &mut *obj },
         min_filt,
@@ -1054,6 +1117,9 @@ pub extern "C" fn GXInitTexObjLOD(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjData(obj: *mut TexObj, data: *const c_void) {
+    if obj.is_null() {
+        return;
+    }
     let obj = unsafe { &mut *obj };
     obj.data = data as usize;
     obj.object.version = obj.object.version.wrapping_add(1);
@@ -1061,51 +1127,81 @@ pub extern "C" fn GXInitTexObjData(obj: *mut TexObj, data: *const c_void) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjWrapMode(obj: *mut TexObj, wrap_s: u32, wrap_t: u32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_wrap_mode(unsafe { &mut *obj }, wrap_s, wrap_t);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjTlut(obj: *mut TexObj, tlut: u32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_tlut(unsafe { &mut *obj }, tlut);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjFilter(obj: *mut TexObj, min_filt: u32, mag_filt: u32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_filter(unsafe { &mut *obj }, min_filt, mag_filt);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjMaxLOD(obj: *mut TexObj, max_lod: f32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_max_lod(unsafe { &mut *obj }, max_lod);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjMinLOD(obj: *mut TexObj, min_lod: f32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_min_lod(unsafe { &mut *obj }, min_lod);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjLODBias(obj: *mut TexObj, lod_bias: f32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_lod_bias(unsafe { &mut *obj }, lod_bias);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjBiasClamp(obj: *mut TexObj, bias_clamp: u8) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_bias_clamp(unsafe { &mut *obj }, bias_clamp != 0);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjEdgeLod(obj: *mut TexObj, edge_lod: u8) {
+    if obj.is_null() {
+        return;
+    }
     GXInitTexObjEdgeLOD(obj, edge_lod);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjEdgeLOD(obj: *mut TexObj, edge_lod: u8) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_edge_lod(unsafe { &mut *obj }, edge_lod != 0);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjMaxAniso(obj: *mut TexObj, max_aniso: u32) {
+    if obj.is_null() {
+        return;
+    }
     gx().init_tex_obj_max_aniso(unsafe { &mut *obj }, max_aniso);
 }
 
@@ -1116,6 +1212,9 @@ pub extern "C" fn GXLoadTexObj(obj: *const TexObj, map: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXDestroyTexObj(obj: *mut TexObj) {
+    if obj.is_null() {
+        return;
+    }
     gx().destroy_tex_obj(unsafe { &mut *obj });
 }
 
@@ -1151,11 +1250,17 @@ pub extern "C" fn GXGetTexObjUserData(obj: *const TexObj) -> *mut c_void {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTexObjUserData(obj: *mut TexObj, data: *mut c_void) {
+    if obj.is_null() {
+        return;
+    }
     unsafe { (*obj).user_data = data as usize };
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXSetTexObjUserData(obj: *mut TexObj, data: *mut c_void) {
+    if obj.is_null() {
+        return;
+    }
     GXInitTexObjUserData(obj, data);
 }
 
@@ -1181,12 +1286,18 @@ pub extern "C" fn GXGetTexBufferSize(width: u16, height: u16, fmt: u32, mips: u8
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTlutObj(obj: *mut TlutObj, data: *const c_void, format: u32, entries: u16) {
+    if obj.is_null() {
+        return;
+    }
     let palette = gx().tlut_obj(data as usize, format, entries);
     unsafe { obj.write(palette) };
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXInitTlutObjData(obj: *mut TlutObj, data: *const c_void) {
+    if obj.is_null() {
+        return;
+    }
     let obj = unsafe { &mut *obj };
     obj.data = data as usize;
     obj.object.version = obj.object.version.wrapping_add(1);
@@ -1199,6 +1310,9 @@ pub extern "C" fn GXLoadTlut(obj: *const TlutObj, idx: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXDestroyTlutObj(obj: *mut TlutObj) {
+    if obj.is_null() {
+        return;
+    }
     gx().destroy_tlut_obj(unsafe { &mut *obj });
 }
 
@@ -1314,6 +1428,9 @@ pub extern "C" fn GXClearVtxDesc() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetVtxDesc(attr: u32, ty: *mut u32) {
+    if ty.is_null() {
+        return;
+    }
     unsafe { *ty = gx().get_vtx_desc(attr) };
 }
 
@@ -1335,6 +1452,9 @@ pub extern "C" fn GXGetVtxDescv(list: *mut GXVtxDescList) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GXGetVtxAttrFmt(fmt: u32, attr: u32, cnt: *mut u32, ty: *mut u32, shift: *mut u8) {
+    if cnt.is_null() || ty.is_null() || shift.is_null() {
+        return;
+    }
     let (c, t, s) = gx().get_vtx_attr_fmt(fmt, attr);
     unsafe {
         *cnt = c;

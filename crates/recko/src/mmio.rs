@@ -352,6 +352,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             self.fastmem.is_none(),
             "cannot alias MEM1 after the fastmem address space has been mapped"
         );
+        assert!(!base.is_null(), "aliased MEM1 must have a backing pointer");
+        assert!(
+            len >= RAM_SIZE,
+            "aliased MEM1 must cover the whole 24 MiB window, got {len:#X}"
+        );
         self.ram = RamStorage::Borrowed { ptr: base, len };
         self.ram_ptr = base as usize;
         let pages = (len / FASTMEM_PAGE_BYTES).min(RAM_SIZE / FASTMEM_PAGE_BYTES);
