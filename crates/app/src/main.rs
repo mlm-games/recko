@@ -133,7 +133,7 @@ fn main() -> anyhow::Result<()> {
             {
                 let mut launcher = launcher.borrow_mut();
                 if let Some(target) = launcher.capture
-                    && let Some(key) = sched.held_keys.difference(&prev_held).next().copied()
+                    && let Some(key) = sched.held_keys.difference(&prev_held).min_by_key(|key| key.name()).copied()
                 {
                     match keybinds::key_name(key) {
                         Some(name) => {
