@@ -776,7 +776,7 @@ mod tests {
             num_texgens: 0,
             ..Default::default()
         };
-        let decode = decode_vs(&key);
+        let decode = decode_vs(&key, key.num_texgens);
         assert!(decode.helpers.contains("draw.raw_array_base[0u][0u]"));
         assert!(decode.helpers.contains("draw.raw_array_stride[0u][0u]"));
         assert!(!decode.helpers.contains("4660u"));
@@ -989,7 +989,7 @@ pub struct VsDecode {
 /// Generates the vertex-shader decode for `key`. The helpers expect XF
 /// memory, the raw vertex stream and a guest RAM window bound at group 0
 /// bindings 18-20, with their word offsets in `draw.raw_*_offset`.
-pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
+pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     let stride = key.stride;
     let ram_base = key.ram_base;
 
@@ -1050,7 +1050,7 @@ pub fn decode_vs(key: &VertexDecodeKey) -> VsDecode {
         .map(|slot| format!("    raw_tc[{slot}] = fetch_tex{slot}(vidx);\n"))
         .collect();
     let texgen_blocks: String = (0..8).map(|tg| texgen_block(tg, key, true)).collect();
-    let tex_assigns: String = (0..key.num_texgens.min(8) as usize)
+    let tex_assigns: String = (0..key.num_texgens.min(active_texcoords).min(8) as usize)
         .map(|slot| format!("    v.tex{slot} = texcoords[{slot}];\n"))
         .collect();
 

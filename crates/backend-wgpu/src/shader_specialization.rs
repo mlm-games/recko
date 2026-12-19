@@ -336,7 +336,7 @@ impl ShaderKey {
     }
 }
 
-fn make_resolver(raw: Option<&recko::host::VertexDecodeKey>) -> VirtualResolver<'static> {
+fn make_resolver(raw: Option<(&recko::host::VertexDecodeKey, u8)>) -> VirtualResolver<'static> {
     let mut r = VirtualResolver::new();
     r.add_module("package::common".parse().unwrap(), COMMON_WESL.into());
     r.add_module("package::tev_helpers".parse().unwrap(), TEV_HELPERS_WESL.into());
@@ -346,8 +346,8 @@ fn make_resolver(raw: Option<&recko::host::VertexDecodeKey>) -> VirtualResolver<
     r.add_module("package::lighting".parse().unwrap(), LIGHTING_WESL.into());
     r.add_module("package::main".parse().unwrap(), MAIN_WESL.into());
     let raw_module = match raw {
-        Some(key) => {
-            let decode = crate::vertex_decode::decode_vs(key);
+        Some((key, active_texcoords)) => {
+            let decode = crate::vertex_decode::decode_vs(key, active_texcoords);
             format!(
                 "import package::common::{{draw, VsIn}};\n{}\nfn raw_decode(vidx: u32) -> VsIn {{\n    var v: VsIn;\n{}\n    return v;\n}}\n",
                 decode.helpers, decode.body
@@ -440,7 +440,7 @@ pub(crate) fn save_keys(path: &Path, keys: &[ShaderKey]) -> std::io::Result<()> 
 }
 
 pub(crate) fn compile_variant(key: ShaderKey) -> String {
-    let resolver = make_resolver(key.raw_vertex.as_ref());
+    let resolver = make_resolver(key.raw_vertex.as_ref().map(|raw| (raw, key.active_texcoords)));
     let mut compiler = Wesl::new("").set_custom_resolver(resolver);
 
     for i in 1..=16u8 {
@@ -537,6 +537,20 @@ mod tests {
         let source = compile_variant(key);
         assert!(source.contains("@vertex"));
         validate_wgsl(&source);
+    }
+
+    #[test]
+    fn raw_variant_handles_fewer_active_texcoords_than_texgens() {
+        let key = ShaderKey {
+            num_tev_stages: 1,
+            num_indirect_stages: 0,
+            has_lighting_c0: false,
+            has_lighting_c1: false,
+            alpha_test_enabled: false,
+            active_texcoords: 1,
+            raw_vertex: Some(sample_raw_key().shader_key()),
+        };
+        validate_wgsl(&compile_variant(key));
     }
 
     #[test]
