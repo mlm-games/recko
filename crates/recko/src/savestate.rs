@@ -336,8 +336,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.dsp.pending_exceptions = if version >= 2 { r.u8()? } else { 0 };
         self.gx.zfreeze_plane = if version >= 3 { r.pod()? } else { Default::default() };
         self.gx.load_tmem_tail(&mut r, version >= 4)?;
-        self.di.drive_error = if version >= 5 { r.u32()? } else { 0 };
-        self.di.pending_device_error = if version >= 5 { r.bool()? } else { false };
+        // Older layouts already restore these from the DvdInterface section.
+        if version >= 5 {
+            self.di.drive_error = r.u32()?;
+            self.di.pending_device_error = r.bool()?;
+        }
         self.gx.array_le_mask = if version >= 6 { r.u32()? } else { 0 };
 
         if r.remaining() != 0 {
