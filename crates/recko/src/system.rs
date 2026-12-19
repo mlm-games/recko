@@ -1068,6 +1068,10 @@ mod cpu_tests {
         for (i, instr) in program.iter().enumerate() {
             sys.mmio.ram_write_u32(i as u32 * 4, *instr);
         }
+        // Terminate the block with a self-branch so the JIT stops compiling.
+        sys.mmio.ram_write_u32(program.len() as u32 * 4, 0x48000000);
+        // The Program exception vector loops on itself instead of executing zeros.
+        sys.mmio.ram_write_u32(0x700, 0x48000000);
         sys.gekko.pc = 0x8000_0000;
         sys.gekko.nia = 0x8000_0004;
         sys
@@ -1086,10 +1090,31 @@ mod cpu_tests {
                 .msr
                 .with_floating_point_available(true)
                 .with_floating_point_exception_mode_0(true);
-            sys.step_cpu();
-            sys.step_cpu();
+            run_one(&mut sys);
+            run_one(&mut sys);
             assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM, "mode {mode:?}");
             assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0004, "mode {mode:?}");
+        }
+    }
+
+    #[test]
+    fn jit_and_interpreter_agree_on_arithmetic_fp_exception() {
+        // fdivs f1, f2, f3 with 0/0 sets the invalid cause; VE + MSR[FE0] take it.
+        let fdivs = (59u32 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (18 << 1);
+        for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
+            let mut sys = boot(&[fdivs, 0x60000000]);
+            sys.set_execution_mode(mode);
+            sys.gekko.msr = sys
+                .gekko
+                .msr
+                .with_floating_point_available(true)
+                .with_floating_point_exception_mode_0(true);
+            sys.gekko.fpscr = crate::gekko::fpscr::Fpscr::from_raw(0xF8);
+            sys.gekko.write_fpr(2, 0.0);
+            sys.gekko.write_fpr(3, 0.0);
+            run_one(&mut sys);
+            assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM, "mode {mode:?}");
+            assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000, "mode {mode:?}");
         }
     }
 
@@ -1112,12 +1137,22 @@ mod cpu_tests {
         assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM);
     }
 
+    fn run_one(sys: &mut System<{ crate::system::GC }>) {
+        match sys.execution_mode {
+            ExecutionMode::Interpreter => sys.step_cpu(),
+            ExecutionMode::Jit => {
+                sys.scheduler.next_deadline = sys.scheduler.cycles + 20;
+                sys.run_until_deadline();
+            }
+        }
+    }
+
     #[test]
     fn jit_and_interpreter_agree_on_a_simple_program() {
         for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
             let mut sys = boot(&[0x38600005, 0x60000000]);
             sys.set_execution_mode(mode);
-            sys.step_cpu();
+            run_one(&mut sys);
             assert_eq!(sys.gekko.read_gpr(3), 5, "mode {mode:?}");
         }
     }

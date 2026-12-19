@@ -7,6 +7,7 @@ use crate::gekko::floating_point::{
     RECIPROCAL_MINIMUM_EXPONENT, RECIPROCAL_SEGMENT_SIZE, SIGN_MASK, SQUARE_ROOT_ESTIMATES, SQUARE_ROOT_EXPONENT_BIAS,
     SQUARE_ROOT_EXPONENT_CENTER, SQUARE_ROOT_MANTISSA_SHIFT, SQUARE_ROOT_SEGMENT_SIZE,
 };
+use crate::gekko::floating_point::{ArithOp, FPSCR_FX, FPSCR_VXISI, FPSCR_VXZDZ, FPSCR_VXIMZ, FPSCR_VXIDI, FPSCR_ZX};
 use crate::gekko::fpscr::Fpscr;
 use crate::gekko::instruction::{Instruction, opcode};
 use crate::gekko::interpreter::{FRC_KEEP_MASK, FRC_ROUND_BIT};
@@ -114,6 +115,52 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
         self.exception(builder, disabled, IRQ_FP_UNAVAILABLE);
         self.floating_guard = true;
+    }
+
+    fn record_fp_causes(
+        &self,
+        builder: &mut FunctionBuilder,
+        op: ArithOp,
+        a: Value,
+        b: Value,
+        result: Value,
+    ) {
+        let zero = builder.iconst(Type::I32, 0);
+        let zero_f = builder.iconst(Type::I64, 0);
+        let zero_f = builder.float_unary(Opcode::Bitcast, Type::F64, zero_f);
+
+        let nan = builder.fcmp(FloatCondition::Unordered, result, result);
+        let a_ordered = builder.fcmp(FloatCondition::Ordered, a, a);
+        let b_ordered = builder.fcmp(FloatCondition::Ordered, b, b);
+        let inputs_ordered = builder.band(a_ordered, b_ordered);
+        let invalid = builder.band(nan, inputs_ordered);
+        let invalid_bit = builder.iconst(
+            Type::I32,
+            match op {
+                ArithOp::Add | ArithOp::Sub => FPSCR_VXISI,
+                ArithOp::Mul => FPSCR_VXIMZ,
+                ArithOp::Div => FPSCR_VXZDZ,
+            } as u64,
+        );
+        let mut cause = builder.select(invalid, invalid_bit, zero);
+
+        if op == ArithOp::Div {
+            let a_zero = builder.fcmp(FloatCondition::Eq, a, zero_f);
+            let b_zero = builder.fcmp(FloatCondition::Eq, b, zero_f);
+            let a_nonzero = builder.icmp(Condition::Eq, a_zero, zero);
+            let divide_by_zero = builder.band(a_nonzero, b_zero);
+            let zx_bit = builder.iconst(Type::I32, FPSCR_ZX as u64);
+            let zx = builder.select(divide_by_zero, zx_bit, zero);
+            cause = builder.bor(cause, zx);
+        }
+
+        let any = builder.icmp(Condition::Ne, cause, zero);
+        let fx_bit = builder.iconst(Type::I32, FPSCR_FX as u64);
+        let fx = builder.select(any, fx_bit, zero);
+        let fpscr = builder.get_state(self.registers.fpscr);
+        let fpscr = builder.bor(fpscr, cause);
+        let fpscr = builder.bor(fpscr, fx);
+        builder.set_state(self.registers.fpscr, fpscr);
     }
 
     fn update_fpscr_summary(&self, builder: &mut FunctionBuilder) {
@@ -400,6 +447,16 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     rounded
                 };
 
+                let arithmetic = match operation {
+                    opcode::FADDX | opcode::FADDSX | opcode::PS_ADD => Some(ArithOp::Add),
+                    opcode::FSUBX | opcode::FSUBSX | opcode::PS_SUB => Some(ArithOp::Sub),
+                    opcode::FDIVX | opcode::FDIVSX | opcode::PS_DIV => Some(ArithOp::Div),
+                    _ => None,
+                };
+                if let Some(op) = arithmetic {
+                    self.record_fp_causes(builder, op, a[lane], b[lane], result);
+                }
+
                 results[lane] = Some(result);
             }
 
@@ -411,6 +468,21 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 if let Some(value) = result {
                     builder.set_state(slot, value);
                 }
+            }
+
+            if matches!(
+                operation,
+                opcode::FADDX
+                    | opcode::FADDSX
+                    | opcode::PS_ADD
+                    | opcode::FSUBX
+                    | opcode::FSUBSX
+                    | opcode::PS_SUB
+                    | opcode::FDIVX
+                    | opcode::FDIVSX
+                    | opcode::PS_DIV
+            ) {
+                self.update_fpscr_summary(builder);
             }
         }
 
