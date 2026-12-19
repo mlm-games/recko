@@ -197,29 +197,46 @@ impl AsyncCapture {
         let (width, height, swap) = (self.width, self.height, self.swap);
         let bytes_per_row = align_up(width as u64 * 4, 256) as usize;
         let staging_size = bytes_per_row * height as usize;
-        let buffer = self.buffer.as_ref()?;
         let mut rgba = vec![0u8; (width * height * 4) as usize];
-        {
-            let mapped = buffer.slice(..staging_size as u64).get_mapped_range().ok()?;
-            let row_bytes = (width * 4) as usize;
-            for y in 0..height as usize {
-                let src_row = &mapped[y * bytes_per_row..y * bytes_per_row + row_bytes];
-                let dst_row = &mut rgba[y * row_bytes..y * row_bytes + row_bytes];
-                if swap {
-                    for i in 0..width as usize {
-                        dst_row[i * 4] = src_row[i * 4 + 2];
-                        dst_row[i * 4 + 1] = src_row[i * 4 + 1];
-                        dst_row[i * 4 + 2] = src_row[i * 4];
-                        dst_row[i * 4 + 3] = src_row[i * 4 + 3];
+
+        let decoded = {
+            let Some(buffer) = self.buffer.as_ref() else {
+                self.in_flight = false;
+                self.ready = None;
+                return None;
+            };
+
+            let decoded = match buffer.slice(..staging_size as u64).get_mapped_range() {
+                Ok(mapped) => {
+                    let row_bytes = (width * 4) as usize;
+                    for y in 0..height as usize {
+                        let src_row = &mapped[y * bytes_per_row..y * bytes_per_row + row_bytes];
+                        let dst_row = &mut rgba[y * row_bytes..y * row_bytes + row_bytes];
+                        if swap {
+                            for i in 0..width as usize {
+                                dst_row[i * 4] = src_row[i * 4 + 2];
+                                dst_row[i * 4 + 1] = src_row[i * 4 + 1];
+                                dst_row[i * 4 + 2] = src_row[i * 4];
+                                dst_row[i * 4 + 3] = src_row[i * 4 + 3];
+                            }
+                        } else {
+                            dst_row.copy_from_slice(src_row);
+                        }
                     }
-                } else {
-                    dst_row.copy_from_slice(src_row);
+                    true
                 }
-            }
-        }
-        buffer.unmap();
+                Err(_) => false,
+            };
+            buffer.unmap();
+            decoded
+        };
+
         self.in_flight = false;
         self.ready = None;
+        if !decoded {
+            tracing::warn!("async capture: mapped range unavailable, dropping frame");
+            return None;
+        }
         Some(CapturedFrame { width, height, rgba })
     }
 }
