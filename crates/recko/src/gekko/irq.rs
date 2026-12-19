@@ -273,6 +273,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         match std::mem::take(&mut self.gekko.jit_exception) {
             IRQ_FP_UNAVAILABLE => self.cause_fp_unavailable(),
             IRQ_FP_PROGRAM => self.cause_fp_program_exception(),
+            IRQ_ALIGNMENT => {
+                let address = self.gekko.spr.dar;
+                self.cause_alignment_exception(address);
+            }
             IRQ_SYSTEM_CALL => self.cause_syscall_interrupt(),
             IRQ_PROGRAM => self.cause_trap_exception(),
             vector => unreachable!("pending JIT exception vector {vector:#X}"),

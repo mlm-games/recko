@@ -11,6 +11,10 @@ pub(super) extern "C" fn store_byte<const SYSTEM: SystemId>(system: &mut System<
     system.request_jit_exit_if_needed();
 }
 
+pub(super) extern "C" fn alignment_fault<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32) {
+    system.gekko.spr.dar = address;
+}
+
 pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, size: u32) {
     system.read_u8(address);
 
@@ -23,6 +27,15 @@ pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYST
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     pub(super) fn prepare_memory(&self, builder: &mut FunctionBuilder, address: Value, size: u32) {
+        if size > 1 {
+            let mask = builder.iconst(Type::I32, if size >= 4 { 3 } else { 1 });
+            let bits = builder.band(address, mask);
+            let zero = builder.iconst(Type::I32, 0);
+            let misaligned = builder.icmp(Condition::Ne, bits, zero);
+            builder.call_if(misaligned, self.runtime.alignment_fault, &[address]);
+            self.exception(builder, misaligned, crate::gekko::irq::IRQ_ALIGNMENT);
+        }
+
         let Some(ready) = self.cache_ready else { return };
 
         let ready = builder.iconst(Type::I64, ready as u64);

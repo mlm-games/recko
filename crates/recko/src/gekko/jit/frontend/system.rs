@@ -121,6 +121,7 @@ pub(super) struct RuntimeFunctions {
     pub(super) flush_range: HostFunctionId,
     pub(super) invalidate_range: HostFunctionId,
     pub(super) refill: HostFunctionId,
+    pub(super) alignment_fault: HostFunctionId,
     pub(super) store_byte: HostFunctionId,
     pub(super) refresh_gqr_ids: HostFunctionId,
 }
@@ -145,6 +146,11 @@ impl RuntimeFunctions {
                     writes: SlotSet::from_iter([registers.interrupt_status, registers.dirty, registers.deadline]),
                     may_exit: false,
                 },
+            ),
+            alignment_fault: functions.register(
+                "alignment_fault",
+                super::memory::alignment_fault::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32),
+                Effects::NONE,
             ),
             refill: functions.register(
                 "refill",

@@ -1070,8 +1070,10 @@ mod cpu_tests {
         }
         // Terminate the block with a self-branch so the JIT stops compiling.
         sys.mmio.ram_write_u32(program.len() as u32 * 4, 0x48000000);
-        // The Program exception vector loops on itself instead of executing zeros.
-        sys.mmio.ram_write_u32(0x700, 0x48000000);
+        // Exception vectors loop on themselves instead of executing zeros.
+        for vector in [0x600, 0x700] {
+            sys.mmio.ram_write_u32(vector, 0x48000000);
+        }
         sys.gekko.pc = 0x8000_0000;
         sys.gekko.nia = 0x8000_0004;
         sys
@@ -1169,15 +1171,17 @@ mod cpu_tests {
     }
 
     #[test]
-    fn interpreter_takes_alignment_exception() {
+    fn jit_and_interpreter_agree_on_alignment_exception() {
         // lwz r3, 1(r0) with r0 = 0 reads address 1, which is not word aligned.
-        let mut sys = boot(&[0x80600001, 0x60000000]);
-        sys.set_execution_mode(ExecutionMode::Interpreter);
-        sys.step_cpu();
-        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_ALIGNMENT);
-        assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000);
-        assert_eq!(sys.gekko.spr.dar, 1);
-        assert_eq!(sys.gekko.read_gpr(3), 0);
+        for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
+            let mut sys = boot(&[0x80600001, 0x60000000]);
+            sys.set_execution_mode(mode);
+            run_one(&mut sys);
+            assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_ALIGNMENT, "mode {mode:?}");
+            assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000, "mode {mode:?}");
+            assert_eq!(sys.gekko.spr.dar, 1, "mode {mode:?}");
+            assert_eq!(sys.gekko.read_gpr(3), 0, "mode {mode:?}");
+        }
     }
 
     #[test]
