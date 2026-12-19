@@ -28,6 +28,7 @@ pub struct VideoInterface {
     pub dl0: regs::DisplayLatch0,
     pub dl1: regs::DisplayLatch1,
     pub hsw: regs::HorizontalScalingWidth,
+    pub fb_width: regs::FramebufferWidth,
     pub hsr: regs::HorizontalScalingRegister,
     pub fct0: regs::FilterCoefficient0,
     pub fct1: regs::FilterCoefficient1,
@@ -75,6 +76,7 @@ impl VideoInterface {
             dl0: regs::DisplayLatch0::from_raw(0),
             dl1: regs::DisplayLatch1::from_raw(0),
             hsw: regs::HorizontalScalingWidth::from_raw(0),
+            fb_width: regs::FramebufferWidth::from_raw(0),
             hsr: regs::HorizontalScalingRegister::from_raw(0),
             fct0: regs::FilterCoefficient0::from_raw(0),
             fct1: regs::FilterCoefficient1::from_raw(0),
@@ -244,8 +246,7 @@ impl VideoInterface {
     }
 
     pub fn frame_dimensions(&self) -> (u32, u32) {
-        let hsw_raw = self.hsw.raw();
-        let width = (((hsw_raw >> 8) & 0x7F) * 16) as u32;
+        let width = self.fb_width.width() as u32;
         let active_lines = self.vtr.active_video() as u32;
         let interlaced = self.dcr.interlaced();
         let height = if active_lines == 0 {
@@ -424,5 +425,21 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             pixels[i * 2 + 1] = p1;
         }
         pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_width_comes_from_the_framebuffer_width_register() {
+        let mut vi = VideoInterface::new();
+        vi.fb_width = regs::FramebufferWidth::from_raw(640);
+        assert_eq!(vi.frame_dimensions().0, 640);
+        vi.fb_width = regs::FramebufferWidth::from_raw(320);
+        assert_eq!(vi.frame_dimensions().0, 320);
+        vi.fb_width = regs::FramebufferWidth::from_raw(0);
+        assert_eq!(vi.frame_dimensions().0, 640);
     }
 }

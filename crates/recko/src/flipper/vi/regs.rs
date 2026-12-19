@@ -491,6 +491,17 @@ pub struct HorizontalScalingWidth {
     pub source_width: u16,
 }
 crate::mmio_reg!(HorizontalScalingWidth: u16 @ 0xCC002048);
+
+// 0xCC002070	2	R/W	FBWIDTH - Framebuffer width in pixels
+
+#[chapa::bitfield(u16, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+pub struct FramebufferWidth {
+    #[bits(0..=9)]
+    pub width: u16,
+}
+crate::mmio_reg!(FramebufferWidth: u16 @ 0xCC002070);
+crate::mmio_default_access!(FramebufferWidth => System.vi.fb_width);
 crate::mmio_default_access!(HorizontalScalingWidth => System.vi.hsw);
 
 // 0xCC00204A	2	R/W	HSR (Horizontal Scaling Register)
