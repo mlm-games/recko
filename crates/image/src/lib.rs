@@ -58,15 +58,19 @@ pub trait Dvd: Send {
     }
 
     fn partition_tmd_descriptor(&self, partition_offset: u64) -> (u32, usize) {
-        let partition_offset = partition_offset as usize;
-
         // Partition header layout: ticket at +0, TMD descriptor at +0x2A4:
         // size, then offset (>>2).
         let mut tmd_descriptor = [0u8; 8];
-        self.read_raw_disc(partition_offset + dvd::PARTITION_TMD_SIZE_OFFSET, &mut tmd_descriptor);
+        let header_offset = partition_offset.saturating_add(dvd::PARTITION_TMD_SIZE_OFFSET as u64);
+        let header_offset = usize::try_from(header_offset).unwrap_or(usize::MAX);
+        self.read_raw_disc(header_offset, &mut tmd_descriptor);
         let size = u32::from_be_bytes(tmd_descriptor[0..4].try_into().unwrap());
         let tmd_offset_field = u32::from_be_bytes(tmd_descriptor[4..8].try_into().unwrap());
-        (size, partition_offset + ((tmd_offset_field as usize) << 2))
+        let body = partition_offset
+            .saturating_add((tmd_offset_field as u64) << 2)
+            .try_into()
+            .unwrap_or(usize::MAX);
+        (size, body)
     }
 
     fn tmd_body_offset(&self) -> usize {

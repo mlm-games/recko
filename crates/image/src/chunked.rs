@@ -14,6 +14,10 @@ impl ChunkedData {
             chunks.iter().rev().skip(1).all(|chunk| chunk.len() == chunk_size),
             "all chunks except the last must be {chunk_size} bytes"
         );
+        assert!(
+            chunks.last().is_none_or(|chunk| chunk.len() <= chunk_size),
+            "the last chunk must be at most {chunk_size} bytes"
+        );
 
         let len = chunks.iter().map(Vec::len).sum();
         Self {
@@ -65,7 +69,9 @@ impl ChunkedData {
             if position >= self.len {
                 break;
             }
-            let chunk = &self.chunks[position / self.chunk_size];
+            let Some(chunk) = self.chunks.get(position / self.chunk_size) else {
+                break;
+            };
             let start = position % self.chunk_size;
             let count = (chunk.len() - start).min(buf.len() - done);
 
