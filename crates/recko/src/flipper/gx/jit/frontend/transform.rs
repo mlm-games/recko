@@ -145,6 +145,8 @@ impl Decoder<'_> {
         index: usize,
         position: Value,
         normal: Value,
+        binormal: Value,
+        tangent: Value,
         texcoords: &[Option<Value>; TEXGEN_COUNT],
         matrix_index: Value,
     ) -> Value {
@@ -157,7 +159,9 @@ impl Decoder<'_> {
         let source = match texgen.source_row() {
             TexGenSrc::Pos => position,
             TexGenSrc::Nrm => normal,
-            TexGenSrc::Color | TexGenSrc::BinNrm | TexGenSrc::Tangent => basis,
+            TexGenSrc::BinNrm => binormal,
+            TexGenSrc::Tangent => tangent,
+            TexGenSrc::Color => basis,
             texcoord => texcoords[texcoord as usize - TexGenSrc::Tex0 as usize].unwrap_or(basis),
         };
 
@@ -227,6 +231,8 @@ impl Decoder<'_> {
         key: &ParserKey,
         position: Value,
         normal: Value,
+        binormal: Value,
+        tangent: Value,
         texcoords: &[Option<Value>; TEXGEN_COUNT],
         matrices: &[Option<Value>; TEXGEN_COUNT],
     ) -> [Value; TEXGEN_COUNT] {
@@ -246,7 +252,7 @@ impl Decoder<'_> {
                 }
             };
 
-            self.texgen(key, index, position, normal, texcoords, matrix_index)
+            self.texgen(key, index, position, normal, binormal, tangent, texcoords, matrix_index)
         })
     }
 }

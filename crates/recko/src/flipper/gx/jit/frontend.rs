@@ -15,7 +15,6 @@ use crate::host::DrawVertex;
 const FLOAT_SIZE: usize = size_of::<f32>();
 const BYTE_NORMAL_SCALE: f32 = 1.0 / 64.0;
 const WORD_NORMAL_SCALE: f32 = 1.0 / 16384.0;
-const NBT_EXTRA_INDICES: u64 = 2;
 
 struct ColorField {
     shift: u64,
@@ -177,12 +176,68 @@ impl Decoder<'_> {
         self.builder.iadd(base, offset)
     }
 
+    fn stream_index(&mut self, attribute: AttributeType) -> Value {
+        match attribute {
+            AttributeType::Index8 => self.stream_byte(),
+            AttributeType::Index16 => {
+                let raw = self.load(Type::I32, 2, self.data, self.offset);
+                self.offset += 2;
+                self.builder.bswap(raw, 2)
+            }
+            _ => unreachable!("only indexed attributes have an index stream"),
+        }
+    }
+
+    fn normal_vectors(
+        &mut self,
+        attribute: AttributeType,
+        format: ComponentFormat,
+        scale: f32,
+        nbt: bool,
+        independent: bool,
+    ) -> [[Value; 3]; 3] {
+        let zero = self.constant(0.0);
+        let one = self.constant(1.0);
+        let step = format.size() as u64;
+
+        let sources = match attribute {
+            AttributeType::None => None,
+            AttributeType::Direct => {
+                let base = self.offset;
+                self.offset += if nbt { 9 } else { 3 } * step;
+                Some([0u64, 1, 2].map(|index| {
+                    let offset = base + if nbt { index * 3 * step } else { 0 };
+                    (self.data, offset)
+                }))
+            }
+            AttributeType::Index8 | AttributeType::Index16 => {
+                let first = self.stream_index(attribute);
+                let (second, third) = if nbt && independent {
+                    (self.stream_index(attribute), self.stream_index(attribute))
+                } else {
+                    (first, first)
+                };
+                Some([first, second, third].map(|index| (self.indexed(ARRAY_NRM, index), 0)))
+            }
+        };
+
+        let mut vectors = [[zero; 3]; 3];
+        match sources {
+            Some(sources) => {
+                for (vector, source) in vectors.iter_mut().zip(sources) {
+                    *vector = self.vector(source, format, 3, scale);
+                }
+            }
+            None => vectors[0] = [zero, zero, one],
+        }
+        vectors
+    }
+
     fn attribute(
         &mut self,
         attribute: AttributeType,
         array: usize,
         direct_size: usize,
-        extra_indices: u64,
     ) -> Option<(Value, u64)> {
         match attribute {
             AttributeType::None => None,
@@ -193,13 +248,12 @@ impl Decoder<'_> {
             }
             AttributeType::Index8 => {
                 let index = self.stream_byte();
-                self.offset += extra_indices;
                 Some((self.indexed(array, index), 0))
             }
             AttributeType::Index16 => {
                 let raw = self.load(Type::I32, 2, self.data, self.offset);
                 let index = self.builder.bswap(raw, 2);
-                self.offset += (1 + extra_indices) * 2;
+                self.offset += 2;
                 Some((self.indexed(array, index), 0))
             }
         }
@@ -314,7 +368,7 @@ impl Decoder<'_> {
         let zero = self.constant(0.0);
         let one = self.constant(1.0);
 
-        let source = self.attribute(vcd_lo.position(), ARRAY_POS, vat_a.pos_data_size(), 0);
+        let source = self.attribute(vcd_lo.position(), ARRAY_POS, vat_a.pos_data_size());
         let [x, y, z] = match source {
             Some(source) => self.vector(
                 source,
@@ -332,17 +386,19 @@ impl Decoder<'_> {
             ComponentFormat::U16 | ComponentFormat::S16 => WORD_NORMAL_SCALE,
             ComponentFormat::F32 => 1.0,
         };
-        let extra_indices = if vat_a.nrm_index3() && vat_a.nrm_cnt() == NrmCount::Nbt {
-            NBT_EXTRA_INDICES
-        } else {
-            0
+        let [nx, ny, nz, bx, by, bz, tx, ty, tz] = {
+            let [normal, binormal, tangent] = self.normal_vectors(
+                vcd_lo.normal(),
+                normal_format,
+                normal_scale,
+                vat_a.nrm_cnt() == NrmCount::Nbt,
+                vat_a.nrm_index3(),
+            );
+            [normal[0], normal[1], normal[2], binormal[0], binormal[1], binormal[2], tangent[0], tangent[1], tangent[2]]
         };
-        let source = self.attribute(vcd_lo.normal(), ARRAY_NRM, vat_a.nrm_data_size(), extra_indices);
-        let [x, y, z] = match source {
-            Some(source) => self.vector(source, normal_format, 3, normal_scale),
-            None => [zero, zero, one],
-        };
-        let normal = self.pack([x, y, z, one]);
+        let normal = self.pack([nx, ny, nz, one]);
+        let binormal = self.pack([bx, by, bz, one]);
+        let tangent = self.pack([tx, ty, tz, one]);
 
         let colors = [
             (
@@ -360,7 +416,7 @@ impl Decoder<'_> {
         ];
 
         let colors = colors.map(|(attribute, format, array, field)| {
-            let color = match self.attribute(attribute, array, format.data_size(), 0) {
+            let color = match self.attribute(attribute, array, format.data_size()) {
                 Some(source) => self.color(source, format),
                 None => self.splat(one),
             };
@@ -413,7 +469,7 @@ impl Decoder<'_> {
         for (index, texcoord) in texcoords.iter_mut().enumerate() {
             let count = counts[index].components();
             let format = formats[index];
-            let source = self.attribute(attributes[index], ARRAY_TEX0 + index, count * format.size(), 0);
+            let source = self.attribute(attributes[index], ARRAY_TEX0 + index, count * format.size());
             *texcoord = source.map(|source| {
                 let [s, t] = self.vector(source, format, count, scale(shifts[index]));
                 self.texcoord(s, t)
@@ -422,7 +478,7 @@ impl Decoder<'_> {
 
         let view = self.transform_position(position_matrix, position);
         let normal_view = self.transform_normal(position_matrix, normal);
-        let generated = self.texgens(key, position, normal, &texcoords, &texture_matrices);
+        let generated = self.texgens(key, position, normal, binormal, tangent, &texcoords, &texture_matrices);
 
         let [(color0_field, color0), (color1_field, color1)] = colors;
         let mut outputs = vec![
