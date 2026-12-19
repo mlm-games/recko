@@ -264,7 +264,10 @@ pub(crate) fn sensor_bar_position(blob: &[u8]) -> Option<SensorBarPosition> {
     match *blob.get(offset)? {
         0 => Some(SensorBarPosition::Below),
         1 => Some(SensorBarPosition::Above),
-        position => panic!("unsupported SYSCONF BT.BAR value {position:#04X}"),
+        position => {
+            tracing::warn!(position = format!("{position:#04X}"), "unsupported SYSCONF BT.BAR value");
+            None
+        }
     }
 }
 
