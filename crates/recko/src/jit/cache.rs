@@ -164,7 +164,19 @@ pub fn save_ppc_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockP
         file.sync_data().ok();
     }
 
-    std::fs::rename(&tmp, path)
+    self::replace(&tmp, path)
+}
+
+/// Rename over an existing cache file; Windows refuses to replace on rename.
+fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) if path.exists() => {
+            std::fs::remove_file(path)?;
+            std::fs::rename(tmp, path)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn load_ppc_blocks(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedBlockPpc>> {
@@ -225,7 +237,7 @@ pub fn save_dsp_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockD
         file.sync_data().ok();
     }
 
-    std::fs::rename(&tmp, path)
+    self::replace(&tmp, path)
 }
 
 pub fn load_dsp_blocks(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedBlockDsp>> {
@@ -295,7 +307,7 @@ pub fn save_vtx_keys(path: &Path, system: CachedSystem, keys: &[CachedVtxKey]) -
         file.sync_data().ok();
     }
 
-    std::fs::rename(&tmp, path)
+    self::replace(&tmp, path)
 }
 
 pub fn load_vtx_keys(path: &Path, expected: CachedSystem) -> std::io::Result<Vec<CachedVtxKey>> {
