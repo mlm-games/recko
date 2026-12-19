@@ -551,13 +551,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     #[inline(always)]
     pub fn phys_read_u64(&self, addr: u32) -> u64 {
-        ((self.phys_read_u32(addr) as u64) << 32) | self.phys_read_u32(addr + 4) as u64
+        ((self.phys_read_u32(addr) as u64) << 32) | self.phys_read_u32(addr.wrapping_add(4)) as u64
     }
 
     #[inline(always)]
     pub fn phys_write_u64(&mut self, addr: u32, value: u64) {
         self.phys_write_u32(addr, (value >> 32) as u32);
-        self.phys_write_u32(addr + 4, value as u32);
+        self.phys_write_u32(addr.wrapping_add(4), value as u32);
     }
 
     #[inline(always)]
@@ -925,14 +925,24 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             "locked cache DMA"
         );
 
+        let phys = virt_to_phys(ram_addr);
+
         if dmal.load() {
-            let src = self.virt_slice(ram_addr, length).to_vec();
+            let Some(src) = self.phys_slice_checked(phys, length) else {
+                tracing::warn!(ram_addr = format!("{ram_addr:08X}"), length, "locked cache DMA source unmapped");
+                return None;
+            };
+            let src = src.to_vec();
             self.lcache[lcache_paddr..lcache_paddr + length].copy_from_slice(&src);
             None
         } else {
             let src = self.lcache[lcache_paddr..lcache_paddr + length].to_vec();
-            self.virt_slice_mut(ram_addr, length).copy_from_slice(&src);
-            Some((virt_to_phys(ram_addr), length as u32))
+            let Some(dst) = self.phys_slice_mut_checked(phys, length) else {
+                tracing::warn!(ram_addr = format!("{ram_addr:08X}"), length, "locked cache DMA destination unmapped");
+                return None;
+            };
+            dst.copy_from_slice(&src);
+            Some((phys, length as u32))
         }
     }
 
