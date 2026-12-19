@@ -48,6 +48,7 @@ const FPSCR_ENABLE_MASK: u32 = Fpscr::zeroed()
 const FPSCR_EXCEPTION_ENABLE_SHIFT: u32 = 22;
 const FPSCR_READ_PREFIX: u64 = 0xFFF8_0000_0000_0000;
 const MSR_FLOAT_AVAILABLE: u32 = Msr::zeroed().with_fp(true).raw();
+const MSR_FP_EXCEPTION: u32 = Msr::zeroed().with_fe0(true).with_fe1(true).raw();
 
 fn round_single(builder: &mut FunctionBuilder, value: Value) -> Value {
     let single = builder.float_unary(Opcode::Fconvert, Type::F32, value);
@@ -135,6 +136,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         let cleared = builder.band(fpscr, mask);
         let result = builder.bor(cleared, enabled_bit);
         builder.set_state(self.registers.fpscr, result);
+
+        let msr = builder.get_state(self.registers.msr);
+        let fe = builder.test_bits(msr, MSR_FP_EXCEPTION as u64);
+        let taken = builder.band(enabled, fe);
+        self.exception(builder, taken, crate::gekko::irq::IRQ_FP_PROGRAM);
     }
 
     fn compare_float(&self, builder: &mut FunctionBuilder, field: u8, a: Value, b: Value) {

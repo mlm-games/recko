@@ -1075,6 +1075,25 @@ mod cpu_tests {
 
 
     #[test]
+    fn jit_and_interpreter_agree_on_enabled_fp_exception() {
+        // mtfsb1 VE; mtfsb1 VXZDZ; nop - the second write completes an enabled cause.
+        let mtfsb1 = |crbd: u32| (63u32 << 26) | (crbd << 21) | (38 << 1);
+        for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
+            let mut sys = boot(&[mtfsb1(24), mtfsb1(10), 0x60000000]);
+            sys.set_execution_mode(mode);
+            sys.gekko.msr = sys
+                .gekko
+                .msr
+                .with_floating_point_available(true)
+                .with_floating_point_exception_mode_0(true);
+            sys.step_cpu();
+            sys.step_cpu();
+            assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM, "mode {mode:?}");
+            assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0004, "mode {mode:?}");
+        }
+    }
+
+    #[test]
     fn interpreter_takes_fp_program_exception() {
         // fdivs f1, f2, f3 with 0/0 sets the invalid cause; VE + MSR[FE0] take it.
         let fdivs = (59u32 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (18 << 1);

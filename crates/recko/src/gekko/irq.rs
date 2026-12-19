@@ -12,6 +12,8 @@ pub const EXCEPTION_PREFIX_BASE: u32 = 0xFFF0_0000;
 #[rustfmt::skip] pub const IRQ_ALIGNMENT: u32            = crate::mmio::virt_to_phys(0x8000_0600);
 #[rustfmt::skip] pub const IRQ_PROGRAM: u32              = crate::mmio::virt_to_phys(0x8000_0700);
 #[rustfmt::skip] pub const IRQ_FP_UNAVAILABLE: u32       = crate::mmio::virt_to_phys(0x8000_0800);
+// Marker for the JIT: the runtime raises the FP-enabled Program exception.
+#[rustfmt::skip] pub const IRQ_FP_PROGRAM: u32           = crate::mmio::virt_to_phys(0x8000_0704);
 #[rustfmt::skip] pub const IRQ_DECREMENTER: u32          = crate::mmio::virt_to_phys(0x8000_0900);
 #[rustfmt::skip] pub const IRQ_SYSTEM_CALL: u32          = crate::mmio::virt_to_phys(0x8000_0C00);
 #[rustfmt::skip] pub const IRQ_TRACE: u32                = crate::mmio::virt_to_phys(0x8000_0D00);
@@ -226,6 +228,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn cause_pending_jit_exception(&mut self) {
         match std::mem::take(&mut self.gekko.jit_exception) {
             IRQ_FP_UNAVAILABLE => self.cause_fp_unavailable(),
+            IRQ_FP_PROGRAM => self.cause_fp_program_exception(),
             IRQ_SYSTEM_CALL => self.cause_syscall_interrupt(),
             IRQ_PROGRAM => self.cause_trap_exception(),
             vector => unreachable!("pending JIT exception vector {vector:#X}"),
