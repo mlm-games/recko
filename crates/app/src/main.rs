@@ -135,9 +135,14 @@ fn main() -> anyhow::Result<()> {
                 if let Some(target) = launcher.capture
                     && let Some(key) = sched.held_keys.difference(&prev_held).next().copied()
                 {
-                    *keybinds::field(&mut launcher.config.keyboard, target) =
-                        keybinds::key_name(key).map(str::to_owned);
-                    launcher.capture = None;
+                    match keybinds::key_name(key) {
+                        Some(name) => {
+                            *keybinds::field(&mut launcher.config.keyboard, target) = Some(name.to_owned());
+                            launcher.capture = None;
+                            self::save_config(&launcher);
+                        }
+                        None => tracing::debug!(?key, "capture ignored an unsupported key"),
+                    }
                 }
             }
             {
