@@ -412,6 +412,9 @@ impl Launcher {
             *crate::widgets::input_settings::field(&mut self.config.input, target) =
                 Some(hostinput::config::button_name(button).to_owned());
             self.pad_capture = None;
+            if let Err(err) = crate::config::save(&crate::config::config_path(), &self.config) {
+                tracing::warn!(%err, "failed to save config");
+            }
         }
     }
 
