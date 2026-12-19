@@ -156,11 +156,30 @@ impl Registers {
     /// subtract = add(!ix) + 1 with WR-modular wrap.
     #[inline(always)]
     pub fn decrease_ar_ix(&self, reg: usize, ix: i16) -> u16 {
-        // ar -= ix, wrapped into the WR+1 address window. The one's-
-        // complement shortcut only wraps correctly when WR+1 is a power of
-        // two; the modulo is exact for every WR.
-        let m = self.wr[reg] as i32 + 1;
-        (self.ar[reg] as i32 - ix as i32).rem_euclid(m) as u16
+        // Port of beanwii's `emit_wrapping_register_sub`: N is the bit length
+        // of WR|1, and the address is only corrected when the low N bits carry
+        // out of that window.
+        let ar = u32::from(self.ar[reg]);
+        let wr = u32::from(self.wr[reg]);
+        let negated = 0u16.wrapping_sub(ix as u16);
+        let ix = u32::from(negated).wrapping_sub(1) & 0xFFFF;
+
+        let n = u32::BITS - (wr | 1).leading_zeros();
+        let mask = (1u32 << n) - 1;
+        let sum = ar.wrapping_add(ix).wrapping_add(1);
+        let carry = ((ar & mask).wrapping_add(ix & mask).wrapping_add(1) >> n) & 1;
+        let restored = ix.wrapping_add(1);
+
+        let mut result = sum;
+        if ((restored as u16) as i16) > 0 {
+            if carry != 0 {
+                result = sum.wrapping_sub(wr + 1);
+            }
+        } else if carry == 0 || (sum & mask) < (!wr & mask) {
+            result = sum.wrapping_add(wr + 1);
+        }
+
+        result as u16
     }
 
     /// Increase address register by signed IX with WR wrapping.

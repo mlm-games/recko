@@ -1,4 +1,4 @@
-use jit_gir::{Condition, FunctionBuilder, Opcode, Type, Value};
+use jit_gir::{Condition, FunctionBuilder, Type, Value};
 
 use crate::flipper::dsp::core::reg;
 use crate::flipper::dsp::instruction::{Instruction, opcode};
@@ -163,22 +163,56 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let one = builder.iconst(Type::I32, 1);
         let word = builder.iconst(Type::I32, WORD_MASK);
         let zero = builder.iconst(Type::I32, 0);
+        let all = builder.iconst(Type::I32, WORD_MASK);
+        let thirty_two = builder.iconst(Type::I32, u32::BITS.into());
 
-        // ar -= ix, wrapped into the WR+1 window. The one's-complement
-        // shortcut is only exact when WR+1 is a power of two, so compute
-        // the signed remainder and adjust it into the euclidean range.
+        // Same algorithm as the interpreter (beanwii's wrapping subtract).
         let index = builder.sign_extend_inreg(index, 16);
-        let difference = builder.isub(address, index);
-        let modulus = builder.iadd(wrap, one);
-        let quotient = builder.binary(Opcode::Sdiv, difference, modulus);
-        let product = builder.imul(quotient, modulus);
-        let remainder = builder.isub(difference, product);
-        let negative = builder.icmp(Condition::Slt, remainder, zero);
-        let adjusted = builder.iadd(remainder, modulus);
-        let result = builder.select(negative, adjusted, remainder);
+        let negated = builder.isub(zero, index);
+        let negated = builder.band(negated, all);
+        let index = builder.isub(negated, one);
+        let index = builder.band(index, all);
+
+        let span = builder.bor(wrap, one);
+        let length = builder.clz(span);
+        let length = builder.isub(thirty_two, length);
+        let shifted = builder.shl(one, length);
+        let mask = builder.isub(shifted, one);
+
+        let sum = builder.iadd(address, index);
+        let sum = builder.iadd(sum, one);
+
+        let low_address = builder.band(address, mask);
+        let low_index = builder.band(index, mask);
+        let low = builder.iadd(low_address, low_index);
+        let low = builder.iadd(low, one);
+        let carry = builder.lshr(low, length);
+        let carry = builder.band(carry, one);
+
+        let restored = builder.iadd(index, one);
+        let restored = builder.band(restored, all);
+        let restored = builder.sign_extend_inreg(restored, 16);
+        let positive = builder.icmp(Condition::Sgt, restored, zero);
+        let carried = builder.icmp(Condition::Ne, carry, zero);
+
+        let window = builder.iadd(wrap, one);
+        let lowered = builder.isub(sum, window);
+
+        let inverted = builder.bnot(wrap);
+        let low_sum = builder.band(sum, mask);
+        let low_inverted = builder.band(inverted, mask);
+        let below = builder.icmp(Condition::Ult, low_sum, low_inverted);
+        let no_carry = builder.icmp(Condition::Eq, carry, zero);
+        let underflow = builder.bor(no_carry, below);
+        let raised = builder.iadd(sum, window);
+
+        let correcting = builder.select(carried, lowered, sum);
+        let wrapping = builder.select(underflow, raised, sum);
+        let result = builder.select(positive, correcting, wrapping);
 
         builder.band(result, word)
     }
+
 
     fn step_address(&self, builder: &mut FunctionBuilder, register: usize, step: Step) {
         let address = self.stepped_address(builder, register, step);
