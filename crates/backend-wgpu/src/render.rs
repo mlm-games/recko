@@ -957,6 +957,8 @@ impl GxRenderer {
             && !force_opaque
             && copy_format == CopyFormat::RGBA8
             && filter.is_identity()
+            && dst_w == width
+            && dst_h == height
         {
             let src_tex = self.source_resolved_texture();
             let mut encoder = self.take_or_create_encoder(device);
