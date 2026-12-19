@@ -1476,7 +1476,15 @@ pub extern "C" fn GXSetVtxAttrFmtv(fmt: u32, list: *const GXVtxAttrFmtList) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetArray(attr: u32, data: *const c_void, size: u32, stride: u8, little_endian: u8) {
+pub extern "C" fn GXSetArray(attr: u32, data: *const c_void, stride: u32) {
+    // The SDK form carries no array length; the renderer walks at most 256
+    // entries, so that is the extent an external array can be bound to.
+    let size = (stride as usize).saturating_mul(256).min(u32::MAX as usize) as u32;
+    gx().set_array_host(attr, data as usize, size, stride, false);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GXSetArrayEx(attr: u32, data: *const c_void, size: u32, stride: u8, little_endian: u8) {
     gx().set_array_host(attr, data as usize, size, stride as u32, little_endian != 0);
 }
 
