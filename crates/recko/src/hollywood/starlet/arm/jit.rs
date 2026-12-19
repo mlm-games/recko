@@ -531,16 +531,17 @@ struct BusContext {
     write: Option<BusWrite>,
 }
 
-unsafe extern "C" fn read(context: *mut u8, address: u64, size: u32) -> u64 {
+unsafe extern "C" fn read(context: *mut u8, address: u64, size: u32) -> jit_rt::MemoryAccessResult {
     let context = unsafe { &*context.cast::<BusContext>() };
     let read = context.read.expect("the Starlet JIT has no bus attached");
-    unsafe { read(context.cpu, context.bus, address, size) }
+    jit_rt::MemoryAccessResult { value: unsafe { read(context.cpu, context.bus, address, size) }, fault: 0 }
 }
 
-unsafe extern "C" fn write(context: *mut u8, address: u64, size: u32, value: u64) {
+unsafe extern "C" fn write(context: *mut u8, address: u64, size: u32, value: u64) -> u32 {
     let context = unsafe { &*context.cast::<BusContext>() };
     let write = context.write.expect("the Starlet JIT has no bus attached");
-    unsafe { write(context.cpu, context.bus, address, size, value) }
+    unsafe { write(context.cpu, context.bus, address, size, value) };
+    0
 }
 
 unsafe fn read_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32) -> u64 {

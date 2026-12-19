@@ -41,7 +41,11 @@ struct MemoryContext<const SYSTEM: SystemId> {
     system: *mut System<SYSTEM>,
 }
 
-unsafe extern "C" fn read<const SYSTEM: SystemId>(context: *mut u8, address: u64, size: u32) -> u64 {
+unsafe extern "C" fn read<const SYSTEM: SystemId>(
+    context: *mut u8,
+    address: u64,
+    size: u32,
+) -> jit_rt::MemoryAccessResult {
     let context = unsafe { &*context.cast::<MemoryContext<SYSTEM>>() };
     let system = unsafe { &mut *context.system };
     let address = address as u32;
@@ -58,10 +62,15 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(context: *mut u8, address: u64
     };
 
     system.request_jit_exit_if_needed();
-    value
+    jit_rt::MemoryAccessResult { value, fault: 0 }
 }
 
-unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u64, size: u32, value: u64) {
+unsafe extern "C" fn write<const SYSTEM: SystemId>(
+    context: *mut u8,
+    address: u64,
+    size: u32,
+    value: u64,
+) -> u32 {
     let context = unsafe { &*context.cast::<MemoryContext<SYSTEM>>() };
     let system = unsafe { &mut *context.system };
     let address = address as u32;
@@ -78,7 +87,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u6
         }
 
         system.request_jit_exit_if_needed();
-        return;
+        return 0;
     }
 
     match size {
@@ -90,6 +99,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u6
     }
 
     system.request_jit_exit_if_needed();
+    0
 }
 
 impl<const SYSTEM: SystemId> GuestMem for Mmio<SYSTEM> {
