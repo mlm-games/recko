@@ -34,6 +34,7 @@ pub struct SerialInterface {
     pub io_buffer: [u8; 128],
     pub pad_state: [PadStatus; NUM_CHANNELS],
     pub rumble_motor: [u8; NUM_CHANNELS],
+    pub pad_mode: [u8; NUM_CHANNELS],
 }
 
 impl SerialInterface {
@@ -47,6 +48,7 @@ impl SerialInterface {
             io_buffer: [0u8; 128],
             pad_state: [PadStatus::default(); NUM_CHANNELS],
             rumble_motor: [0; NUM_CHANNELS],
+            pad_mode: [0; NUM_CHANNELS],
         }
     }
 
@@ -82,7 +84,12 @@ impl SerialInterface {
     fn write_channel_reg(&mut self, offset: u32, val: u32) {
         let ch = (offset / 0x0C) as usize;
         match offset % 0x0C {
-            0x00 => self.channels[ch].out = val,
+            0x00 => {
+                self.channels[ch].out = val;
+                if (val >> 16) & 0xFF == 0x40 {
+                    self.pad_mode[ch] = val as u8;
+                }
+            }
             0x04 => self.channels[ch].in_hi = val,
             0x08 => self.channels[ch].in_lo = val,
             _ => {}
@@ -136,11 +143,12 @@ impl SerialInterface {
             if ch_enabled && self.pad_state[ch].connected {
                 let out = self.channels[ch].out;
                 if (out >> 16) & 0xFF == 0x40 {
-                    self.rumble_motor[ch] = (out & 0x03) as u8;
+                    // parameter1 carries the motor command: 1 on, 0/2 off.
+                    self.rumble_motor[ch] = ((out >> 8) & 0xFF) as u8;
                 }
 
                 self.channels[ch].in_hi = self.pad_state[ch].encode_hi();
-                self.channels[ch].in_lo = self.pad_state[ch].encode_lo();
+                self.channels[ch].in_lo = self.pad_state[ch].encode_lo(self.pad_mode[ch]);
                 self.set_rdst(ch);
             }
         }
@@ -176,7 +184,7 @@ impl SerialInterface {
                     self.rumble_motor[channel] = self.io_buffer[2] & 0x03;
 
                     let hi = self.pad_state[channel].encode_hi();
-                    let lo = self.pad_state[channel].encode_lo();
+                    let lo = self.pad_state[channel].encode_lo(self.pad_mode[channel]);
                     self.io_buffer[0..4].copy_from_slice(&hi.to_be_bytes());
                     self.io_buffer[4..8].copy_from_slice(&lo.to_be_bytes());
                 }

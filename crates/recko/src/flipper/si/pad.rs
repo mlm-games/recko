@@ -53,12 +53,19 @@ impl PadStatus {
         (btns << 16) | ((self.stick_x as u32) << 8) | (self.stick_y as u32)
     }
 
-    // [substick_x (8)] [substick_y (8)] [trigger_l (8)] [trigger_r (8)]
-    pub fn encode_lo(&self) -> u32 {
-        ((self.substick_x as u32) << 24)
-            | ((self.substick_y as u32) << 16)
-            | ((self.trigger_left as u32) << 8)
-            | (self.trigger_right as u32)
+    /// Low status word, packed per the controller's configured mode.
+    pub fn encode_lo(&self, mode: u8) -> u32 {
+        let l = self.trigger_left as u32;
+        let r = self.trigger_right as u32;
+        let cx = self.substick_x as u32;
+        let cy = self.substick_y as u32;
+        match mode {
+            1 => (r << 8) | (l << 16) | ((cy >> 4) << 24) | ((cx >> 4) << 28),
+            2 => ((r >> 4) << 16) | ((l >> 4) << 20) | ((cy >> 4) << 24) | ((cx >> 4) << 28),
+            3 => r | (l << 8) | (cy << 16) | (cx << 24),
+            4 => (cy << 16) | (cx << 24),
+            _ => ((r >> 4) << 8) | ((l >> 4) << 12) | (cy << 16) | (cx << 24),
+        }
     }
 
     // recalibration payload
