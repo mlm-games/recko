@@ -130,6 +130,7 @@ fn rebind(buttons: &mut Vec<(Button, u16)>, mask: u16, name: &Option<String>) {
     };
 
     buttons.retain(|(_, m)| *m != mask);
+    buttons.retain(|(b, _)| *b != button);
     buttons.push((button, mask));
 }
 
