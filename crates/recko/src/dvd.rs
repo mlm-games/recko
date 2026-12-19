@@ -50,7 +50,8 @@ impl DvdInterface {
     pub fn new() -> Self {
         Self {
             status: regs::DiStatusRegister::from_raw(0),
-            cover: regs::DiCoverRegister::from_raw(0),
+            // The Disc Channel relies on the cover reading open with no disc.
+            cover: regs::DiCoverRegister::from_raw(0).with_cover_status(true),
             dma_address: regs::DiDmaAddressRegister::from_raw(0),
             dma_length: regs::DiDmaLengthRegister::from_raw(0),
             control: regs::DiControlRegister::from_raw(0),
