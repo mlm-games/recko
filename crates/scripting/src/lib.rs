@@ -170,22 +170,23 @@ impl LuaHost {
         }
         let include_dirs = Arc::clone(&script_dirs);
         let include_fn = lua.create_function(move |lua, path: String| {
-            let resolved = {
-                let stack = include_dirs.lock().unwrap();
-                let base = stack.last().cloned().unwrap_or_default();
-                base.join(&path)
-            };
+            // Resolve from the calling chunk's own source instead of a stack
+            // that a coroutine yield could desynchronize.
+            let base = lua
+                .inspect_stack(1)
+                .and_then(|debug| debug.source().source.map(|source| source.into_owned()))
+                .and_then(|source| {
+                    let source = source.strip_prefix('@').unwrap_or(source.as_ref());
+                    std::path::Path::new(source).parent().map(|dir| dir.to_path_buf())
+                })
+                .or_else(|| include_dirs.lock().unwrap().last().cloned())
+                .unwrap_or_default();
+            let resolved = base.join(&path);
             let source = std::fs::read_to_string(&resolved)
                 .map_err(|e| mlua::Error::runtime(format!("include {resolved:?}: {e}")))?;
-            let pushed = resolved.parent().map(|p| p.to_path_buf());
-            if let Some(ref d) = pushed {
-                include_dirs.lock().unwrap().push(d.clone());
-            }
-            let result = lua.load(&source).set_name(resolved.to_string_lossy().as_ref()).exec();
-            if pushed.is_some() {
-                include_dirs.lock().unwrap().pop();
-            }
-            result
+            lua.load(&source)
+                .set_name(&format!("@{}", resolved.display()))
+                .exec()
         })?;
         lua.globals().set("include", include_fn)?;
 
