@@ -292,7 +292,7 @@ fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'stati
     use self::fs::FS_ENOENT;
 
     let cmd = wii.mmio.phys_read_u32(cmd_paddr);
-    let fd = wii.mmio.phys_read_u32(cmd_paddr + 0x08) as i32;
+    let fd = wii.mmio.phys_read_u32(cmd_paddr.wrapping_add(0x08)) as i32;
 
     self::sync_ios_buffers(wii, cmd_paddr, cmd);
 
@@ -456,8 +456,8 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
             wii.sync_deferred_efb_writeback(vec_ptr, vector_bytes as usize);
 
             for offset in (0..vector_bytes).step_by(8) {
-                let addr = wii.mmio.phys_read_u32(vec_ptr + offset);
-                let len = wii.mmio.phys_read_u32(vec_ptr + offset + 4);
+                let addr = wii.mmio.phys_read_u32(vec_ptr.wrapping_add(offset));
+                let len = wii.mmio.phys_read_u32(vec_ptr.wrapping_add(offset).wrapping_add(4));
                 wii.sync_deferred_efb_writeback(addr, len as usize);
             }
         }
@@ -469,7 +469,7 @@ fn read_c_string(ctx: &mut DeviceContext<'_>, paddr: u32) -> String {
     let mut bytes = Vec::with_capacity(64);
 
     for i in 0..64 {
-        let b = ctx.mmio.phys_read_u8(paddr + i);
+        let b = ctx.mmio.phys_read_u8(paddr.wrapping_add(i));
         if b == 0 {
             break;
         }
@@ -686,7 +686,7 @@ const IPC_REPLY: u32 = 8;
 fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
     let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
     sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
+    sys.mmio.phys_write_u32(cmd_paddr.wrapping_add(0x08), cmd_type);
     sys.mmio.phys_write_u32(cmd_paddr, IPC_REPLY);
     sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
     sys.hollywood.ipc.ppcctrl = sys

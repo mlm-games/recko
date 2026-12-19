@@ -66,20 +66,17 @@ impl HostBackedFile {
 
 impl IosDevice for HostBackedFile {
     fn read(&mut self, ctx: &mut DeviceContext<'_>, out_ptr: u32, out_len: u32) -> i32 {
-        let mut buf = vec![0u8; out_len as usize];
-        let n = match self.file.read(&mut buf) {
-            Ok(n) => n,
-            Err(err) => {
-                tracing::warn!(path = format!("{}", self.path.display()), %err, "HostBackedFile: read failed");
-                return IPC_EINVAL;
-            }
-        };
-        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, n) else {
+        let Some(dst) = ctx.mmio.phys_slice_mut_checked(out_ptr, out_len as usize) else {
             tracing::warn!(path = format!("{}", self.path.display()), "HostBackedFile: read target unmapped");
             return IPC_EINVAL;
         };
-        dst.copy_from_slice(&buf[..n]);
-        n as i32
+        match self.file.read(dst) {
+            Ok(n) => n as i32,
+            Err(err) => {
+                tracing::warn!(path = format!("{}", self.path.display()), %err, "HostBackedFile: read failed");
+                IPC_EINVAL
+            }
+        }
     }
 
     fn write(&mut self, ctx: &mut DeviceContext<'_>, in_ptr: u32, in_len: u32) -> i32 {
