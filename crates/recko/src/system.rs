@@ -1169,6 +1169,27 @@ mod cpu_tests {
     }
 
     #[test]
+    fn interpreter_takes_alignment_exception() {
+        // lwz r3, 1(r0) with r0 = 0 reads address 1, which is not word aligned.
+        let mut sys = boot(&[0x80600001, 0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Interpreter);
+        sys.step_cpu();
+        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_ALIGNMENT);
+        assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000);
+        assert_eq!(sys.gekko.spr.dar, 1);
+        assert_eq!(sys.gekko.read_gpr(3), 0);
+    }
+
+    #[test]
+    fn interpreter_loads_aligned_words() {
+        // lwz r3, 0(r0) reads the first program word.
+        let mut sys = boot(&[0x80600000, 0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Interpreter);
+        sys.step_cpu();
+        assert_eq!(sys.gekko.read_gpr(3), 0x80600000);
+    }
+
+    #[test]
     fn jit_and_interpreter_agree_on_a_simple_program() {
         for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
             let mut sys = boot(&[0x38600005, 0x60000000]);

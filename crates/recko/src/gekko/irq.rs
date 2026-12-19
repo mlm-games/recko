@@ -161,6 +161,50 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         );
     }
 
+    /// Raise the Alignment exception (0x00600) for a misaligned data access.
+    #[inline(always)]
+    pub fn cause_alignment_exception(&mut self, address: u32) {
+        let base: u32 = if self.gekko.msr.exception_prefix() {
+            EXCEPTION_PREFIX_BASE
+        } else {
+            0
+        };
+
+        self.gekko.spr.srr0 = Srr0::from(self.gekko.cia);
+        self.gekko.spr.srr1 = chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw();
+        self.gekko.spr.dar = address;
+
+        self.gekko.msr = self
+            .gekko
+            .msr
+            .with_pow(false)
+            .with_fp(false)
+            .with_be(false)
+            .with_dr(false)
+            .with_fe1(false)
+            .with_pm(false)
+            .with_ee(false)
+            .with_fe0(false)
+            .with_ri(false)
+            .with_pr(false)
+            .with_se(false)
+            .with_ir(false)
+            .with_le(self.gekko.msr.ile());
+
+        self.gekko.nia = base | IRQ_ALIGNMENT;
+    }
+
+    /// Checks a data access's alignment, taking the Alignment exception and
+    /// answering false when it is misaligned.
+    #[inline(always)]
+    pub fn check_data_alignment(&mut self, address: u32, mask: u32) -> bool {
+        if address & mask == 0 {
+            return true;
+        }
+        self.cause_alignment_exception(address);
+        false
+    }
+
     /// Raise a floating-point-enabled Program exception (0x00700, SRR1[11]=1).
     ///
     /// Triggered when MSR[FE0]|MSR[FE1] is set and FPSCR[FEX] is set after
