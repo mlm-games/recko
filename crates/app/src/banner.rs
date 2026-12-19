@@ -38,12 +38,17 @@ pub fn decode(encoded: image::banner::Texture<'_>) -> Option<Vec<u8>> {
         None => (Vec::new(), TlutFormat::IA8),
     };
 
-    Some(texture::decode_to_rgba(
+    let rgba = texture::decode_to_rgba(
         pixels,
         encoded.width,
         encoded.height,
         format,
         &palette,
         tlut,
-    ))
+    );
+    let expected = (encoded.width as usize)
+        .checked_mul(encoded.height as usize)?
+        .checked_mul(4)?;
+
+    (rgba.len() == expected).then_some(rgba)
 }
