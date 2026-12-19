@@ -7,6 +7,7 @@ pub(crate) const DRIVE_INFO: [u8; 0x20] = [0x69; 0x20]; // TODO: Drive Info?
 
 const ERROR_NONE: u32 = 0;
 const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
+const ERROR_INVALID_COMMAND: u32 = 0x052000;
 const DRIVE_READY: u32 = 0;
 const DRIVE_COVER_OPEN: u32 = 1;
 const DRIVE_NO_MEDIUM: u32 = 3;
@@ -131,8 +132,16 @@ pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let dvd = sys.di.dvd.take();
     sys.di.pending_device_error = false;
 
-    if let Some(cmd) = self::resolve_command([sys.di.cmdbuf0, sys.di.cmdbuf1, sys.di.cmdbuf2]) {
-        self::process_dvd_command(sys, cmd, dvd.as_deref());
+    match self::resolve_command([sys.di.cmdbuf0, sys.di.cmdbuf1, sys.di.cmdbuf2]) {
+        Some(cmd) => self::process_dvd_command(sys, cmd, dvd.as_deref()),
+        None => {
+            tracing::warn!(
+                command = format!("{:02X}", sys.di.cmdbuf0 >> 24),
+                "unsupported DVD command"
+            );
+            sys.di.drive_error = ERROR_INVALID_COMMAND;
+            sys.di.pending_device_error = true;
+        }
     }
 
     sys.di.dvd = dvd;
