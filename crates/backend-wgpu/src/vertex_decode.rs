@@ -1171,6 +1171,7 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
         COLOR_UNPACK_WGSL,
     );
 
+    let tc_slots = active_texcoords.min(8).max(1) as usize;
     let body = format!(
         r#"    {pnmtxidx}
     let position = fetch_pos(vidx);
@@ -1197,7 +1198,7 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
     var raw_tc: array<vec2<f32>, 8>;
 {raw_lets}
     let num_texgens = min(load_word_xf(0x103Fu), 8u);
-    var texcoords: array<vec3<f32>, 8>;
+    var texcoords: array<vec3<f32>, {tc_slots}>;
 {texgen_blocks}
     v.position = position;
     v.color = color0;
