@@ -480,7 +480,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
                 tracing::error!(phys_addr = format!("{:08X}", phys), "unmapped physical read");
-                (&self.ram, 0)
+                (&self.unmapped, 0)
             }
         }
     }
