@@ -447,14 +447,28 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     rounded
                 };
 
+                let cause_b = match operation {
+                    opcode::FMULX | opcode::FMULSX | opcode::PS_MUL | opcode::PS_MULS0 | opcode::PS_MULS1 => {
+                        let multiplier_lane = match operation {
+                            opcode::PS_MULS0 => 0,
+                            opcode::PS_MULS1 => 1,
+                            _ => lane,
+                        };
+                        c[multiplier_lane]
+                    }
+                    _ => b[lane],
+                };
                 let arithmetic = match operation {
                     opcode::FADDX | opcode::FADDSX | opcode::PS_ADD => Some(ArithOp::Add),
                     opcode::FSUBX | opcode::FSUBSX | opcode::PS_SUB => Some(ArithOp::Sub),
+                    opcode::FMULX | opcode::FMULSX | opcode::PS_MUL | opcode::PS_MULS0 | opcode::PS_MULS1 => {
+                        Some(ArithOp::Mul)
+                    }
                     opcode::FDIVX | opcode::FDIVSX | opcode::PS_DIV => Some(ArithOp::Div),
                     _ => None,
                 };
                 if let Some(op) = arithmetic {
-                    self.record_fp_causes(builder, op, a[lane], b[lane], result);
+                    self.record_fp_causes(builder, op, a[lane], cause_b, result);
                 }
 
                 results[lane] = Some(result);
@@ -478,6 +492,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     | opcode::FSUBX
                     | opcode::FSUBSX
                     | opcode::PS_SUB
+                    | opcode::FMULX
+                    | opcode::FMULSX
+                    | opcode::PS_MUL
+                    | opcode::PS_MULS0
+                    | opcode::PS_MULS1
                     | opcode::FDIVX
                     | opcode::FDIVSX
                     | opcode::PS_DIV
