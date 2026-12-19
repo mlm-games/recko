@@ -173,33 +173,47 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             record_arith(ctx, ArithOp::Div, a, b, result);
             fp_write(ctx, &instr, result)
         }
-        opcode::FMADDX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko
-                .read_fpr(instr.ra())
-                .mul_add(ctx.gekko.read_fpr(instr.fc()), ctx.gekko.read_fpr(instr.rb())),
-        ),
-        opcode::FMSUBX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko
-                .read_fpr(instr.ra())
-                .mul_add(ctx.gekko.read_fpr(instr.fc()), -ctx.gekko.read_fpr(instr.rb())),
-        ),
+        opcode::FMADDX => {
+            let (a, m, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_fpr(instr.fc()),
+                ctx.gekko.read_fpr(instr.rb()),
+            );
+            let result = a.mul_add(m, b);
+            record_fused(ctx, a, m, b, result);
+            fp_write(ctx, &instr, result)
+        }
+        opcode::FMSUBX => {
+            let (a, m, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_fpr(instr.fc()),
+                ctx.gekko.read_fpr(instr.rb()),
+            );
+            let result = a.mul_add(m, -b);
+            record_fused(ctx, a, m, -b, result);
+            fp_write(ctx, &instr, result)
+        }
         opcode::FNMADDX => {
-            let t = ctx
-                .gekko
-                .read_fpr(instr.ra())
-                .mul_add(ctx.gekko.read_fpr(instr.fc()), ctx.gekko.read_fpr(instr.rb()));
-            fp_write(ctx, &instr, super::neg_unless_nan(t));
+            let (a, m, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_fpr(instr.fc()),
+                ctx.gekko.read_fpr(instr.rb()),
+            );
+            let t = a.mul_add(m, b);
+            let result = super::neg_unless_nan(t);
+            record_fused(ctx, a, m, b, result);
+            fp_write(ctx, &instr, result);
         }
         opcode::FNMSUBX => {
-            let t = ctx
-                .gekko
-                .read_fpr(instr.ra())
-                .mul_add(ctx.gekko.read_fpr(instr.fc()), -ctx.gekko.read_fpr(instr.rb()));
-            fp_write(ctx, &instr, super::neg_unless_nan(t));
+            let (a, m, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_fpr(instr.fc()),
+                ctx.gekko.read_fpr(instr.rb()),
+            );
+            let t = a.mul_add(m, -b);
+            let result = super::neg_unless_nan(t);
+            record_fused(ctx, a, m, -b, result);
+            fp_write(ctx, &instr, result);
         }
         opcode::FADDSX => {
             let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
@@ -304,6 +318,12 @@ fn fp_write_converted<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &
 
 
 #[inline(always)]
+#[inline(always)]
+fn record_fused<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, a: f64, b: f64, c: f64, result: f64) {
+    ctx.gekko
+        .record_fp_causes(crate::gekko::floating_point::fused_causes(a, b, c, result));
+}
+
 fn record_arith<const SYSTEM: SystemId>(
     ctx: &mut System<SYSTEM>,
     op: ArithOp,

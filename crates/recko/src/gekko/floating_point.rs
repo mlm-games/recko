@@ -389,6 +389,19 @@ pub fn arithmetic_causes(op: ArithOp, a: f64, b: f64, result: f64) -> u32 {
     cause
 }
 
+/// FPSCR cause bits raised by a fused multiply-add `a * b + c`.
+pub fn fused_causes(a: f64, b: f64, c: f64, result: f64) -> u32 {
+    let mut cause = 0;
+    if result.is_nan() && !a.is_nan() && !b.is_nan() && !c.is_nan() {
+        let invalid_product = (a == 0.0 && b.is_infinite()) || (b == 0.0 && a.is_infinite());
+        cause |= if invalid_product { FPSCR_VXIMZ } else { FPSCR_VXISI };
+    }
+    if result.is_infinite() && a.is_finite() && b.is_finite() && c.is_finite() {
+        cause |= FPSCR_OX | FPSCR_XX;
+    }
+    cause
+}
+
 #[cfg(test)]
 mod cause_tests {
     use super::*;
@@ -420,6 +433,17 @@ mod cause_tests {
         assert_eq!(arithmetic_causes(ArithOp::Sub, 5.0, 2.0, 3.0), 0);
         assert_eq!(arithmetic_causes(ArithOp::Mul, 2.0, 3.0, 6.0), 0);
         assert_eq!(arithmetic_causes(ArithOp::Div, 6.0, 2.0, 3.0), 0);
+    }
+
+    #[test]
+    fn fused_multiply_add_sets_its_cause() {
+        assert_eq!(fused_causes(0.0, f64::INFINITY, 1.0, f64::NAN), FPSCR_VXIMZ);
+        assert_eq!(
+            fused_causes(f64::INFINITY, 2.0, f64::NEG_INFINITY, f64::NAN),
+            FPSCR_VXISI
+        );
+        assert_eq!(fused_causes(1.0, 2.0, 3.0, 5.0), 0);
+        assert_eq!(fused_causes(f64::NAN, 2.0, 3.0, f64::NAN), 0);
     }
 
     #[test]

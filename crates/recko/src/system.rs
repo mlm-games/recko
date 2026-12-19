@@ -1100,6 +1100,28 @@ mod cpu_tests {
     }
 
     #[test]
+    fn jit_and_interpreter_agree_on_fma_fp_exception() {
+        // fmadd f1, f2, f3, f4 with 0 * inf + 1 sets the invalid cause; VE + MSR[FE0] take it.
+        let fmadd = (63u32 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (4 << 6) | (29 << 1);
+        for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
+            let mut sys = boot(&[fmadd, 0x60000000]);
+            sys.set_execution_mode(mode);
+            sys.gekko.msr = sys
+                .gekko
+                .msr
+                .with_floating_point_available(true)
+                .with_floating_point_exception_mode_0(true);
+            sys.gekko.fpscr = crate::gekko::fpscr::Fpscr::from_raw(0xF8);
+            sys.gekko.write_fpr(2, 0.0);
+            sys.gekko.write_fpr(3, 1.0);
+            sys.gekko.write_fpr(4, f64::INFINITY);
+            run_one(&mut sys);
+            assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM, "mode {mode:?}");
+            assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000, "mode {mode:?}");
+        }
+    }
+
+    #[test]
     fn jit_and_interpreter_agree_on_mul_fp_exception() {
         // fmul f1, f2, f3 with 0 * inf sets the invalid cause; VE + MSR[FE0] take it.
         let fmul = (63u32 << 26) | (1 << 21) | (2 << 16) | (3 << 6) | (25 << 1);

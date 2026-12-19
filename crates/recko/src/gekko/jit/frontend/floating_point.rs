@@ -163,6 +163,56 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.fpscr, fpscr);
     }
 
+    fn record_fused_causes(
+        &self,
+        builder: &mut FunctionBuilder,
+        a: Value,
+        b: Value,
+        c: Value,
+        result: Value,
+    ) {
+        let zero = builder.iconst(Type::I32, 0);
+        let zero_f = builder.iconst(Type::I64, 0);
+        let zero_f = builder.float_unary(Opcode::Bitcast, Type::F64, zero_f);
+
+        let nan = builder.fcmp(FloatCondition::Unordered, result, result);
+        let a_ordered = builder.fcmp(FloatCondition::Ordered, a, a);
+        let b_ordered = builder.fcmp(FloatCondition::Ordered, b, b);
+        let c_ordered = builder.fcmp(FloatCondition::Ordered, c, c);
+        let ab_ordered = builder.band(a_ordered, b_ordered);
+        let inputs_ordered = builder.band(ab_ordered, c_ordered);
+        let invalid = builder.band(nan, inputs_ordered);
+
+        let inf = builder.iconst(Type::I64, f64::INFINITY.to_bits());
+        let inf = builder.float_unary(Opcode::Bitcast, Type::F64, inf);
+        let neg_inf = builder.iconst(Type::I64, (-f64::INFINITY).to_bits());
+        let neg_inf = builder.float_unary(Opcode::Bitcast, Type::F64, neg_inf);
+        let a_pos_inf = builder.fcmp(FloatCondition::Eq, a, inf);
+        let a_neg_inf = builder.fcmp(FloatCondition::Eq, a, neg_inf);
+        let a_inf = builder.bor(a_pos_inf, a_neg_inf);
+        let b_pos_inf = builder.fcmp(FloatCondition::Eq, b, inf);
+        let b_neg_inf = builder.fcmp(FloatCondition::Eq, b, neg_inf);
+        let b_inf = builder.bor(b_pos_inf, b_neg_inf);
+        let a_zero = builder.fcmp(FloatCondition::Eq, a, zero_f);
+        let b_zero = builder.fcmp(FloatCondition::Eq, b, zero_f);
+        let zero_times_inf = builder.band(a_zero, b_inf);
+        let inf_times_zero = builder.band(b_zero, a_inf);
+        let invalid_product = builder.bor(zero_times_inf, inf_times_zero);
+
+        let imz = builder.iconst(Type::I32, FPSCR_VXIMZ as u64);
+        let isi = builder.iconst(Type::I32, FPSCR_VXISI as u64);
+        let vx_bit = builder.select(invalid_product, imz, isi);
+        let cause = builder.select(invalid, vx_bit, zero);
+
+        let any = builder.icmp(Condition::Ne, cause, zero);
+        let fx_bit = builder.iconst(Type::I32, FPSCR_FX as u64);
+        let fx = builder.select(any, fx_bit, zero);
+        let fpscr = builder.get_state(self.registers.fpscr);
+        let fpscr = builder.bor(fpscr, cause);
+        let fpscr = builder.bor(fpscr, fx);
+        builder.set_state(self.registers.fpscr, fpscr);
+    }
+
     fn update_fpscr_summary(&self, builder: &mut FunctionBuilder) {
         let fpscr = builder.get_state(self.registers.fpscr);
         let invalid = builder.test_bits(fpscr, FPSCR_INVALID_CAUSES as u64);
@@ -447,11 +497,46 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     rounded
                 };
 
+                let fused = matches!(
+                    operation,
+                    opcode::FMADDX
+                        | opcode::FMADDSX
+                        | opcode::FMSUBX
+                        | opcode::FMSUBSX
+                        | opcode::FNMADDX
+                        | opcode::FNMADDSX
+                        | opcode::FNMSUBX
+                        | opcode::FNMSUBSX
+                        | opcode::PS_MADD
+                        | opcode::PS_MSUB
+                        | opcode::PS_NMADD
+                        | opcode::PS_NMSUB
+                        | opcode::PS_MADDS0
+                        | opcode::PS_MADDS1
+                );
                 let cause_b = match operation {
-                    opcode::FMULX | opcode::FMULSX | opcode::PS_MUL | opcode::PS_MULS0 | opcode::PS_MULS1 => {
+                    opcode::FMULX
+                    | opcode::FMULSX
+                    | opcode::PS_MUL
+                    | opcode::PS_MULS0
+                    | opcode::PS_MULS1
+                    | opcode::FMADDX
+                    | opcode::FMADDSX
+                    | opcode::FMSUBX
+                    | opcode::FMSUBSX
+                    | opcode::FNMADDX
+                    | opcode::FNMADDSX
+                    | opcode::FNMSUBX
+                    | opcode::FNMSUBSX
+                    | opcode::PS_MADD
+                    | opcode::PS_MSUB
+                    | opcode::PS_NMADD
+                    | opcode::PS_NMSUB
+                    | opcode::PS_MADDS0
+                    | opcode::PS_MADDS1 => {
                         let multiplier_lane = match operation {
-                            opcode::PS_MULS0 => 0,
-                            opcode::PS_MULS1 => 1,
+                            opcode::PS_MULS0 | opcode::PS_MADDS0 => 0,
+                            opcode::PS_MULS1 | opcode::PS_MADDS1 => 1,
                             _ => lane,
                         };
                         c[multiplier_lane]
@@ -467,7 +552,23 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     opcode::FDIVX | opcode::FDIVSX | opcode::PS_DIV => Some(ArithOp::Div),
                     _ => None,
                 };
-                if let Some(op) = arithmetic {
+                if fused {
+                    let subtract = matches!(
+                        operation,
+                        opcode::FMSUBX
+                            | opcode::FMSUBSX
+                            | opcode::FNMSUBX
+                            | opcode::FNMSUBSX
+                            | opcode::PS_MSUB
+                            | opcode::PS_NMSUB
+                    );
+                    let addend = if subtract {
+                        negate(builder, b[lane], false)
+                    } else {
+                        b[lane]
+                    };
+                    self.record_fused_causes(builder, a[lane], cause_b, addend, result);
+                } else if let Some(op) = arithmetic {
                     self.record_fp_causes(builder, op, a[lane], cause_b, result);
                 }
 
@@ -500,6 +601,20 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     | opcode::FDIVX
                     | opcode::FDIVSX
                     | opcode::PS_DIV
+                    | opcode::FMADDX
+                    | opcode::FMADDSX
+                    | opcode::FMSUBX
+                    | opcode::FMSUBSX
+                    | opcode::FNMADDX
+                    | opcode::FNMADDSX
+                    | opcode::FNMSUBX
+                    | opcode::FNMSUBSX
+                    | opcode::PS_MADD
+                    | opcode::PS_MSUB
+                    | opcode::PS_NMADD
+                    | opcode::PS_NMSUB
+                    | opcode::PS_MADDS0
+                    | opcode::PS_MADDS1
             ) {
                 self.update_fpscr_summary(builder);
             }
