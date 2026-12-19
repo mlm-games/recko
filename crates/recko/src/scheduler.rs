@@ -166,6 +166,23 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
         }
     }
 
+    pub(crate) fn parked_deadline(&self) -> Option<u64> {
+        self.parked_deadline
+    }
+
+    pub(crate) fn restore_parked(&mut self, parked: Option<u64>) {
+        match parked {
+            Some(deadline) => {
+                self.parked_deadline = Some(deadline);
+                self.next_deadline = 0;
+            }
+            None => {
+                self.parked_deadline = None;
+                self.refresh_deadline();
+            }
+        }
+    }
+
     pub fn timebase(&self) -> u64 {
         ((self.cycles / TIMEBASE_DIVISOR) as i64 + self.timebase_offset) as u64
     }

@@ -2,7 +2,7 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
-pub const STATE_VERSION: u32 = 6;
+pub const STATE_VERSION: u32 = 7;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -295,6 +295,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         w.bool(self.di.pending_device_error);
         // Version 6 keeps the vertex array endianness mask across loads.
         w.u32(self.gx.array_le_mask);
+        // Version 7 keeps the scheduler's park deadline.
+        let parked = self.scheduler.parked_deadline();
+        w.bool(parked.is_some());
+        w.u64(parked.unwrap_or(0));
 
         self::pack(SYSTEM, &w.into_inner())
     }
@@ -342,6 +346,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self.di.pending_device_error = r.bool()?;
         }
         self.gx.array_le_mask = if version >= 6 { r.u32()? } else { 0 };
+        if version >= 7 {
+            let parked = r.bool()?;
+            let deadline = r.u64()?;
+            self.scheduler.restore_parked(parked.then_some(deadline));
+        }
 
         if r.remaining() != 0 {
             return Err(StateError::Corrupt("trailing data"));
