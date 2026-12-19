@@ -111,6 +111,7 @@ pub struct Mmio<const SYSTEM: SystemId> {
     pub(crate) memory_page_generations: Box<[u64]>,
     efb_writeback_pages: FxHashSet<u32>,
     efb_writeback_ranges: Vec<std::ops::Range<u32>>,
+    unmapped: [u8; 8],
     #[cfg(feature = "jit")]
     pub pending_icbi: FxHashSet<u32>,
     #[cfg(feature = "jit")]
@@ -249,6 +250,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
         Mmio {
             data_cache: None,
+            unmapped: [0; 8],
             instruction_cache: Default::default(),
             #[cfg(feature = "jit")]
             jit_invalidate_all: false,
@@ -494,7 +496,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&mut self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
                 tracing::error!(phys_addr = format!("{:08X}", phys), "unmapped physical write");
-                (&mut self.ram, 0)
+                (&mut self.unmapped, 0)
             }
         }
     }
