@@ -46,7 +46,11 @@ pub async fn check() -> Outcome {
         return Outcome::Failed("this build has no embedded commit".to_owned());
     }
 
-    let client = match reqwest::Client::builder().user_agent("recko-updater").build() {
+    let client = match reqwest::Client::builder()
+        .user_agent("recko-updater")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+    {
         Ok(client) => client,
         Err(err) => return Outcome::Failed(err.to_string()),
     };
@@ -101,7 +105,8 @@ async fn compare(client: &reqwest::Client, head: &str) -> Result<Comparison, Com
 
 async fn release_is_newer(client: &reqwest::Client) -> bool {
     if SELF_DATE.is_empty() {
-        return false;
+        // Without a build date there is no evidence this build is newer.
+        return true;
     }
 
     let url = format!("https://api.github.com/repos/{REPO}/commits/release");
