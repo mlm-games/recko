@@ -892,6 +892,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             jit.run_block(self);
             self.scheduler.resume_after_exit();
 
+            if let Some(address) = self.gekko.jit_memory_fault.take() {
+                self.cause_dsi_exception(address, 0);
+                self.gekko.pc = self.gekko.nia;
+            }
+
             if self.gekko.jit_exception != 0 {
                 self.cause_pending_jit_exception();
             }
@@ -1077,7 +1082,7 @@ mod cpu_tests {
         // Terminate the block with a self-branch so the JIT stops compiling.
         sys.mmio.ram_write_u32(program.len() as u32 * 4, 0x48000000);
         // Exception vectors loop on themselves instead of executing zeros.
-        for vector in [0x600, 0x700] {
+        for vector in [0x300, 0x400, 0x600, 0x700] {
             sys.mmio.ram_write_u32(vector, 0x48000000);
         }
         sys.gekko.pc = 0x8000_0000;
@@ -1234,6 +1239,17 @@ mod cpu_tests {
         sys.step_cpu();
         assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_ISI);
         assert_eq!(sys.gekko.spr.srr0.raw(), 0x0200_0000);
+    }
+
+    #[test]
+    fn jit_takes_data_storage_interrupt() {
+        let mut sys = boot(&[0x80640000, 0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Jit);
+        sys.gekko.write_gpr(3, 0x1234_5678);
+        sys.gekko.write_gpr(4, 0x0200_0000);
+        run_one(&mut sys);
+        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_DSI);
+        assert_eq!(sys.gekko.spr.dar, 0x0200_0000);
     }
 
     #[test]

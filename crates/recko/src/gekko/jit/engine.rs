@@ -53,6 +53,12 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(
     #[cfg(feature = "jit-stats")]
     count_callback(address);
 
+    if !system.mmio.is_mapped(address, size) {
+        system.gekko.jit_memory_fault = Some(address);
+        system.scheduler.request_exit();
+        return jit_rt::MemoryAccessResult { value: 0, fault: 1 };
+    }
+
     let value = match size {
         1 => system.read_u8(address) as u64,
         2 => system.read_u16(address) as u64,
@@ -88,6 +94,12 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
 
         system.request_jit_exit_if_needed();
         return 0;
+    }
+
+    if !system.mmio.is_mapped(address, size) {
+        system.gekko.jit_memory_fault = Some(address);
+        system.scheduler.request_exit();
+        return 1;
     }
 
     match size {

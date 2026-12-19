@@ -82,6 +82,7 @@ pub struct Gekko {
     pub nia: u32, // Next Instruction Address
     pub reserve_addr: u32,
     pub jit_exception: u32,
+    pub jit_memory_fault: Option<u32>,
     pub gqr_load_ids: u64,
     pub gqr_store_ids: u64,
 }
@@ -108,6 +109,7 @@ impl Gekko {
             sr: [sr::Sr::default(); 16],
             reserve_addr: Self::NO_RESERVATION,
             jit_exception: 0,
+            jit_memory_fault: None,
             gqr_load_ids: 0,
             gqr_store_ids: 0,
         }
