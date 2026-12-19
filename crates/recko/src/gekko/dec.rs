@@ -67,7 +67,19 @@ impl Decrementer {
 }
 
 pub fn cycles_until_underflow(value: u32) -> u64 {
-    value as u64 * TIMEBASE_DIVISOR
+    (value as u64 + 1) * TIMEBASE_DIVISOR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn underflow_waits_for_the_msb_transition() {
+        assert_eq!(cycles_until_underflow(0), TIMEBASE_DIVISOR);
+        assert_eq!(cycles_until_underflow(1), 2 * TIMEBASE_DIVISOR);
+        assert_eq!(cycles_until_underflow(u32::MAX), (u32::MAX as u64 + 1) * TIMEBASE_DIVISOR);
+    }
 }
 
 pub fn underflow_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
