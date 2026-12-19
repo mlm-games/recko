@@ -1054,3 +1054,33 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 }
+
+#[cfg(test)]
+mod cpu_tests {
+    use super::*;
+    use crate::system::ExecutionMode;
+
+    fn boot(program: &[u32]) -> System<{ crate::system::GC }> {
+        let mut sys = System::<{ crate::system::GC }>::with_scheduler(
+            0x8000_0000,
+            crate::scheduler::Scheduler::new_gamecube(),
+        );
+        for (i, instr) in program.iter().enumerate() {
+            sys.mmio.ram_write_u32(i as u32 * 4, *instr);
+        }
+        sys.gekko.pc = 0x8000_0000;
+        sys.gekko.nia = 0x8000_0004;
+        sys
+    }
+
+
+    #[test]
+    fn jit_and_interpreter_agree_on_a_simple_program() {
+        for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
+            let mut sys = boot(&[0x38600005, 0x60000000]);
+            sys.set_execution_mode(mode);
+            sys.step_cpu();
+            assert_eq!(sys.gekko.read_gpr(3), 5, "mode {mode:?}");
+        }
+    }
+}
