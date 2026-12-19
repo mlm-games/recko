@@ -557,7 +557,12 @@ impl StarletHle {
 
             let mut inner = crate::savestate::StateWriter::with_capacity(DEVICE_STATE_CAPACITY);
             dev.save_state(&mut inner);
-            w.bytes(&inner.into_inner());
+            let payload = inner.into_inner();
+            let mut framed = Vec::with_capacity(payload.len() + 6);
+            framed.extend_from_slice(&crate::savestate::DEVICE_PAYLOAD_MAGIC.to_le_bytes());
+            framed.extend_from_slice(&crate::savestate::DEVICE_PAYLOAD_VERSION.to_le_bytes());
+            framed.extend_from_slice(&payload);
+            w.bytes(&framed);
         }
 
         let mut handles: Vec<_> = self.handles.iter_mut().collect();
@@ -611,7 +616,20 @@ impl StarletHle {
                 ));
             };
 
-            let mut inner = crate::savestate::StateReader::new(payload);
+            let body = if payload.len() >= 6
+                && payload[..4] == crate::savestate::DEVICE_PAYLOAD_MAGIC.to_le_bytes()
+            {
+                let version = u16::from_le_bytes([payload[4], payload[5]]);
+                if version != crate::savestate::DEVICE_PAYLOAD_VERSION {
+                    return Err(crate::savestate::StateError::Corrupt(
+                        "unsupported IOS device payload version",
+                    ));
+                }
+                &payload[6..]
+            } else {
+                payload
+            };
+            let mut inner = crate::savestate::StateReader::new(body);
             dev.load_state(&mut inner)?;
             if inner.remaining() != 0 {
                 return Err(crate::savestate::StateError::Corrupt(

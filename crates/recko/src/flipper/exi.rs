@@ -498,7 +498,12 @@ impl ExternalInterface {
 
                     let mut inner = crate::savestate::StateWriter::with_capacity(DEVICE_STATE_CAPACITY);
                     device.save_state(&mut inner);
-                    w.bytes(&inner.into_inner());
+                    let payload = inner.into_inner();
+                    let mut framed = Vec::with_capacity(payload.len() + 6);
+                    framed.extend_from_slice(&crate::savestate::DEVICE_PAYLOAD_MAGIC.to_le_bytes());
+                    framed.extend_from_slice(&crate::savestate::DEVICE_PAYLOAD_VERSION.to_le_bytes());
+                    framed.extend_from_slice(&payload);
+                    w.bytes(&framed);
                 }
                 None => w.bool(false),
             }
@@ -536,7 +541,20 @@ impl ExternalInterface {
 
             if let Some(device) = device {
                 let payload = r.bytes()?;
-                let mut inner = crate::savestate::StateReader::new(payload);
+                let body = if payload.len() >= 6
+                    && payload[..4] == crate::savestate::DEVICE_PAYLOAD_MAGIC.to_le_bytes()
+                {
+                    let version = u16::from_le_bytes([payload[4], payload[5]]);
+                    if version != crate::savestate::DEVICE_PAYLOAD_VERSION {
+                        return Err(crate::savestate::StateError::Corrupt(
+                            "unsupported EXI device payload version",
+                        ));
+                    }
+                    &payload[6..]
+                } else {
+                    payload
+                };
+                let mut inner = crate::savestate::StateReader::new(body);
                 device.load_state(&mut inner)?;
                 if inner.remaining() != 0 {
                     return Err(crate::savestate::StateError::Corrupt(
@@ -624,6 +642,37 @@ mod tests {
     fn unconsumed_device_payload_is_rejected() {
         let bytes = saved(PayloadDevice { consume: true, byte: 42 });
         let err = loaded(&bytes, PayloadDevice { consume: false, byte: 0 }).expect_err("payload must be consumed");
+        assert!(matches!(err, crate::savestate::StateError::Corrupt(_)));
+    }
+
+    fn strip_envelope(bytes: &[u8], version: u16) -> Vec<u8> {
+        let magic = crate::savestate::DEVICE_PAYLOAD_MAGIC.to_le_bytes();
+        let pos = bytes.windows(4).position(|w| w == magic).expect("envelope present");
+        let len_pos = pos - 8;
+        let len = u64::from_le_bytes(bytes[len_pos..pos].try_into().unwrap());
+        let mut legacy = bytes.to_vec();
+        legacy.drain(pos..pos + 6);
+        if version == crate::savestate::DEVICE_PAYLOAD_VERSION {
+            legacy[len_pos..pos].copy_from_slice(&(len - 6).to_le_bytes());
+        } else {
+            legacy.splice(pos..pos, version.to_le_bytes());
+            legacy[len_pos..pos].copy_from_slice(&(len - 4).to_le_bytes());
+        }
+        legacy
+    }
+
+    #[test]
+    fn legacy_payload_without_envelope_loads() {
+        let bytes = saved(PayloadDevice { consume: true, byte: 42 });
+        let legacy = strip_envelope(&bytes, crate::savestate::DEVICE_PAYLOAD_VERSION);
+        loaded(&legacy, PayloadDevice { consume: true, byte: 0 }).expect("legacy payload loads");
+    }
+
+    #[test]
+    fn unknown_payload_version_is_rejected() {
+        let bytes = saved(PayloadDevice { consume: true, byte: 42 });
+        let future = strip_envelope(&bytes, crate::savestate::DEVICE_PAYLOAD_VERSION + 1);
+        let err = loaded(&future, PayloadDevice { consume: true, byte: 0 }).expect_err("version must be checked");
         assert!(matches!(err, crate::savestate::StateError::Corrupt(_)));
     }
 

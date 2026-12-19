@@ -198,6 +198,11 @@ impl<'a> StateReader<'a> {
     }
 }
 
+/// Marks a versioned device payload inside a savestate.
+pub const DEVICE_PAYLOAD_MAGIC: u32 = 0xD05E_C0DE;
+/// Layout version of the device payloads written by this build.
+pub const DEVICE_PAYLOAD_VERSION: u16 = 1;
+
 pub fn pack(system: SystemId, payload: &[u8]) -> Result<Vec<u8>, StateError> {
     let compressed = zstd::bulk::compress(payload, COMPRESSION_LEVEL)?;
 
