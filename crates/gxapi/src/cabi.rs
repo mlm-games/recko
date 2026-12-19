@@ -384,12 +384,11 @@ fn has_backend() -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXInit(base: *mut c_void, size: u32) -> *mut c_void {
+pub extern "C" fn GXInit(base: *mut c_void, size: u32) {
     ensure_backend(EFB_SCALE.load(Ordering::Relaxed));
     let handle = GXGetCPUFifo();
     GXInitFifoBase(handle, base, size);
     gx().initialize();
-    handle
 }
 
 #[unsafe(no_mangle)]
@@ -951,16 +950,8 @@ pub extern "C" fn GXSetTevColor(id: u32, color: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn GXSetTevColorS10(id: u32, color: u64) {
-    gx().set_tev_color_s10(
-        id,
-        [
-            (color & 0xFFFF) as u16 as i16,
-            ((color >> 16) & 0xFFFF) as u16 as i16,
-            ((color >> 32) & 0xFFFF) as u16 as i16,
-            ((color >> 48) & 0xFFFF) as u16 as i16,
-        ],
-    );
+pub extern "C" fn GXSetTevColorS10(id: u32, color: GXColorS10) {
+    gx().set_tev_color_s10(id, [color.r, color.g, color.b, color.a]);
 }
 
 #[unsafe(no_mangle)]
