@@ -986,6 +986,17 @@ pub struct VsDecode {
     pub body: String,
 }
 
+fn nbt_transform(name: &str) -> String {
+    let row = |r: u32| {
+        format!(
+            "xf_f32(nrm_base + {r}u) * {name}.x + xf_f32(nrm_base + {}u) * {name}.y + xf_f32(nrm_base + {}u) * {name}.z",
+            r + 1,
+            r + 2
+        )
+    };
+    format!("vec3<f32>({}, {}, {})", row(0), row(3), row(6))
+}
+
 fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
     let active = active_texcoords.min(8);
     let mut mtx_idx = String::new();
@@ -1016,11 +1027,15 @@ fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
         );
     }
 
+    let b3 = nbt_transform("binormal_in");
+    let t3 = nbt_transform("tangent_in");
     format!(
         r#"    let texgen_limit = min(num_texgens, {active}u);
     for (var tg = 0u; tg < texgen_limit; tg = tg + 1u) {{
         let reg = load_word_xf(0x1040u + tg);
         if (((reg >> 4u) & 7u) == 1u) {{
+            let b3 = {b3};
+            let t3 = {t3};
             let light_base = 0x600u + ((reg >> 15u) & 7u) * 16u;
             let light_pos = vec3<f32>(xf_f32(light_base + 10u), xf_f32(light_base + 11u), xf_f32(light_base + 12u));
             let ldir_v = light_pos - pos_view;
@@ -1034,8 +1049,8 @@ fn texgen_loop(key: &VertexDecodeKey, active_texcoords: u8) -> String {
             switch row {{
                 case 0u: {{ src = vec3<f32>(position.x, position.y, position.z); }}
                 case 1u: {{ src = vec3<f32>(normal_in.x, normal_in.y, normal_in.z); }}
-                case 3u: {{ src = vec3<f32>(binormal_in.x, binormal_in.y, binormal_in.z); }}
-                case 4u: {{ src = vec3<f32>(tangent_in.x, tangent_in.y, tangent_in.z); }}
+                case 3u: {{ src = {b3}; }}
+                case 4u: {{ src = {t3}; }}
                 case 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u: {{
                     let t = raw_tc[row - 5u];
                     src = vec3<f32>(t.x, t.y, 1.0);
@@ -1178,14 +1193,6 @@ pub fn decode_vs(key: &VertexDecodeKey, active_texcoords: u8) -> VsDecode {
 
     var binormal_in = {binormal_in};
     var tangent_in = {tangent_in};
-    let b3 = vec3<f32>(
-        xf_f32(nrm_base) * binormal_in.x + xf_f32(nrm_base + 1u) * binormal_in.y + xf_f32(nrm_base + 2u) * binormal_in.z,
-        xf_f32(nrm_base + 3u) * binormal_in.x + xf_f32(nrm_base + 4u) * binormal_in.y + xf_f32(nrm_base + 5u) * binormal_in.z,
-        xf_f32(nrm_base + 6u) * binormal_in.x + xf_f32(nrm_base + 7u) * binormal_in.y + xf_f32(nrm_base + 8u) * binormal_in.z);
-    let t3 = vec3<f32>(
-        xf_f32(nrm_base) * tangent_in.x + xf_f32(nrm_base + 1u) * tangent_in.y + xf_f32(nrm_base + 2u) * tangent_in.z,
-        xf_f32(nrm_base + 3u) * tangent_in.x + xf_f32(nrm_base + 4u) * tangent_in.y + xf_f32(nrm_base + 5u) * tangent_in.z,
-        xf_f32(nrm_base + 6u) * tangent_in.x + xf_f32(nrm_base + 7u) * tangent_in.y + xf_f32(nrm_base + 8u) * tangent_in.z);
 
     var raw_tc: array<vec2<f32>, 8>;
 {raw_lets}

@@ -3696,6 +3696,9 @@ mod tests {
             gx.set_vtx_desc(gx::VA_POS, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_NRM, gx::DIRECT);
             gx.set_vtx_desc(gx::VA_CLR0, gx::DIRECT);
+            gx.set_num_tex_gens(2);
+            gx.set_tex_coord_gen2(0, gx::TG_MTX2X4, gx::TG_BINRM, 0, false, 125);
+            gx.set_tex_coord_gen2(1, gx::TG_MTX2X4, gx::TG_TANGENT, 1, false, 125);
             gx.set_vtx_attr_fmt(0, gx::VA_POS, gx::POS_XYZ, gx::F32, 0);
             gx.set_vtx_attr_fmt(0, gx::VA_NRM, gx::NRM_NBT, gx::F32, 0);
             gx.set_vtx_attr_fmt(0, gx::VA_CLR0, gx::CLR_RGBA, gx::RGBA8, 0);
