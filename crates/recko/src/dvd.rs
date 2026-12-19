@@ -162,6 +162,10 @@ pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 }
 
 pub fn transfer_done_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    // A cleared TSTART cancels the transfer before it completes.
+    if !sys.di.control.tstart() {
+        return;
+    }
     sys.di.control.set_tstart(false);
     if sys.di.pending_device_error {
         sys.di.status.set_device_error(true);
@@ -226,7 +230,7 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
         Command::ReadDiskId => {
             let src = sys.di.cmdbuf1;
             let dst = sys.di.dma_address.address();
-            let len = sys.di.dma_length.length() as usize;
+            let len = (sys.di.dma_length.length() as usize).min(0x20);
 
             let Some(buffer) = sys.mmio.phys_slice_mut_checked(dst, len) else {
                 sys.di.pending_device_error = true;
