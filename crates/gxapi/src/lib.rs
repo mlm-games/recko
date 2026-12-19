@@ -1300,7 +1300,9 @@ impl Gx {
 
     pub fn set_tev_color_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
         let reg = 0xC0 + stage * 2;
-        let r = &mut self.state.bp[reg as usize];
+        let Some(r) = self.state.bp.get_mut(reg as usize) else {
+            return;
+        };
         setf(r, 12, 4, a);
         setf(r, 8, 4, b);
         setf(r, 4, 4, c);
@@ -1310,7 +1312,9 @@ impl Gx {
 
     pub fn set_tev_alpha_in(&mut self, stage: u32, a: u32, b: u32, c: u32, d: u32) {
         let reg = 0xC1 + stage * 2;
-        let r = &mut self.state.bp[reg as usize];
+        let Some(r) = self.state.bp.get_mut(reg as usize) else {
+            return;
+        };
         setf(r, 13, 3, a);
         setf(r, 10, 3, b);
         setf(r, 7, 3, c);
@@ -1320,7 +1324,9 @@ impl Gx {
 
     fn tev_op(&mut self, stage: u32, alpha: bool, op: u32, bias: u32, scale: u32, clamp: bool, out: u32) {
         let reg = if alpha { 0xC1 + stage * 2 } else { 0xC0 + stage * 2 };
-        let r = &mut self.state.bp[reg as usize];
+        let Some(r) = self.state.bp.get_mut(reg as usize) else {
+            return;
+        };
         setf(r, 18, 1, op & 1);
         if op <= 1 {
             setf(r, 20, 2, scale);
@@ -1378,7 +1384,10 @@ impl Gx {
         let mut ra = 0u32;
         setf(&mut ra, 0, 11, color[0] as u32);
         setf(&mut ra, 12, 11, color[3] as u32);
-        self.state.bp[0xE0 + id as usize * 2] = ra;
+        let Some(slot) = self.state.bp.get_mut(0xE0 + id as usize * 2) else {
+            return;
+        };
+        *slot = ra;
         self.bp((0xE0 + id * 2) as u8);
         let mut bg = 0u32;
         setf(&mut bg, 0, 11, color[2] as u32);
@@ -1404,7 +1413,10 @@ impl Gx {
         setf(&mut ra, 0, 8, color[0] as u32);
         setf(&mut ra, 12, 8, color[3] as u32);
         setf(&mut ra, 20, 4, 8);
-        self.state.bp[0xE0 + id as usize * 2] = ra;
+        let Some(slot) = self.state.bp.get_mut(0xE0 + id as usize * 2) else {
+            return;
+        };
+        *slot = ra;
         self.bp((0xE0 + id * 2) as u8);
         let mut bg = 0u32;
         setf(&mut bg, 0, 8, color[2] as u32);
@@ -1434,7 +1446,9 @@ impl Gx {
 
     pub fn set_tev_swap_mode(&mut self, stage: u32, ras_sel: u32, tex_sel: u32) {
         let reg = 0xC1 + stage * 2;
-        let r = &mut self.state.bp[reg as usize];
+        let Some(r) = self.state.bp.get_mut(reg as usize) else {
+            return;
+        };
         setf(r, 0, 2, ras_sel);
         setf(r, 2, 2, tex_sel);
         self.bp(reg as u8);
@@ -1442,7 +1456,9 @@ impl Gx {
 
     pub fn set_tev_swap_mode_table(&mut self, id: u32, red: u32, green: u32, blue: u32, alpha: u32) {
         let r0 = (0xF6 + id * 2) as u8;
-        let reg = &mut self.state.bp[r0 as usize];
+        let Some(reg) = self.state.bp.get_mut(r0 as usize) else {
+            return;
+        };
         setf(reg, 0, 2, red);
         setf(reg, 2, 2, green);
         self.bp(r0);
@@ -1455,11 +1471,18 @@ impl Gx {
 
     pub fn set_tev_order(&mut self, stage: u32, coord: u32, map: u32, chan: u32) {
         const C2R: [u32; 9] = [0, 1, 0, 1, 0, 1, 7, 5, 6];
-        self.state.tev_maps[stage as usize] = map as u8;
+        let Some(map_slot) = self.state.tev_maps.get_mut(stage as usize) else {
+            return;
+        };
+        *map_slot = map as u8;
         self.state.scale_dirty = true;
         let tmap = if map & !0x100 >= 8 { 0 } else { map & !0x100 };
         let tcoord = if coord >= 8 { 0 } else { coord };
-        let chan_hw = if chan == gx::COLOR_NULL { 7 } else { C2R[chan as usize] };
+        let chan_hw = if chan == gx::COLOR_NULL {
+            7
+        } else {
+            C2R.get(chan as usize).copied().unwrap_or(0)
+        };
         let reg = (0x28 + stage / 2) as u8;
         let tenable = (map != gx::TEXMAP_NULL && (map & 0x100) == 0) as u32;
         let r = &mut self.state.bp[reg as usize];
