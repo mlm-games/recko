@@ -1075,6 +1075,25 @@ mod cpu_tests {
 
 
     #[test]
+    fn interpreter_takes_fp_program_exception() {
+        // fdivs f1, f2, f3 with 0/0 sets the invalid cause; VE + MSR[FE0] take it.
+        let fdivs = (59u32 << 26) | (1 << 21) | (2 << 16) | (3 << 11) | (18 << 1);
+        let mut sys = boot(&[fdivs, 0x60000000]);
+        sys.set_execution_mode(ExecutionMode::Interpreter);
+        sys.gekko.msr = sys
+            .gekko
+            .msr
+            .with_floating_point_available(true)
+            .with_floating_point_exception_mode_0(true);
+        sys.gekko.fpscr = crate::gekko::fpscr::Fpscr::from_raw(0xF8);
+        sys.gekko.write_fpr(2, 0.0);
+        sys.gekko.write_fpr(3, 0.0);
+        sys.step_cpu();
+        assert_eq!(sys.gekko.spr.srr0.raw(), 0x8000_0000);
+        assert_eq!(sys.gekko.nia, crate::gekko::irq::IRQ_PROGRAM);
+    }
+
+    #[test]
     fn jit_and_interpreter_agree_on_a_simple_program() {
         for mode in [ExecutionMode::Interpreter, ExecutionMode::Jit] {
             let mut sys = boot(&[0x38600005, 0x60000000]);

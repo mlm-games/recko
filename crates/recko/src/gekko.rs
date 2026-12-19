@@ -179,6 +179,14 @@ impl Gekko {
     /// Recompute FPSCR[VX] and FPSCR[FEX] from the underlying bits.
     ///
     /// VX  = OR of all VXxxx bits.
+    pub fn record_fp_causes(&mut self, cause: u32) {
+        if cause == 0 {
+            return;
+        }
+        self.fpscr |= cause | crate::gekko::floating_point::FPSCR_FX;
+        self.recompute_fpscr_summary();
+    }
+
     /// FEX = (VX & VE) | (OX & OE) | (UX & UE) | (ZX & ZE) | (XX & XE).
     #[inline(always)]
     pub fn recompute_fpscr_summary(&mut self) {

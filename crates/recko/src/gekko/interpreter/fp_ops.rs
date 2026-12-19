@@ -1,4 +1,5 @@
 use crate::gekko::condition::ConditionField;
+use crate::gekko::floating_point::ArithOp;
 use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
@@ -148,26 +149,30 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             };
             ctx.gekko.cr.set_field(instr.crfd(), cf);
         }
-        opcode::FADDX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb()),
-        ),
-        opcode::FSUBX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb()),
-        ),
-        opcode::FMULX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko.read_fpr(instr.ra()) * ctx.gekko.read_fpr(instr.fc()),
-        ),
-        opcode::FDIVX => fp_write(
-            ctx,
-            &instr,
-            ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb()),
-        ),
+        opcode::FADDX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = a + b;
+            record_arith(ctx, ArithOp::Add, a, b, result);
+            fp_write(ctx, &instr, result)
+        }
+        opcode::FSUBX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = a - b;
+            record_arith(ctx, ArithOp::Sub, a, b, result);
+            fp_write(ctx, &instr, result)
+        }
+        opcode::FMULX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.fc()));
+            let result = a * b;
+            record_arith(ctx, ArithOp::Mul, a, b, result);
+            fp_write(ctx, &instr, result)
+        }
+        opcode::FDIVX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = a / b;
+            record_arith(ctx, ArithOp::Div, a, b, result);
+            fp_write(ctx, &instr, result)
+        }
         opcode::FMADDX => fp_write(
             ctx,
             &instr,
@@ -196,26 +201,30 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
                 .mul_add(ctx.gekko.read_fpr(instr.fc()), -ctx.gekko.read_fpr(instr.rb()));
             fp_write(ctx, &instr, super::neg_unless_nan(t));
         }
-        opcode::FADDSX => fp_write_single(
-            ctx,
-            &instr,
-            (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb())) as f32 as f64,
-        ),
-        opcode::FSUBSX => fp_write_single(
-            ctx,
-            &instr,
-            (ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb())) as f32 as f64,
-        ),
-        opcode::FMULSX => fp_write_single(
-            ctx,
-            &instr,
-            (ctx.gekko.read_fpr(instr.ra()) * super::round_frc(ctx.gekko.read_fpr(instr.fc()))) as f32 as f64,
-        ),
-        opcode::FDIVSX => fp_write_single(
-            ctx,
-            &instr,
-            (ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb())) as f32 as f64,
-        ),
+        opcode::FADDSX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = (a + b) as f32 as f64;
+            record_arith(ctx, ArithOp::Add, a, b, result);
+            fp_write_single(ctx, &instr, result)
+        }
+        opcode::FSUBSX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = (a - b) as f32 as f64;
+            record_arith(ctx, ArithOp::Sub, a, b, result);
+            fp_write_single(ctx, &instr, result)
+        }
+        opcode::FMULSX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), super::round_frc(ctx.gekko.read_fpr(instr.fc())));
+            let result = (a * b) as f32 as f64;
+            record_arith(ctx, ArithOp::Mul, a, b, result);
+            fp_write_single(ctx, &instr, result)
+        }
+        opcode::FDIVSX => {
+            let (a, b) = (ctx.gekko.read_fpr(instr.ra()), ctx.gekko.read_fpr(instr.rb()));
+            let result = (a / b) as f32 as f64;
+            record_arith(ctx, ArithOp::Div, a, b, result);
+            fp_write_single(ctx, &instr, result)
+        }
         opcode::FMADDSX => fp_write_single(
             ctx,
             &instr,
@@ -291,6 +300,19 @@ fn fp_write_converted<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &
     if instr.rc() {
         ctx.gekko.update_cr1();
     }
+}
+
+
+#[inline(always)]
+fn record_arith<const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    op: ArithOp,
+    a: f64,
+    b: f64,
+    result: f64,
+) {
+    ctx.gekko
+        .record_fp_causes(crate::gekko::floating_point::arithmetic_causes(op, a, b, result));
 }
 
 fn fp_write<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instruction, val: f64) {

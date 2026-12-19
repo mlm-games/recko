@@ -349,3 +349,81 @@ pub(crate) fn reciprocal_square_root_estimate(bits: u64) -> u64 {
     let estimate = entry.base + entry.decrement * (index % SQUARE_ROOT_SEGMENT_SIZE) as i64;
     exponent as u64 | ((estimate as u64) << SQUARE_ROOT_MANTISSA_SHIFT)
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+pub const FPSCR_FX: u32 = 1 << 31;
+pub const FPSCR_OX: u32 = 1 << (31 - 3);
+pub const FPSCR_UX: u32 = 1 << (31 - 4);
+pub const FPSCR_ZX: u32 = 1 << (31 - 5);
+pub const FPSCR_XX: u32 = 1 << (31 - 6);
+pub const FPSCR_VXISI: u32 = 1 << (31 - 8);
+pub const FPSCR_VXIDI: u32 = 1 << (31 - 9);
+pub const FPSCR_VXZDZ: u32 = 1 << (31 - 10);
+pub const FPSCR_VXIMZ: u32 = 1 << (31 - 11);
+
+/// FPSCR cause bits raised by a binary arithmetic result. Inexact and
+/// underflow are only reported where they are certain (overflow).
+pub fn arithmetic_causes(op: ArithOp, a: f64, b: f64, result: f64) -> u32 {
+    let mut cause = 0;
+    if result.is_nan() && !a.is_nan() && !b.is_nan() {
+        cause |= match op {
+            ArithOp::Add | ArithOp::Sub => FPSCR_VXISI,
+            ArithOp::Mul => FPSCR_VXIMZ,
+            ArithOp::Div if a.is_infinite() && b.is_infinite() => FPSCR_VXIDI,
+            ArithOp::Div => FPSCR_VXZDZ,
+        };
+    }
+    if b == 0.0 && a.is_finite() && a != 0.0 {
+        cause |= FPSCR_ZX;
+    }
+    if result.is_infinite() && a.is_finite() && b.is_finite() && b != 0.0 {
+        cause |= FPSCR_OX | FPSCR_XX;
+    }
+    cause
+}
+
+#[cfg(test)]
+mod cause_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_operations_set_their_exact_cause() {
+        assert_eq!(arithmetic_causes(ArithOp::Add, f64::INFINITY, f64::NEG_INFINITY, f64::NAN), FPSCR_VXISI);
+        assert_eq!(arithmetic_causes(ArithOp::Sub, f64::INFINITY, f64::INFINITY, f64::NAN), FPSCR_VXISI);
+        assert_eq!(arithmetic_causes(ArithOp::Mul, 0.0, f64::INFINITY, f64::NAN), FPSCR_VXIMZ);
+        assert_eq!(arithmetic_causes(ArithOp::Div, 0.0, 0.0, f64::NAN), FPSCR_VXZDZ);
+        assert_eq!(arithmetic_causes(ArithOp::Div, f64::INFINITY, f64::INFINITY, f64::NAN), FPSCR_VXIDI);
+    }
+
+    #[test]
+    fn division_by_zero_sets_zx() {
+        assert_eq!(arithmetic_causes(ArithOp::Div, 1.0, 0.0, f64::INFINITY), FPSCR_ZX);
+        assert_eq!(arithmetic_causes(ArithOp::Div, -1.0, 0.0, f64::NEG_INFINITY), FPSCR_ZX);
+    }
+
+    #[test]
+    fn finite_overflow_sets_ox() {
+        assert_eq!(arithmetic_causes(ArithOp::Mul, 1e308, 10.0, f64::INFINITY), FPSCR_OX | FPSCR_XX);
+        assert_eq!(arithmetic_causes(ArithOp::Add, f64::MAX, f64::MAX, f64::INFINITY), FPSCR_OX | FPSCR_XX);
+    }
+
+    #[test]
+    fn exact_results_raise_nothing() {
+        assert_eq!(arithmetic_causes(ArithOp::Add, 1.0, 2.0, 3.0), 0);
+        assert_eq!(arithmetic_causes(ArithOp::Sub, 5.0, 2.0, 3.0), 0);
+        assert_eq!(arithmetic_causes(ArithOp::Mul, 2.0, 3.0, 6.0), 0);
+        assert_eq!(arithmetic_causes(ArithOp::Div, 6.0, 2.0, 3.0), 0);
+    }
+
+    #[test]
+    fn quiet_nan_propagation_is_not_a_new_invalid() {
+        assert_eq!(arithmetic_causes(ArithOp::Add, f64::NAN, 1.0, f64::NAN), 0);
+    }
+}
