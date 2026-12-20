@@ -837,7 +837,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     /// Whether `[addr, addr + len)` resolves to a mapped physical region.
     pub fn is_mapped(&self, addr: u32, len: u32) -> bool {
-        let phys = crate::mmio::virt_to_phys(addr);
+        let phys = crate::system::System::<SYSTEM>::reroute_hollywood_mirrors(crate::mmio::virt_to_phys(addr));
         let Some(end) = phys.checked_add(len) else {
             return false;
         };

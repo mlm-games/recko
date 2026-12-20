@@ -245,7 +245,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// (as per Flipper at 0x0C006xxx).
     /// Simply route these back.
     #[inline(always)]
-    fn reroute_hollywood_mirrors(phys: u32) -> u32 {
+    pub(crate) fn reroute_hollywood_mirrors(phys: u32) -> u32 {
         if SYSTEM != WII {
             return phys;
         }
