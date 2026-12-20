@@ -209,14 +209,20 @@ impl Wii {
             "loading apploader from disc"
         );
 
+        // APPLOADER_BASE is a virtual address; the RAM storage is physical.
+        let apploader_phys = crate::mmio::virt_to_phys(APPLOADER_BASE) as usize;
         match emu
             .mmio
             .ram
-            .get_mut(APPLOADER_BASE as usize..)
+            .get_mut(apploader_phys..)
             .and_then(|rest| rest.get_mut(..apploader_size))
         {
             Some(buffer) => dvd.read_disc_into(apploader_code_start, buffer),
-            None => tracing::warn!(apploader_size, "apploader does not fit in RAM"),
+            None => tracing::warn!(
+                apploader_size,
+                apploader_phys = format!("{apploader_phys:#010X}"),
+                "apploader does not fit in RAM"
+            ),
         }
 
         emu.mmio.virt_write_u32(OSREPORT_STUB, PPC_BLR);
