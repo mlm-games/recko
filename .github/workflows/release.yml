@@ -4,6 +4,12 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      bump-type:
+        description: 'Version bump'
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
 
 permissions:
   contents: write
@@ -174,8 +180,90 @@ jobs:
           name: binaries-macos-universal
           path: artifacts/*
 
+  prepare-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      commit_sha: ${{ steps.commit.outputs.commit_sha || steps.resolve.outputs.commit_sha }}
+      release_notes: ${{ steps.notes.outputs.release-notes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read current version
+        id: read
+        shell: bash
+        run: |
+          set -euo pipefail
+          OLD_VERSION=$(grep -m1 '^version\s*=\s*"' crates/app/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [[ -z "$OLD_VERSION" ]]; then
+            echo "::error::Could not determine the current version" >&2
+            exit 1
+          fi
+          echo "version=$OLD_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version
+        id: bump
+        if: github.event_name == 'workflow_dispatch' && inputs.bump-type != 'none'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OLD_VERSION=${{ steps.read.outputs.version }}
+          IFS='.' read -r MAJ MIN PAT <<<"$OLD_VERSION"; : "${MAJ:=0}" "${MIN:=0}" "${PAT:=0}"
+          case "${{ inputs.bump-type }}" in
+            major) MAJ=$((MAJ+1)); MIN=0; PAT=0 ;;
+            minor) MIN=$((MIN+1)); PAT=0 ;;
+            patch) PAT=$((PAT+1)) ;;
+          esac
+          NEW_VERSION="$MAJ.$MIN.$PAT"
+          find . -name Cargo.toml -not -path "./target/*" -not -path "./submodules/*" \
+            -exec sed -i -E "/^\[package\]/,/^\[/ s/^version = \"$OLD_VERSION\"/version = \"$NEW_VERSION\"/" {} \;
+          cargo update -w || true
+          echo "bumped=true" >> "$GITHUB_OUTPUT"
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve version
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.bump.outputs.bumped }}" == "true" ]]; then
+            VN="${{ steps.bump.outputs.version }}"
+          else
+            VN="${{ steps.read.outputs.version }}"
+          fi
+          echo "version=$VN" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        id: notes
+        uses: mlm-games/release-notes-generator@main
+        with:
+          version: ${{ steps.resolve.outputs.version }}
+          head-ref: ${{ steps.resolve.outputs.commit_sha }}
+          format: "- {{subject}}"
+          exclude-patterns: "chore:,chore(,ci:,ci(,docs:,build:,Bump version,Merge pull request,[skip ci]"
+          auto-commit: "false"
+
+      - name: Commit and tag
+        id: commit
+        if: steps.bump.outputs.bumped == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add -u
+          git commit -m "chore: bump to v${{ steps.bump.outputs.version }} [skip ci]"
+          git tag -a "v${{ steps.bump.outputs.version }}" -m "Release v${{ steps.bump.outputs.version }}"
+          git push && git push --tags
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   release:
-    needs: [build, build-macos]
+    needs: [prepare-version, build, build-macos]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/master'
 
@@ -185,17 +273,13 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Delete previous release and tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete release --cleanup-tag --yes --repo ${{ github.repository }} || true
-
-      - name: Create release
+      - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: release
-          target_commitish: ${{ github.sha }}
-          name: Release (master)
-          generate_release_notes: true
+          tag_name: v${{ needs.prepare-version.outputs.version }}
+          name: v${{ needs.prepare-version.outputs.version }}
+          target_commitish: ${{ needs.prepare-version.outputs.commit_sha }}
+          prerelease: true
+          generate_release_notes: false
+          body: ${{ needs.prepare-version.outputs.release_notes }}
           files: artifacts/*
