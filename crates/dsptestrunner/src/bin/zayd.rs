@@ -654,6 +654,12 @@ fn main() {
 
     for test in tests {
         let path = tests_dir.join(format!("{test}.bin"));
+        // Disabled corpus tests carry a leading underscore.
+        let path = if path.exists() {
+            path
+        } else {
+            tests_dir.join(format!("_{test}.bin"))
+        };
         if !path.exists() {
             eprintln!("skip {test}: {} not found", path.display());
             continue;
