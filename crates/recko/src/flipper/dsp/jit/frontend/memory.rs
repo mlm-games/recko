@@ -163,55 +163,35 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let one = builder.iconst(Type::I32, 1);
         let word = builder.iconst(Type::I32, WORD_MASK);
         let zero = builder.iconst(Type::I32, 0);
-        let all = builder.iconst(Type::I32, WORD_MASK);
-        let thirty_two = builder.iconst(Type::I32, u32::BITS.into());
 
-        // Same algorithm as the interpreter (beanwii's wrapping subtract).
+        // Same hardware wrap as the interpreter.
         let index = builder.sign_extend_inreg(index, 16);
-        let negated = builder.isub(zero, index);
-        let negated = builder.band(negated, all);
-        let index = builder.isub(negated, one);
-        let index = builder.band(index, all);
-
-        let span = builder.bor(wrap, one);
-        let length = builder.clz(span);
-        let length = builder.isub(thirty_two, length);
-        let shifted = builder.shl(one, length);
-        let mask = builder.isub(shifted, one);
-
-        let sum = builder.iadd(address, index);
-        let sum = builder.iadd(sum, one);
-
-        let low_address = builder.band(address, mask);
-        let low_index = builder.band(index, mask);
-        let low = builder.iadd(low_address, low_index);
-        let low = builder.iadd(low, one);
-        let carry = builder.lshr(low, length);
-        let carry = builder.band(carry, one);
-
-        let restored = builder.iadd(index, one);
-        let restored = builder.band(restored, all);
-        let restored = builder.sign_extend_inreg(restored, 16);
-        let positive = builder.icmp(Condition::Sgt, restored, zero);
-        let carried = builder.icmp(Condition::Ne, carry, zero);
-
         let window = builder.iadd(wrap, one);
-        let lowered = builder.isub(sum, window);
+        let span = builder.bor(wrap, one);
+        let mask = builder.shl(span, one);
+        let difference = builder.isub(address, index);
+        let changed = builder.bxor(difference, address);
+        let inverted = builder.bnot(index);
+        let changed = builder.bxor(changed, inverted);
+        let reach = builder.band(changed, mask);
 
-        let inverted = builder.bnot(wrap);
-        let low_sum = builder.band(sum, mask);
-        let low_inverted = builder.band(inverted, mask);
-        let below = builder.icmp(Condition::Ult, low_sum, low_inverted);
-        let no_carry = builder.icmp(Condition::Eq, carry, zero);
-        let underflow = builder.bor(no_carry, below);
-        let raised = builder.iadd(sum, window);
+        let negative = builder.icmp(Condition::Slt, index, zero);
+        let past_end = builder.icmp(Condition::Ugt, reach, wrap);
+        let lowered = builder.isub(difference, window);
+        let subtractive = builder.select(past_end, lowered, difference);
 
-        let correcting = builder.select(carried, lowered, sum);
-        let wrapping = builder.select(underflow, raised, sum);
-        let result = builder.select(positive, correcting, wrapping);
+        let raised_sum = builder.iadd(difference, window);
+        let wrapped = builder.bxor(raised_sum, difference);
+        let wrapped = builder.band(wrapped, reach);
+        let below_start = builder.icmp(Condition::Ule, wrapped, wrap);
+        let raised = builder.iadd(difference, window);
+        let additive = builder.select(below_start, raised, difference);
+
+        let result = builder.select(negative, subtractive, additive);
 
         builder.band(result, word)
     }
+
 
 
     fn step_address(&self, builder: &mut FunctionBuilder, register: usize, step: Step) {
