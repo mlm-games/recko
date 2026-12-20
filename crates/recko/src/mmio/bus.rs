@@ -254,7 +254,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             IPC_ALIAS_BASE..=IPC_ALIAS_END => phys - IPC_ALIAS_BASE + IPC_BASE,
             HOLLYWOOD_IRQ_ALIAS_BASE..=HOLLYWOOD_IRQ_ALIAS_END => phys - HOLLYWOOD_IRQ_ALIAS_BASE + HOLLYWOOD_IRQ_BASE,
             EXI_ALIAS_BASE..=EXI_ALIAS_END => phys - EXI_ALIAS_BASE + EXI_BASE,
-            0x0D00_6000..=0x0D00_6FFF => phys - 0x0100_0000,
+            0x0D00_0000..=0x0D00_6FFF => phys - 0x0100_0000,
             _ => phys,
         }
     }
