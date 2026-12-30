@@ -341,7 +341,7 @@ dependencies = [
 [[package]]
 name = "arm64"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "dynasmrt",
  "jit-backend",
@@ -607,6 +607,7 @@ dependencies = [
  "glam",
  "hotpath",
  "image 0.25.10",
+ "js-sys",
  "naga 29.0.3",
  "png",
  "recko",
@@ -3215,7 +3216,7 @@ dependencies = [
 [[package]]
 name = "jit-backend"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "jit-gir",
  "jit-mir",
@@ -3225,7 +3226,7 @@ dependencies = [
 [[package]]
 name = "jit-gir"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "rustc-hash 2.1.2",
 ]
@@ -3233,12 +3234,12 @@ dependencies = [
 [[package]]
 name = "jit-mir"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 
 [[package]]
 name = "jit-rt"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3247,7 +3248,7 @@ dependencies = [
 [[package]]
 name = "jitastic"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "arm64",
  "jit-gir",
@@ -7542,7 +7543,7 @@ dependencies = [
 [[package]]
 name = "wasm"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "jit-gir",
  "jit-rt",
@@ -8845,7 +8846,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "x64"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/jitastic?rev=aabb68ce7138cb9d2c0183ac4b1412b66314d27c#aabb68ce7138cb9d2c0183ac4b1412b66314d27c"
+source = "git+https://github.com/mlm-games/jitastic?rev=ccc7e02ac6ecac232c177063a96174a674521fee#ccc7e02ac6ecac232c177063a96174a674521fee"
 dependencies = [
  "iced-x86",
  "jit-backend",

@@ -533,6 +533,8 @@ struct BusContext {
     read: Option<BusRead>,
     write: Option<BusWrite>,
     faulted: std::cell::Cell<bool>,
+    /// Receives the aggregate returned by [`read`] through the wasm C ABI's indirect pointer.
+    scratch: [u64; 2],
 }
 
 unsafe extern "C" fn read(context: *mut u8, address: u64, size: u32) -> jit_rt::MemoryAccessResult {
@@ -647,11 +649,14 @@ impl StarletJit {
             read: None,
             write: None,
             faulted: std::cell::Cell::new(false),
+            scratch: [0; 2],
         });
+        let scratch = ptr::from_mut(&mut bus.scratch).cast::<u8>();
         let callbacks = MemoryAccessCallbacks {
             user_context: ptr::from_mut(bus.as_mut()).cast(),
             read,
             write,
+            scratch,
         };
 
         let (access, memory) = match &fastmem {

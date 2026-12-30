@@ -12,6 +12,7 @@ mod renderdoc_capture;
 mod shader_specialization;
 pub mod sink;
 mod texture_decode;
+mod time;
 pub mod vertex_decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod texture_pack;
@@ -400,7 +401,7 @@ pub struct GxRenderer {
     /// Reusable Rgba8Unorm intermediate the Z24 pack writes into before
     /// being copied to staging for the deferred RAM writeback.
     pub(crate) efb_depth_writeback_target: Option<(wgpu::Texture, wgpu::TextureView)>,
-    pub(crate) depth_peek_cache: Option<(u32, u32, u32, std::time::Instant)>,
+    pub(crate) depth_peek_cache: Option<(u32, u32, u32, time::Instant)>,
     /// Reusable native-resolution intermediate the scaled EFB is downsampled
     /// into before color RAM readbacks when `efb_scale > 1`.
     pub(crate) efb_color_readback_target: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -474,7 +475,7 @@ pub struct GxRenderer {
     pub(crate) depth_snapshot_requested: bool,
     pub(crate) depth_snapshot_pending: Option<PendingDepthSnapshot>,
     pub(crate) depth_snapshot_latest: Option<(u32, u32, Vec<u32>)>,
-    pub(crate) next_depth_snapshot: std::time::Instant,
+    pub(crate) next_depth_snapshot: time::Instant,
     // Region-scoped EFB clear.
     pub(crate) efb_clear: clear::EfbClear,
     pub(crate) pending_command_buffers: Vec<wgpu::CommandBuffer>,
@@ -1184,7 +1185,7 @@ impl GxRenderer {
             depth_snapshot_requested: false,
             depth_snapshot_pending: None,
             depth_snapshot_latest: None,
-            next_depth_snapshot: std::time::Instant::now(),
+            next_depth_snapshot: time::Instant::now(),
             efb_clear,
             pending_command_buffers: Vec::with_capacity(8),
             texture_decoder: texture_decode::TextureDecoder::new(device),

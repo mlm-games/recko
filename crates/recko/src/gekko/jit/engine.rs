@@ -39,6 +39,8 @@ fn count_callback(address: u32) {
 
 struct MemoryContext<const SYSTEM: SystemId> {
     system: *mut System<SYSTEM>,
+    /// Receives the aggregate returned by [`read`] through the wasm C ABI's indirect pointer.
+    scratch: [u64; 2],
 }
 
 unsafe extern "C" fn read<const SYSTEM: SystemId>(
@@ -153,10 +155,12 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         cache_ready: Option<usize>,
         host_memory: HostMemory,
     ) -> Self {
+        let scratch = ptr::from_mut(&mut memory.scratch).cast::<u8>();
         let callbacks = MemoryAccessCallbacks {
             user_context: ptr::from_mut(memory).cast(),
             read: read::<SYSTEM>,
             write: write::<SYSTEM>,
+            scratch,
         };
 
         let (access, memory) = if base == 0 {
@@ -250,6 +254,7 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             instance: None,
             memory: Box::new(MemoryContext {
                 system: ptr::null_mut(),
+                scratch: [0; 2],
             }),
             drain_scratch: Vec::new(),
             #[cfg(feature = "jit-stats")]

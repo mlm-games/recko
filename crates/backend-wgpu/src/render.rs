@@ -613,7 +613,7 @@ impl GxRenderer {
         if !self.depth_snapshot_requested || self.depth_snapshot_pending.is_some() {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = crate::time::Instant::now();
         if now < self.next_depth_snapshot {
             return;
         }
@@ -1857,7 +1857,7 @@ impl GxRenderer {
         // (the game raycasts the same ground point every frame). The
         // synchronous readback drains the submission queue, which keeps
         // the Adreno driver from timing out under submission backlog.
-        let now = std::time::Instant::now();
+        let now = crate::time::Instant::now();
         if let Some((cx, cy, value, at)) = self.depth_peek_cache {
             if cx == x && cy == y && now.duration_since(at) < std::time::Duration::from_millis(100) {
                 return value;
