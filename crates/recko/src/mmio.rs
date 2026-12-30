@@ -832,10 +832,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         });
     }
 
-    /// Read-only view spanning MEM1 and (on Wii) MEM2. Used by the GP path
-    /// so texture / vertex / TLUT reads can resolve addresses in either bank.
-    #[inline(always)]
     /// Whether `[addr, addr + len)` resolves to a mapped physical region.
+    #[inline(always)]
     pub fn is_mapped(&self, addr: u32, len: u32) -> bool {
         let phys = crate::system::System::<SYSTEM>::reroute_hollywood_mirrors(crate::mmio::virt_to_phys(addr));
         let Some(end) = phys.checked_add(len) else {
@@ -844,14 +842,18 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         match phys {
             RAM_BASE..=RAM_END => end <= RAM_END + 1,
             EFB_BASE..=EFB_END => end <= EFB_END + 1,
+            EFB_DEPTH_BASE..=EFB_DEPTH_END => end <= EFB_DEPTH_END + 1,
             HW_REG_BASE..=HW_REG_END => end <= HW_REG_END + 1,
-            IPL_BASE..=IPL_END => (end as usize) <= self.ipl.len(),
+            HW_HOLLYWOOD_BASE..=HW_HOLLYWOOD_END if SYSTEM == crate::system::WII => end <= HW_HOLLYWOOD_END + 1,
+            IPL_BASE..=IPL_END => (end - IPL_BASE) as usize <= self.ipl.len(),
             LCACHE_BASE..=LCACHE_END => end <= LCACHE_END + 1,
             MEM2_BASE..=MEM2_END if SYSTEM == crate::system::WII => end <= MEM2_END + 1,
             _ => false,
         }
     }
 
+    /// Read-only view spanning MEM1 and (on Wii) MEM2. Used by the GP path
+    /// so texture / vertex / TLUT reads can resolve addresses in either bank.
     pub fn ram_view(&self) -> RamView<'_> {
         RamView {
             mem1: &self.ram,
@@ -1170,5 +1172,34 @@ mod tests {
         let mut w2 = crate::savestate::StateWriter::new();
         target.save_state(&mut w2);
         assert_eq!(bytes, w2.into_inner(), "save and load must cover the same fields in the same order");
+    }
+
+    #[test]
+    fn is_mapped_covers_ipl_rom() {
+        let mut mmio = Mmio::<{ crate::system::GC }>::new();
+        assert!(!mmio.is_mapped(0xFFF0_0100, 4));
+        mmio.ipl = vec![0; 0x20_0000];
+        assert!(mmio.is_mapped(0xFFF0_0100, 4), "IPL reset vector must be mapped");
+        assert!(mmio.is_mapped(0xFFF0_0400, 4), "ISI vector must be mapped");
+        assert!(!mmio.is_mapped(0xFFF0_0000, 0x20_0001), "reads past the IPL must fault");
+        assert!(mmio.is_mapped(0x0840_0000, 4), "EFB depth reads must be mapped");
+    }
+
+    #[test]
+    fn wii_hollywood_mirrors_do_not_alias_ipc() {
+        use crate::system::System;
+
+        let mmio = Mmio::<{ WII }>::new();
+        assert!(mmio.is_mapped(IPC_BASE, 4), "IPC registers must be mapped");
+        assert!(mmio.is_mapped(IPC_ALIAS_BASE, 4), "IPC alias must be mapped");
+        assert!(mmio.is_mapped(HOLLYWOOD_COMPAT_BASE, 4));
+        assert!(mmio.is_mapped(0x0D00_6000, 0x1000), "DI/SI/EXI/AI mirror must be mapped");
+        assert!(!mmio.is_mapped(HW_HOLLYWOOD_END + 1, 4));
+
+        // Only the DI/SI/EXI/AI window is a mirror of Flipper registers.
+        assert_eq!(System::<{ WII }>::reroute_hollywood_mirrors(IPC_BASE), IPC_BASE);
+        assert_eq!(System::<{ WII }>::reroute_hollywood_mirrors(IPC_ALIAS_BASE), IPC_BASE);
+        assert_eq!(System::<{ WII }>::reroute_hollywood_mirrors(0x0D00_6000), 0x0C00_6000);
+        assert_eq!(System::<{ WII }>::reroute_hollywood_mirrors(0x0D00_6FFF), 0x0C00_6FFF);
     }
 }
