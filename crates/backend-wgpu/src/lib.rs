@@ -125,9 +125,49 @@ impl RendererStats {
 const UPLOAD_BELT_CHUNK_BYTES: u64 = 4 << 20;
 
 pub(crate) const LOAD_TEXTURE_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
-    .union(wgpu::TextureUsages::STORAGE_BINDING)
     .union(wgpu::TextureUsages::COPY_DST)
     .union(wgpu::TextureUsages::COPY_SRC);
+
+pub(crate) fn load_texture_usage(compute_decode: bool) -> wgpu::TextureUsages {
+    if compute_decode {
+        LOAD_TEXTURE_USAGE.union(wgpu::TextureUsages::STORAGE_BINDING)
+    } else {
+        LOAD_TEXTURE_USAGE
+    }
+}
+
+/// Optional GPU features the renderer can use. Some backends (notably WebGL2,
+/// and GL implementations without vertex-stage storage blocks) reject storage
+/// buffers in vertex shaders or compute shaders, so those paths are only
+/// created when the device reports support.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct GxDeviceFeatures {
+    pub(crate) vertex_storage: bool,
+    pub(crate) compute_decode: bool,
+    pub(crate) view_formats: bool,
+    /// Depth textures can be read with `textureLoad` (naga's GLSL backend
+    /// rejects it, so WebGL2/GLES cannot run the depth pack pipelines).
+    pub(crate) depth_pack: bool,
+}
+
+impl GxDeviceFeatures {
+    fn detect(device: &wgpu::Device) -> Self {
+        let limits = device.limits();
+        let gl = device.adapter_info().backend == wgpu::Backend::Gl;
+        let storage = limits.max_storage_buffers_per_shader_stage > 0
+            && limits.max_storage_buffer_binding_size > 0;
+        let compute_decode = storage
+            && limits.max_storage_textures_per_shader_stage > 0
+            && limits.max_compute_workgroup_size_x > 0
+            && limits.max_compute_workgroups_per_dimension > 0;
+        Self {
+            vertex_storage: storage && !gl,
+            compute_decode,
+            view_formats: !gl,
+            depth_pack: !gl,
+        }
+    }
+}
 
 pub(crate) fn align_up(value: u64, alignment: u64) -> u64 {
     (value + alignment - 1) & !(alignment - 1)
@@ -277,7 +317,7 @@ pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem
 
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
-pub const EFB_SAMPLE_COUNT: u32 = if cfg!(target_os = "android") { 1 } else { 4 };
+pub const EFB_SAMPLE_COUNT: u32 = if cfg!(target_os = "android") || cfg!(target_arch = "wasm32") { 1 } else { 4 };
 pub const MAX_EFB_SCALE: u32 = 12;
 
 pub(crate) struct CachedTexture {
@@ -333,9 +373,10 @@ pub(crate) struct OffscreenTarget {
     pub needs_clear: bool,
 }
 
-/// Layout of [`GxRenderer::draw_buffer`]: a single backing wgpu buffer with
-/// usage `COPY_DST | UNIFORM | VERTEX | INDEX` that holds all per-frame
-/// upload data in four sections at fixed offsets.
+/// Layout of [`GxRenderer::draw_buffer`] and [`GxRenderer::index_buffer`]:
+/// `draw_buffer` holds frame uniforms, draw uniforms and packed vertices at
+/// fixed offsets; indices live in a dedicated `COPY_DST | INDEX` buffer
+/// because WebGL2 forbids combining `INDEX` with `VERTEX`/`UNIFORM` usage.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct DrawBufferLayout {
     pub(crate) frame_offset: u64,
@@ -365,7 +406,9 @@ pub struct GxRenderer {
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(crate) surface_format: wgpu::TextureFormat,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) features: GxDeviceFeatures,
     pub(crate) draw_buffer: wgpu::Buffer,
+    pub(crate) index_buffer: wgpu::Buffer,
     pub(crate) draw_buffer_layout: DrawBufferLayout,
     pub(crate) uniform_alignment: u64,
     pub(crate) draw_uniform_stride: u64,
@@ -393,7 +436,7 @@ pub struct GxRenderer {
     pub(crate) efb_copy_pool:
         FxHashMap<(u32, u32, wgpu::TextureFormat), Vec<(wgpu::Texture, wgpu::TextureView)>>,
     pub(crate) efb_pack_pipelines: render::EfbPackPipelines,
-    pub(crate) efb_depth_pack_pipelines: render::EfbDepthPackPipelines,
+    pub(crate) efb_depth_pack_pipelines: Option<render::EfbDepthPackPipelines>,
     pub(crate) efb_depth_resolve_uniform_buffer: wgpu::Buffer,
     pub(crate) efb_depth_resolve_bind_group: wgpu::BindGroup,
     pub(crate) efb_depth_cache_uniform_buffer: wgpu::Buffer,
@@ -479,7 +522,7 @@ pub struct GxRenderer {
     // Region-scoped EFB clear.
     pub(crate) efb_clear: clear::EfbClear,
     pub(crate) pending_command_buffers: Vec<wgpu::CommandBuffer>,
-    pub(crate) texture_decoder: texture_decode::TextureDecoder,
+    pub(crate) texture_decoder: Option<texture_decode::TextureDecoder>,
     /// Shared storage buffer for raw texture bytes, palettes and decode
     /// parameters. All staged input is uploaded once at submission time.
     pub(crate) texture_staging_buffer: wgpu::Buffer,
@@ -552,6 +595,7 @@ impl GxRenderer {
         surface_format: wgpu::TextureFormat,
         efb_scale: u32,
     ) -> Self {
+        let features = GxDeviceFeatures::detect(device);
         let max_scale = (device.limits().max_texture_dimension_2d / EFB_WIDTH).max(1);
         let requested_scale = efb_scale;
         let efb_scale = efb_scale.clamp(1, MAX_EFB_SCALE).min(max_scale);
@@ -644,17 +688,19 @@ impl GxRenderer {
                 count: None,
             });
         }
-        for i in 0..3u32 {
-            layout_entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 18 + i,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            });
+        if features.vertex_storage {
+            for i in 0..3u32 {
+                layout_entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: 18 + i,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
         }
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gx_bind_group_layout"),
@@ -726,23 +772,37 @@ impl GxRenderer {
             size: draw_buffer_layout.total_size,
             usage: wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::INDEX,
+                | wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gx_index_buffer"),
+            size: draw_buffer_layout.index_capacity.max(4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDEX,
             mapped_at_creation: false,
         });
 
-        let initial_texture_staging_capacity: u64 = 4 * 1024 * 1024;
+        let initial_texture_staging_capacity: u64 = if features.compute_decode { 4 * 1024 * 1024 } else { 4 };
+        let texture_staging_usage = if features.compute_decode {
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE
+        } else {
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC
+        };
         let texture_staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gx_texture_staging"),
             size: initial_texture_staging_capacity,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            usage: texture_staging_usage,
             mapped_at_creation: false,
         });
 
-        let efb_texture_view_formats: &[wgpu::TextureFormat] = match surface_format {
-            wgpu::TextureFormat::Rgba8Unorm => &[wgpu::TextureFormat::Rgba8UnormSrgb],
-            wgpu::TextureFormat::Bgra8Unorm => &[wgpu::TextureFormat::Bgra8UnormSrgb],
-            _ => &[],
+        let efb_texture_view_formats: &[wgpu::TextureFormat] = if features.view_formats {
+            match surface_format {
+                wgpu::TextureFormat::Rgba8Unorm => &[wgpu::TextureFormat::Rgba8UnormSrgb],
+                wgpu::TextureFormat::Bgra8Unorm => &[wgpu::TextureFormat::Bgra8UnormSrgb],
+                _ => &[],
+            }
+        } else {
+            &[]
         };
         let efb_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("efb_color_resolved"),
@@ -1024,21 +1084,23 @@ impl GxRenderer {
             r8: color_pack("efb_pack_r8", "fs_r8"),
             rg8: color_pack("efb_pack_rg8", "fs_rg8"),
         };
-        let depth_pack = |label: &str, entry: &str| {
-            make_pack_pipeline(label, entry, &efb_depth_resolve_pipeline_layout, &efb_depth_shader)
-        };
-        let efb_depth_pack_pipelines = render::EfbDepthPackPipelines {
-            z24x8: depth_pack("efb_depth_pack_z24x8", "fs_rgba8"),
-            i8: depth_pack("efb_depth_pack_i8", "fs_i8"),
-            i4: depth_pack("efb_depth_pack_i4", "fs_i4"),
-            ia8: depth_pack("efb_depth_pack_ia8", "fs_ia8"),
-            ia4: depth_pack("efb_depth_pack_ia4", "fs_ia4"),
-            rgb565: depth_pack("efb_depth_pack_rgb565", "fs_rgb565"),
-            rgb5a3: depth_pack("efb_depth_pack_rgb5a3", "fs_rgb5a3"),
-            a8: depth_pack("efb_depth_pack_a8", "fs_a8"),
-            r8: depth_pack("efb_depth_pack_r8", "fs_r8"),
-            rg8: depth_pack("efb_depth_pack_rg8", "fs_rg8"),
-        };
+        let efb_depth_pack_pipelines = features.depth_pack.then(|| {
+            let depth_pack = |label: &str, entry: &str| {
+                make_pack_pipeline(label, entry, &efb_depth_resolve_pipeline_layout, &efb_depth_shader)
+            };
+            render::EfbDepthPackPipelines {
+                z24x8: depth_pack("efb_depth_pack_z24x8", "fs_rgba8"),
+                i8: depth_pack("efb_depth_pack_i8", "fs_i8"),
+                i4: depth_pack("efb_depth_pack_i4", "fs_i4"),
+                ia8: depth_pack("efb_depth_pack_ia8", "fs_ia8"),
+                ia4: depth_pack("efb_depth_pack_ia4", "fs_ia4"),
+                rgb565: depth_pack("efb_depth_pack_rgb565", "fs_rgb565"),
+                rgb5a3: depth_pack("efb_depth_pack_rgb5a3", "fs_rgb5a3"),
+                a8: depth_pack("efb_depth_pack_a8", "fs_a8"),
+                r8: depth_pack("efb_depth_pack_r8", "fs_r8"),
+                rg8: depth_pack("efb_depth_pack_rg8", "fs_rg8"),
+            }
+        });
         let palette_converter = palette::PaletteConverter::new(device, pack_formats_wgsl, make_pack_pipeline);
         let efb_clear = clear::EfbClear::new(
             device,
@@ -1080,7 +1142,9 @@ impl GxRenderer {
             pipeline_layout,
             surface_format,
             bind_group_layout,
+            features,
             draw_buffer,
+            index_buffer,
             draw_buffer_layout,
             uniform_alignment,
             draw_uniform_stride,
@@ -1121,10 +1185,15 @@ impl GxRenderer {
             raw_ram: Vec::new(),
             raw_xf_last_offset: 0,
             raw_buffers: std::array::from_fn(|i| {
+                let usage = if features.vertex_storage {
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+                } else {
+                    wgpu::BufferUsages::COPY_DST
+                };
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(["gx_raw_src", "gx_raw_xf", "gx_raw_ram"][i]),
                     size: 4,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    usage,
                     mapped_at_creation: false,
                 })
             }),
@@ -1188,7 +1257,7 @@ impl GxRenderer {
             next_depth_snapshot: time::Instant::now(),
             efb_clear,
             pending_command_buffers: Vec::with_capacity(8),
-            texture_decoder: texture_decode::TextureDecoder::new(device),
+            texture_decoder: features.compute_decode.then(|| texture_decode::TextureDecoder::new(device)),
             texture_staging_buffer,
             texture_staging_capacity: initial_texture_staging_capacity,
             texture_staging_scratch: Vec::with_capacity(initial_texture_staging_capacity as usize / 4),
@@ -1367,10 +1436,15 @@ impl GxRenderer {
     /// when no encoder commands reference the existing buffer.
     pub(crate) fn grow_texture_staging(&mut self, device: &wgpu::Device, needed: u64) {
         let new_cap = needed.next_power_of_two().min(device.limits().max_buffer_size);
+        let usage = if self.features.compute_decode {
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE
+        } else {
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC
+        };
         self.texture_staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gx_texture_staging"),
             size: new_cap,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            usage,
             mapped_at_creation: false,
         });
         self.texture_staging_capacity = new_cap;

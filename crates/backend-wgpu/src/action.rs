@@ -454,7 +454,7 @@ impl GxRenderer {
                                 sample_count: 1,
                                 dimension: wgpu::TextureDimension::D2,
                                 format: wgpu::TextureFormat::Rgba8Unorm,
-                                usage: crate::LOAD_TEXTURE_USAGE,
+                                usage: crate::load_texture_usage(self.features.compute_decode),
                                 view_formats: &[],
                                 texture_binding_view_dimension: None,
                             })
@@ -547,7 +547,8 @@ impl GxRenderer {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: crate::LOAD_TEXTURE_USAGE | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        usage: crate::load_texture_usage(self.features.compute_decode)
+                            | wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     });
@@ -609,15 +610,18 @@ impl GxRenderer {
 
             GxAction::Draw(draw) => {
                 let batch_state_changed = draw.state.is_some();
-                let batch_is_raw = draw.raw.is_some();
-                if draw.raw.is_some() {
+                let raw_data = if self.features.vertex_storage {
+                    draw.raw.as_deref()
+                } else {
+                    None
+                };
+                let batch_is_raw = raw_data.is_some();
+                if batch_is_raw {
                     self.draw_fast_path_compatible = false;
                 }
-                let raw_key = draw.raw.as_deref().map(|raw| raw.key);
-                let texgen_state = resolve_texgen(draw.raw.as_deref());
-                let raw_offsets = draw
-                    .raw
-                    .as_deref()
+                let raw_key = raw_data.map(|raw| raw.key);
+                let texgen_state = resolve_texgen(raw_data);
+                let raw_offsets = raw_data
                     .map(|raw| {
                         let to_words = |bytes: &[u8]| -> Vec<u32> {
                             bytes
@@ -650,7 +654,7 @@ impl GxRenderer {
                 if let Some(state) = draw.state.as_ref() {
                     self.current_draw_state.clone_from(state);
                     let mut shader_key = ShaderKey::from_draw(state, self.current_alpha_compare);
-                    shader_key.raw_vertex = draw.raw.as_deref().map(|raw| raw.key.shader_key());
+                    shader_key.raw_vertex = raw_data.map(|raw| raw.key.shader_key());
                     self.current_shader_key = Some(shader_key);
                     self.current_specialization_key =
                         ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key);
@@ -1135,36 +1139,42 @@ impl GxRenderer {
                     }
                 }
 
-                let entries: [wgpu::BindGroupEntry; 21] = std::array::from_fn(|i| match i {
-                    0 => wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.draw_buffer,
-                            offset: self.draw_buffer_layout.frame_offset,
-                            size: Some(FRAME_UNIFORMS_SIZE),
-                        }),
-                    },
-                    1 => wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.draw_buffer,
-                            offset: self.draw_buffer_layout.draw_offset,
-                            size: Some(DRAW_UNIFORMS_SIZE),
-                        }),
-                    },
-                    2..=9 => wgpu::BindGroupEntry {
-                        binding: i as u32,
-                        resource: wgpu::BindingResource::TextureView(tex_views[i - 2]),
-                    },
-                    10..=17 => wgpu::BindGroupEntry {
-                        binding: i as u32,
-                        resource: wgpu::BindingResource::Sampler(tex_samplers[i - 10]),
-                    },
-                    _ => wgpu::BindGroupEntry {
-                        binding: i as u32,
-                        resource: self.raw_buffers[i - 18].as_entire_binding(),
-                    },
-                });
+                let mut entries: Vec<wgpu::BindGroupEntry> = (0..18usize)
+                    .map(|i| match i {
+                        0 => wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.draw_buffer,
+                                offset: self.draw_buffer_layout.frame_offset,
+                                size: Some(FRAME_UNIFORMS_SIZE),
+                            }),
+                        },
+                        1 => wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.draw_buffer,
+                                offset: self.draw_buffer_layout.draw_offset,
+                                size: Some(DRAW_UNIFORMS_SIZE),
+                            }),
+                        },
+                        2..=9 => wgpu::BindGroupEntry {
+                            binding: i as u32,
+                            resource: wgpu::BindingResource::TextureView(tex_views[i - 2]),
+                        },
+                        _ => wgpu::BindGroupEntry {
+                            binding: i as u32,
+                            resource: wgpu::BindingResource::Sampler(tex_samplers[i - 10]),
+                        },
+                    })
+                    .collect();
+                if self.features.vertex_storage {
+                    for i in 18..21usize {
+                        entries.push(wgpu::BindGroupEntry {
+                            binding: i as u32,
+                            resource: self.raw_buffers[i - 18].as_entire_binding(),
+                        });
+                    }
+                }
 
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
@@ -1269,10 +1279,9 @@ impl GxRenderer {
             }
 
             let index_used = (self.scratch_indices.len() * std::mem::size_of::<u32>()) as u64;
-            let index_off = self.draw_buffer_layout.index_offset;
             if index_used > 0 {
                 rpass.set_index_buffer(
-                    self.draw_buffer.slice(index_off..index_off + index_used),
+                    self.index_buffer.slice(0..index_used),
                     wgpu::IndexFormat::Uint32,
                 );
             }

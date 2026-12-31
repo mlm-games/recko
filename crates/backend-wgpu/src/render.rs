@@ -164,9 +164,11 @@ fn upload_raw_buffer(
 impl GxRenderer {
     pub(crate) fn upload_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame_uniform_bytes: &[u8]) {
         let mut raw_buffers_changed = false;
-        raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_src, &mut self.raw_buffers[0], &mut self.raw_buffer_capacities[0]);
-        raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_xf, &mut self.raw_buffers[1], &mut self.raw_buffer_capacities[1]);
-        raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_ram, &mut self.raw_buffers[2], &mut self.raw_buffer_capacities[2]);
+        if self.features.vertex_storage {
+            raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_src, &mut self.raw_buffers[0], &mut self.raw_buffer_capacities[0]);
+            raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_xf, &mut self.raw_buffers[1], &mut self.raw_buffer_capacities[1]);
+            raw_buffers_changed |= upload_raw_buffer(device, queue, &self.raw_ram, &mut self.raw_buffers[2], &mut self.raw_buffer_capacities[2]);
+        }
         if raw_buffers_changed {
             self.bind_group_cache.clear();
         }
@@ -203,8 +205,13 @@ impl GxRenderer {
                 size: self.draw_buffer_layout.total_size,
                 usage: wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::UNIFORM
-                    | wgpu::BufferUsages::VERTEX
-                    | wgpu::BufferUsages::INDEX,
+                    | wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            });
+            self.index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("gx_index_buffer"),
+                size: self.draw_buffer_layout.index_capacity.max(4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDEX,
                 mapped_at_creation: false,
             });
             // Bind groups embed BufferBinding pointers to the now-stale buffer.
@@ -254,8 +261,8 @@ impl GxRenderer {
         crate::stage_buffer_write(
             belt,
             &mut encoder,
-            &self.draw_buffer,
-            layout.index_offset,
+            &self.index_buffer,
+            0,
             bytemuck::cast_slice(&self.scratch_indices),
         );
         self.current_encoder = Some(encoder);
@@ -1035,43 +1042,50 @@ impl GxRenderer {
         let group_label = format!(
             "{kind} addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) dst={dst_w}x{dst_h} fmt={copy_format:?}"
         );
-        encoder.push_debug_group(&group_label);
-        {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("efb_pack"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            let (pipeline, bind_group) = match source {
-                EfbCopySource::Color { intensity, .. } => {
-                    let bind_group = self.xfb_copy_bind_group_for(device);
-                    (self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(), bind_group)
-                }
-                EfbCopySource::Depth => {
-                    let uniform_buffer = self.efb_depth_cache_uniform_buffer.clone();
-                    let mut cache = std::mem::take(&mut self.depth_cache_bgs);
-                    let bind_group = self.depth_bind_group_for(device, &mut cache, &uniform_buffer, false, "efb_depth_cache_bg");
-                    self.depth_cache_bgs = cache;
-                    (self.efb_depth_pack_pipelines.for_format(copy_format), bind_group)
-                }
-            };
-            rpass.set_pipeline(pipeline);
-            rpass.set_bind_group(0, &bind_group, &[]);
-            rpass.insert_debug_marker("EFB copy: per-format pack into cache");
-            rpass.draw(0..3, 0..1);
+        if matches!(source, EfbCopySource::Depth) && self.efb_depth_pack_pipelines.is_none() {
+            tracing::warn!(
+                "EFB depth copies are unsupported on this GPU backend; leaving {dest_addr:#010x} empty"
+            );
+        } else {
+            encoder.push_debug_group(&group_label);
+            {
+                let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("efb_pack"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                let (pipeline, bind_group) = match source {
+                    EfbCopySource::Color { intensity, .. } => {
+                        let bind_group = self.xfb_copy_bind_group_for(device);
+                        (self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(), bind_group)
+                    }
+                    EfbCopySource::Depth => {
+                        let uniform_buffer = self.efb_depth_cache_uniform_buffer.clone();
+                        let mut cache = std::mem::take(&mut self.depth_cache_bgs);
+                        let bind_group = self.depth_bind_group_for(device, &mut cache, &uniform_buffer, false, "efb_depth_cache_bg");
+                        self.depth_cache_bgs = cache;
+                        let pipelines = self.efb_depth_pack_pipelines.as_ref().expect("depth pack pipelines");
+                        (pipelines.for_format(copy_format), bind_group)
+                    }
+                };
+                rpass.set_pipeline(pipeline);
+                rpass.set_bind_group(0, &bind_group, &[]);
+                rpass.insert_debug_marker("EFB copy: per-format pack into cache");
+                rpass.draw(0..3, 0..1);
+            }
+            encoder.pop_debug_group();
         }
-        encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
         self.efb_copy_cache.insert(
@@ -1750,6 +1764,10 @@ impl GxRenderer {
             wgpu::TextureFormat::Rgba8Unorm,
             "efb_depth_writeback_target",
         );
+        let Some(pipelines) = self.efb_depth_pack_pipelines.as_ref() else {
+            return;
+        };
+        let depth_pack_pipeline = pipelines.for_format(CopyFormat::Z24X8).clone();
 
         let uniforms = self.copy_uniforms(
             [src_x, src_y, width, height],
@@ -1795,7 +1813,7 @@ impl GxRenderer {
             });
             rpass.set_viewport(0.0, 0.0, encode_w as f32, encode_h as f32, 0.0, 1.0);
             rpass.set_scissor_rect(0, 0, encode_w, encode_h);
-            rpass.set_pipeline(self.efb_depth_pack_pipelines.for_format(CopyFormat::Z24X8));
+            rpass.set_pipeline(&depth_pack_pipeline);
             rpass.set_bind_group(0, &bind_group, &[]);
             rpass.draw(0..3, 0..1);
         }

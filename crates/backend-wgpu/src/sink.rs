@@ -690,6 +690,11 @@ impl InlineSink {
         let frame = previous
             .filter(|texture| texture.size() == size && texture.format() == format)
             .unwrap_or_else(|| {
+                let view_formats: &[wgpu::TextureFormat] = if gx.features.view_formats {
+                    &[format.add_srgb_suffix()]
+                } else {
+                    &[]
+                };
                 self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("gx display"),
                     size,
@@ -700,7 +705,7 @@ impl InlineSink {
                     usage: wgpu::TextureUsages::COPY_DST
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[format.add_srgb_suffix()],
+                    view_formats,
                     texture_binding_view_dimension: None,
                 })
             });

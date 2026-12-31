@@ -67,7 +67,7 @@ impl TextureDecoder {
     }
 
     fn bind_group(
-        &self,
+        layout: &wgpu::BindGroupLayout,
         device: &wgpu::Device,
         buffer: &wgpu::Buffer,
         offset: u64,
@@ -85,7 +85,7 @@ impl TextureDecoder {
 
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gx_texture_decode"),
-            layout: &self.layout,
+            layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -153,7 +153,26 @@ impl GxRenderer {
         format: TextureFormat,
         data: &EncodedTexture,
     ) {
-        let alignment = self.texture_decoder.offset_alignment;
+        if self.texture_decoder.is_some() {
+            self.decode_texture_levels_gpu(device, queue, texture, format, data);
+        } else {
+            self.decode_texture_levels_cpu(device, queue, texture, format, data);
+        }
+    }
+
+    fn decode_texture_levels_gpu(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        format: TextureFormat,
+        data: &EncodedTexture,
+    ) {
+        let decoder = self.texture_decoder.as_ref().expect("gpu texture decoder");
+        let alignment = decoder.offset_alignment;
+        let max_binding_size = decoder.max_binding_size;
+        let pipeline = decoder.pipeline.clone();
+        let layout = decoder.layout.clone();
         let levels = texture.mip_level_count();
 
         let mut upload = DecodeUpload::new(self.texture_staging_scratch.len() as u64, alignment, levels, data);
@@ -163,7 +182,7 @@ impl GxRenderer {
             upload = DecodeUpload::new(0, alignment, levels, data);
         }
         assert!(upload.end <= self.texture_staging_capacity);
-        assert!(upload.end - upload.start <= self.texture_decoder.max_binding_size);
+        assert!(upload.end - upload.start <= max_binding_size);
 
         let scratch = &mut self.texture_staging_scratch;
         scratch.resize(upload.bytes_start as usize, 0);
@@ -176,7 +195,7 @@ impl GxRenderer {
             label: Some("gx_texture_decode"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.texture_decoder.pipeline);
+        pass.set_pipeline(&pipeline);
 
         let tile = block_dims(format);
         let mut raw_offset = 0;
@@ -198,7 +217,8 @@ impl GxRenderer {
             self.texture_staging_scratch[header as usize..words_start as usize]
                 .copy_from_slice(bytemuck::bytes_of(&params));
 
-            let bind_group = self.texture_decoder.bind_group(
+            let bind_group = TextureDecoder::bind_group(
+                &layout,
                 device,
                 &self.texture_staging_buffer,
                 header,
@@ -213,6 +233,103 @@ impl GxRenderer {
         }
 
         drop(pass);
+        self.current_encoder = Some(encoder);
+    }
+
+    /// Decode each mip level on the CPU and stage the RGBA8 pixels through the
+    /// shared staging buffer. Used on devices without compute shaders (WebGL2).
+    fn decode_texture_levels_cpu(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        format: TextureFormat,
+        data: &EncodedTexture,
+    ) {
+        let levels = texture.mip_level_count();
+        let mut raw_offset = 0usize;
+        for (level, (width, height)) in mip_dimensions(texture.width(), texture.height(), levels).enumerate() {
+            let raw_size = raw_data_size(width, height, format);
+            let raw = data
+                .bytes
+                .get(raw_offset..raw_offset.saturating_add(raw_size))
+                .unwrap_or(&[]);
+            raw_offset = raw_offset.saturating_add(raw_size);
+            let rgba = recko::flipper::gx::texture::decode_to_rgba(
+                raw,
+                width,
+                height,
+                format,
+                &data.palette,
+                data.tlut_format,
+            );
+            self.stage_texture_upload(device, queue, texture, level as u32, &rgba, width, height);
+        }
+    }
+
+    fn stage_texture_upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dest: &wgpu::Texture,
+        mip_level: u32,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) {
+        const ROW_ALIGNMENT: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
+        let row_bytes = u64::from(width) * 4;
+        let padded_row_bytes = align_up(row_bytes, ROW_ALIGNMENT);
+        let upload_size = padded_row_bytes * u64::from(height);
+        let start_offset = align_up(
+            self.texture_staging_scratch.len() as u64,
+            wgpu::COPY_BUFFER_ALIGNMENT as u64,
+        );
+        if start_offset + upload_size > self.texture_staging_capacity {
+            let _ = self.submit_pending(queue);
+            if upload_size > self.texture_staging_capacity {
+                self.grow_texture_staging(device, upload_size);
+            }
+        }
+        let offset = align_up(
+            self.texture_staging_scratch.len() as u64,
+            wgpu::COPY_BUFFER_ALIGNMENT as u64,
+        );
+        debug_assert!(offset + upload_size <= self.texture_staging_capacity);
+
+        let pad = (padded_row_bytes - row_bytes) as usize;
+        self.texture_staging_scratch.resize(offset as usize, 0);
+        for row in 0..height as usize {
+            let row_start = row * row_bytes as usize;
+            let row_end = row_start + row_bytes as usize;
+            self.texture_staging_scratch
+                .extend_from_slice(&rgba[row_start..row_end]);
+            if pad > 0 {
+                let new_len = self.texture_staging_scratch.len() + pad;
+                self.texture_staging_scratch.resize(new_len, 0);
+            }
+        }
+
+        let mut encoder = self.take_or_create_encoder(device);
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.texture_staging_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(padded_row_bytes as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                mip_level,
+                ..dest.as_image_copy()
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
         self.current_encoder = Some(encoder);
     }
 }
